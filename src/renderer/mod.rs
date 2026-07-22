@@ -28,9 +28,15 @@ const TEXT_LEFT: f32 = 61.0; // query text, nudged slightly left of the result c
 const TEXT_TOP: f32 = 12.0;
 const FONT_SIZE: f32 = 20.0;
 const LINE_HEIGHT: f32 = 26.0;
-const MODE_FONT: f32 = 13.0; // scope label ("Apps"/"Files")
-const MODE_TOP: f32 = 18.0; // baseline-nudged to center against the query text
-const MODE_RIGHT: f32 = 22.0; // logical gap from the bar's right edge
+// Mode segmented control on the right of the search bar (logical px).
+const MODE_SEG_W: f32 = 44.0; // per-icon slot width (icons are separate, with gaps)
+const MODE_COUNT: usize = 3; // Apps / Files / Clipboard
+const MODE_MARGIN: f32 = 9.0; // gap from the bar's right edge
+const MODE_ICON: f32 = 28.0; // mode icon size
+const MODE_CY: f32 = 25.0; // vertical center (search-bar center)
+/// Bundled icon name per mode index (resolved via the "filetype:" bundle).
+const MODE_ICONS: [&str; MODE_COUNT] =
+    ["filetype:mode-apps", "filetype:mode-files", "filetype:mode-clip"];
 
 /// Search-bar height, and per-result row height. `pub` so the app sizes the
 /// panel to fit the result count using the same layout numbers.
@@ -113,6 +119,8 @@ struct Uniforms {
     scrollbar_height: f32,
     caret_alpha: f32,
     scroll_offset: f32,
+    /// x = active mode index; yzw padding.
+    mode_sel: [f32; 4],
 }
 
 impl Uniforms {
@@ -129,6 +137,8 @@ impl Uniforms {
         scrollbar_top: f32,
         scrollbar_height: f32,
         scroll_offset: f32,
+        mode_pos: f32,
+        mode_stretch: f32,
     ) -> Self {
         Self {
             resolution: [width as f32, height as f32],
@@ -148,6 +158,7 @@ impl Uniforms {
             scrollbar_height,
             caret_alpha,
             scroll_offset,
+            mode_sel: [mode_pos, mode_stretch, 0.0, 0.0],
         }
     }
 }
@@ -183,9 +194,12 @@ pub struct Renderer {
     icon_anchor: Buffer,
     text_color: TextColor,
     /// Right-aligned scope label ("Apps"/"Files") shown in the search bar.
-    mode_buffer: Buffer,
-    /// Physical-px left edge of the mode label (right-aligned in set_mode).
-    mode_left: f32,
+    /// Mode-selector icons (Apps/Files/Clipboard), positioned in set_mode_geometry.
+    mode_glyphs: Vec<CustomGlyph>,
+    /// Animated highlight position (fractional segment index) and horizontal
+    /// stretch (px) for the liquid move between segments.
+    mode_pos: f32,
+    mode_stretch: f32,
     /// Big calculator answer drawn over the first result row (empty = none).
     answer_buffer: Buffer,
     has_answer: bool,
@@ -303,9 +317,6 @@ impl Renderer {
         // positions are absolute (glyph coords are relative to the TextArea).
         let mut icon_anchor = Buffer::new(&mut font_system, Metrics::new(RESULT_FONT, ROW_H));
         icon_anchor.set_size(Some(width as f32), Some(height as f32));
-        let mut mode_buffer = Buffer::new(&mut font_system, Metrics::new(MODE_FONT, LINE_HEIGHT));
-        mode_buffer.set_size(Some(width as f32), Some(height as f32));
-        mode_buffer.shape_until_scroll(&mut font_system, false);
         let mut answer_buffer =
             Buffer::new(&mut font_system, Metrics::new(ANSWER_FONT, ANSWER_FONT + 4.0));
         answer_buffer.set_size(Some(width as f32), Some(height as f32));
@@ -328,6 +339,8 @@ impl Renderer {
             0.0,
             -1.0,
             1.0,
+            0.0,
+            0.0,
             0.0,
             0.0,
             0.0,
@@ -396,7 +409,7 @@ impl Renderer {
             cache: None,
         });
 
-        Self {
+        let mut renderer = Self {
             surface,
             device,
             queue,
@@ -424,14 +437,41 @@ impl Renderer {
             subs_buffer,
             icon_anchor,
             text_color,
-            mode_buffer,
-            mode_left: 0.0,
+            mode_glyphs: Vec::new(),
+            mode_pos: 0.0,
+            mode_stretch: 0.0,
             answer_buffer,
             has_answer: false,
 
             icon_ids: HashMap::new(),
             icon_sources: Vec::new(),
             icon_glyphs: Vec::new(),
+        };
+        renderer.rebuild_mode_glyphs();
+        renderer
+    }
+
+    /// Build the mode-selector icon glyphs at their fixed positions on the right
+    /// of the search bar (depends on the surface width).
+    fn rebuild_mode_glyphs(&mut self) {
+        let bar_w = self.config.width as f32 / RENDER_SCALE; // logical
+        let control_left = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W;
+        self.mode_glyphs.clear();
+        for i in 0..MODE_COUNT {
+            let Some(id) = self.icon_id(MODE_ICONS[i]) else {
+                continue;
+            };
+            let cx = control_left + (i as f32 + 0.5) * MODE_SEG_W;
+            self.mode_glyphs.push(CustomGlyph {
+                id,
+                left: cx - MODE_ICON * 0.5,
+                top: MODE_CY - MODE_ICON * 0.5,
+                width: MODE_ICON,
+                height: MODE_ICON,
+                color: None,
+                snap_to_physical_pixel: true,
+                metadata: 0,
+            });
         }
     }
 
@@ -537,26 +577,12 @@ impl Renderer {
             .shape_until_scroll(&mut self.font_system, false);
     }
 
-    /// Set the right-aligned scope label ("Apps"/"Files") in the search bar.
-    pub fn set_mode(&mut self, label: &str) {
-        self.mode_buffer.set_text(
-            label,
-            &Attrs::new().family(Family::Name("Inter")),
-            Shaping::Advanced,
-            None,
-        );
-        self.mode_buffer
-            .shape_until_scroll(&mut self.font_system, false);
-
-        // glyphon's TextArea.left is physical px and unscaled; glyph offsets are
-        // scaled by RENDER_SCALE. The bar's right edge is config.width (physical);
-        // right-align the label a MODE_RIGHT logical gap in from it.
-        let width = self
-            .mode_buffer
-            .layout_runs()
-            .map(|run| run.line_w)
-            .fold(0.0_f32, f32::max);
-        self.mode_left = self.config.width as f32 - (MODE_RIGHT + width) * RENDER_SCALE;
+    /// Set the mode highlight: `pos` is the fractional segment index (animated),
+    /// `stretch` is the horizontal stretch in px (0 = circle).
+    pub fn set_mode_highlight(&mut self, pos: f32, stretch: f32) {
+        self.mode_pos = pos;
+        self.mode_stretch = stretch;
+        self.write_uniforms();
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -574,10 +600,10 @@ impl Renderer {
             .set_size(Some(width as f32), Some(height as f32));
         self.icon_anchor
             .set_size(Some(width as f32), Some(height as f32));
-        self.mode_buffer
-            .set_size(Some(width as f32), Some(height as f32));
         self.answer_buffer
             .set_size(Some(width as f32), Some(height as f32));
+        // Mode-icon positions depend on the surface width.
+        self.rebuild_mode_glyphs();
         self.write_uniforms();
     }
 
@@ -594,6 +620,8 @@ impl Renderer {
             self.scrollbar_top,
             self.scrollbar_height,
             self.scroll_offset,
+            self.mode_pos,
+            self.mode_stretch,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
@@ -708,11 +736,11 @@ impl Renderer {
                         default_color: self.text_color,
                         custom_glyphs: &[],
                     },
-                    // Scope label ("Apps"/"Files"), right-aligned in the bar.
+                    // Mode-selector icons (Apps/Files/Clipboard) on the right.
                     TextArea {
-                        buffer: &self.mode_buffer,
-                        left: self.mode_left,
-                        top: MODE_TOP,
+                        buffer: &self.icon_anchor,
+                        left: 0.0,
+                        top: 0.0,
                         scale: RENDER_SCALE,
                         bounds: TextBounds {
                             left: 0,
@@ -720,8 +748,8 @@ impl Renderer {
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
-                        default_color: TextColor::rgba(255, 255, 255, 120),
-                        custom_glyphs: &[],
+                        default_color: TextColor::rgba(255, 255, 255, 255),
+                        custom_glyphs: &self.mode_glyphs,
                     },
                     // Result row titles (scrolled; top-clipped at the divider).
                     TextArea {

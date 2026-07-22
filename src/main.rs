@@ -91,8 +91,8 @@ fn main() {
         };
 
         let mut remaining = frame.saturating_sub(last_frame.elapsed());
-        // Poll faster while a key is held or a scroll is animating.
-        if app.key_held() || app.scrolling() {
+        // Poll faster while a key is held or an animation is running.
+        if app.key_held() || app.scrolling() || app.mode_animating() {
             remaining = remaining.min(Duration::from_millis(15));
         }
         let timeout = Timespec {
@@ -120,6 +120,7 @@ fn main() {
 
         app.tick_key_repeat();
         app.tick_scroll();
+        app.tick_mode();
 
         // Drain toggle requests (each connection = one hotkey press).
         if sock_ready {

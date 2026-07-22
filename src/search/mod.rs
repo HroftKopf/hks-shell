@@ -35,7 +35,17 @@ impl Mode {
         }
     }
 
-    /// Short label shown in the search bar.
+    /// Index of the mode (drives the highlighted selector segment).
+    pub fn index(self) -> usize {
+        match self {
+            Mode::Apps => 0,
+            Mode::Files => 1,
+            Mode::Clipboard => 2,
+        }
+    }
+
+    /// Short label (currently unused by the UI; kept for logging/debug).
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Mode::Apps => "Apps",
@@ -44,12 +54,12 @@ impl Mode {
         }
     }
 
-    /// Placeholder text shown when the query is empty.
+    /// Placeholder text shown when the query is empty — the scope name.
     pub fn placeholder(self) -> &'static str {
         match self {
-            Mode::Apps => "Search apps",
-            Mode::Files => "Search files",
-            Mode::Clipboard => "Search clipboard",
+            Mode::Apps => "Applications",
+            Mode::Files => "Files",
+            Mode::Clipboard => "Clipboard",
         }
     }
 }

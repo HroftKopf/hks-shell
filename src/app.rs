@@ -120,6 +120,13 @@ pub struct App {
     clipboard_history: Vec<String>,
     clipboard_poll_at: Instant,
 
+    /// Mode-highlight animation: current fractional position, and the tween
+    /// endpoints + start time for the liquid move between segments.
+    mode_pos: f32,
+    mode_from: f32,
+    mode_to: f32,
+    mode_anim: Instant,
+
     running: bool,
 }
 
@@ -161,6 +168,10 @@ impl App {
             nav_last: Instant::now(),
             clipboard_history: Vec::new(),
             clipboard_poll_at: Instant::now(),
+            mode_pos: 0.0,
+            mode_from: 0.0,
+            mode_to: 0.0,
+            mode_anim: Instant::now(),
             running: true,
         }
     }
@@ -211,6 +222,9 @@ impl App {
         }
         self.query.clear();
         self.mode = Mode::Apps;
+        self.mode_pos = 0.0;
+        self.mode_from = 0.0;
+        self.mode_to = 0.0;
         self.results.clear();
         self.selected = 0;
         self.scroll_px = 0.0;
@@ -298,6 +312,10 @@ impl App {
             Keysym::Tab | Keysym::ISO_Left_Tab => {
                 // Cycle the search scope, Spotlight style; keep the typed query.
                 self.mode = self.mode.next();
+                // Kick off the liquid highlight move from the current position.
+                self.mode_from = self.mode_pos;
+                self.mode_to = self.mode.index() as f32;
+                self.mode_anim = Instant::now();
                 self.on_query_changed();
             }
             Keysym::BackSpace => {
@@ -399,6 +417,38 @@ impl App {
                 self.on_query_changed();
             }
             _ => {}
+        }
+    }
+
+    /// Whether the mode highlight is mid-animation.
+    pub fn mode_animating(&self) -> bool {
+        self.mode_anim.elapsed() < Duration::from_millis(190)
+    }
+
+    /// Advance the liquid mode-highlight tween: ease the position and stretch it
+    /// horizontally (peaking mid-move) so the circle flows between segments.
+    pub fn tick_mode(&mut self) {
+        if self.ui.is_none() {
+            return;
+        }
+        let dur = 0.15_f32;
+        let t = self.mode_anim.elapsed().as_secs_f32();
+        if t >= dur && (self.mode_pos - self.mode_to).abs() < 0.001 {
+            return; // settled
+        }
+        let p = (t / dur).clamp(0.0, 1.0);
+        let ease = smoothstep(0.0, 1.0, p);
+        self.mode_pos = self.mode_from + (self.mode_to - self.mode_from) * ease;
+        // Subtle horizontal stretch (bell: 0 at ends, small peak mid-move).
+        let dist = (self.mode_to - self.mode_from).abs().min(1.6);
+        let stretch = 5.0 * dist * (std::f32::consts::PI * p).sin();
+
+        let pos = self.mode_pos;
+        if let Some(ui) = self.ui.as_mut() {
+            if let Some(renderer) = ui.renderer.as_mut() {
+                renderer.set_mode_highlight(pos, stretch);
+                renderer.render();
+            }
         }
     }
 
@@ -549,11 +599,11 @@ impl App {
         };
 
         let caret = caret_alpha(self.caret_clock.elapsed());
-        let mode_label = self.mode.label();
+        let mode_pos = self.mode_pos;
         if let Some(ui) = self.ui.as_mut() {
             if let Some(renderer) = ui.renderer.as_mut() {
                 renderer.set_text(&text, placeholder);
-                renderer.set_mode(mode_label);
+                renderer.set_mode_highlight(mode_pos, 0.0);
                 renderer.set_answer(big_answer.as_deref());
                 renderer.set_scroll_offset(self.scroll_px);
                 renderer.set_results(&titles, &subtitles, &icons, self.mode == Mode::Clipboard);

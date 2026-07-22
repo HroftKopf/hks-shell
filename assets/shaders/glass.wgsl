@@ -22,6 +22,7 @@ struct Uniforms {
     scrollbar_height: f32,
     caret_alpha: f32,
     scroll_offset: f32, // results scrolled up by this many logical px
+    mode_sel: vec4<f32>, // x = active mode index
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -99,6 +100,26 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     rgb = mix(rgb, vec3<f32>(0.95, 0.95, 0.98), icon_cov);
     a = max(a, icon_cov * 0.92);
 
+    // Mode selector: separate icons on the right (no container). Only the
+    // active one gets a rounded highlight plate behind it. Geometry must match
+    // renderer's MODE_* constants (seg_w 44, margin 9).
+    {
+        let seg_w = 44.0;
+        let count = 3.0;
+        let margin = 9.0;
+        let cont_left = res.x - margin - count * seg_w;
+        let cy = 25.0;
+        let seg_cx = cont_left + (u.mode_sel.x + 0.5) * seg_w;
+        // Ellipse: horizontally stretched by mode_sel.y during the move.
+        let rx = 17.0 + u.mode_sel.y;
+        let ry = 17.0;
+        let q = p - vec2<f32>(seg_cx, cy);
+        let seg_d = (length(q / vec2<f32>(rx, ry)) - 1.0) * min(rx, ry);
+        let seg_cov = (1.0 - smootherstep(-0.75, 0.75, seg_d)) * coverage;
+        rgb = mix(rgb, vec3<f32>(0.5, 0.5, 0.52), seg_cov * 0.75);
+        a = max(a, seg_cov * 0.75); // grey disc at 0.75 opacity
+    }
+
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.
     if (u.caret_x > 0.5) {
         let cd = sd_round_rect(p - vec2<f32>(u.caret_x, 25.0), vec2<f32>(1.0, 11.0), 1.0);
@@ -112,7 +133,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.sel_height > 0.5) {
         // Slightly larger inset on the right so the plate clears the scrollbar
         // thumb (its left edge sits at res.x - 11.5) instead of touching it.
-        let left_inset = 10.0;
+        let left_inset = 13.0;
         let right_inset = 13.0;
         let hl_center = vec2<f32>((left_inset + res.x - right_inset) * 0.5, u.sel_top + u.sel_height * 0.5);
         let hl_half = vec2<f32>((res.x - left_inset - right_inset) * 0.5, u.sel_height * 0.5 - 3.0);

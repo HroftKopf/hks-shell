@@ -23,6 +23,9 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     ("code", include_bytes!("../../assets/icons/filetypes/code.svg")),
     ("calc", include_bytes!("../../assets/icons/filetypes/calc.svg")),
     ("clip", include_bytes!("../../assets/icons/filetypes/clip.svg")),
+    ("mode-apps", include_bytes!("../../assets/icons/modes/apps.svg")),
+    ("mode-files", include_bytes!("../../assets/icons/modes/files.svg")),
+    ("mode-clip", include_bytes!("../../assets/icons/modes/clip.svg")),
 ];
 
 /// Resolve an icon name (or absolute path) from the `.desktop` `Icon=` key to a
