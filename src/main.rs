@@ -1,4 +1,5 @@
 mod app;
+mod clipboard;
 mod config;
 mod ipc;
 mod renderer;
@@ -132,6 +133,7 @@ fn main() {
         if last_frame.elapsed() >= frame {
             last_frame = Instant::now();
             app.reload_config_if_changed();
+            app.tick_clipboard();
             app.update_caret();
         }
     }

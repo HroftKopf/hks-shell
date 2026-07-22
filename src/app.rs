@@ -115,6 +115,11 @@ pub struct App {
     nav_press: Instant,
     nav_last: Instant,
 
+    /// In-memory clipboard history (most recent first), polled from the system
+    /// selection. Not persisted to disk (privacy).
+    clipboard_history: Vec<String>,
+    clipboard_poll_at: Instant,
+
     running: bool,
 }
 
@@ -154,6 +159,8 @@ impl App {
             held_key: None,
             nav_press: Instant::now(),
             nav_last: Instant::now(),
+            clipboard_history: Vec::new(),
+            clipboard_poll_at: Instant::now(),
             running: true,
         }
     }
@@ -395,9 +402,35 @@ impl App {
         }
     }
 
+    /// Poll the system clipboard (throttled) and prepend new text to the
+    /// in-memory history. Refreshes live if the clipboard mode is showing.
+    pub fn tick_clipboard(&mut self) {
+        if self.clipboard_poll_at.elapsed() < Duration::from_millis(1000) {
+            return;
+        }
+        self.clipboard_poll_at = Instant::now();
+
+        let Some(text) = crate::clipboard::current() else {
+            return;
+        };
+        if self.clipboard_history.first().map(String::as_str) == Some(text.as_str()) {
+            return; // unchanged
+        }
+        self.clipboard_history.retain(|entry| entry != &text);
+        self.clipboard_history.insert(0, text);
+        self.clipboard_history.truncate(50);
+
+        if self.mode == Mode::Clipboard && self.ui.is_some() {
+            self.on_query_changed();
+        }
+    }
+
     /// Re-run the search after the query changed, resize the panel and redraw.
     fn on_query_changed(&mut self) {
-        self.results = self.search.query(self.mode, &self.query);
+        self.results = match self.mode {
+            Mode::Clipboard => crate::clipboard::results(&self.clipboard_history, &self.query),
+            _ => self.search.query(self.mode, &self.query),
+        };
         self.selected = 0;
         self.scroll_px = 0.0;
         self.scroll_target = 0.0;
@@ -523,7 +556,7 @@ impl App {
                 renderer.set_mode(mode_label);
                 renderer.set_answer(big_answer.as_deref());
                 renderer.set_scroll_offset(self.scroll_px);
-                renderer.set_results(&titles, &subtitles, &icons);
+                renderer.set_results(&titles, &subtitles, &icons, self.mode == Mode::Clipboard);
                 renderer.set_selection(selection);
                 renderer.set_caret_alpha(caret);
                 renderer.set_scrollbar(sb_top, sb_h);

@@ -47,6 +47,7 @@ fn physical(logical: u32) -> u32 {
 pub const BAR_H: f32 = 50.0;
 pub const ROW_H: f32 = 48.0;
 const RESULT_FONT: f32 = 15.0;
+const COMPACT_FONT: f32 = 12.5; // clipboard rows (entries can be long)
 const SUB_FONT: f32 = 13.0;
 const ANSWER_FONT: f32 = 22.0; // big calculator result
 const RESULT_LEFT: f32 = 68.0; // text start (leaves room for the icon)
@@ -441,8 +442,11 @@ impl Renderer {
         titles: &[String],
         subtitles: &[String],
         icons: &[Option<String>],
+        compact: bool,
     ) {
         let attrs = Attrs::new().family(Family::Name("Inter"));
+        let font = if compact { COMPACT_FONT } else { RESULT_FONT };
+        self.results_buffer.set_metrics(Metrics::new(font, ROW_H));
         self.results_buffer
             .set_text(&titles.join("\n"), &attrs, Shaping::Advanced, None);
         self.results_buffer

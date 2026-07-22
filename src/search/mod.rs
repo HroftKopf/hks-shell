@@ -21,6 +21,8 @@ pub enum Mode {
     Apps,
     /// Match files under `$HOME` by name (a leading `.ext` filters by extension).
     Files,
+    /// Clipboard history (filtered by the query); Enter re-copies.
+    Clipboard,
 }
 
 impl Mode {
@@ -28,7 +30,8 @@ impl Mode {
     pub fn next(self) -> Mode {
         match self {
             Mode::Apps => Mode::Files,
-            Mode::Files => Mode::Apps,
+            Mode::Files => Mode::Clipboard,
+            Mode::Clipboard => Mode::Apps,
         }
     }
 
@@ -37,6 +40,7 @@ impl Mode {
         match self {
             Mode::Apps => "Apps",
             Mode::Files => "Files",
+            Mode::Clipboard => "Clipboard",
         }
     }
 
@@ -45,6 +49,7 @@ impl Mode {
         match self {
             Mode::Apps => "Search apps",
             Mode::Files => "Search files",
+            Mode::Clipboard => "Search clipboard",
         }
     }
 }
@@ -68,6 +73,9 @@ impl Query {
                 let (extension, term) = split_extension(text);
                 Query::Files { extension, term }
             }
+            // Clipboard results are built in the app (it owns the history), so
+            // this variant never reaches the providers; keep the match total.
+            Mode::Clipboard => Query::Apps { term: String::new() },
         }
     }
 
@@ -136,11 +144,7 @@ impl Action {
                     eprintln!("failed to open {}: {err}", path.display());
                 }
             }
-            Action::Copy { text } => {
-                if let Err(err) = std::process::Command::new("wl-copy").arg(text).spawn() {
-                    eprintln!("failed to copy (is wl-clipboard installed?): {err}");
-                }
-            }
+            Action::Copy { text } => crate::clipboard::set(text),
             Action::None => {}
         }
     }
@@ -184,6 +188,7 @@ impl Search {
             return match mode {
                 Mode::Apps => recent::recent_apps(),
                 Mode::Files => recent::recent_files(),
+                Mode::Clipboard => Vec::new(),
             };
         }
 
