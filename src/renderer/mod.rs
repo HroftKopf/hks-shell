@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use icons::{IconSource, rasterize_icon, resolve_icon};
 
 // Search-bar text layout (logical px).
-const TEXT_LEFT: f32 = 68.0; // query text aligns with the result-name column
+const TEXT_LEFT: f32 = 61.0; // query text, nudged slightly left of the result column
 const TEXT_TOP: f32 = 12.0;
 const FONT_SIZE: f32 = 20.0;
 const LINE_HEIGHT: f32 = 26.0;
@@ -48,6 +48,7 @@ pub const BAR_H: f32 = 50.0;
 pub const ROW_H: f32 = 48.0;
 const RESULT_FONT: f32 = 15.0;
 const SUB_FONT: f32 = 13.0;
+const ANSWER_FONT: f32 = 30.0; // big calculator result
 const RESULT_LEFT: f32 = 68.0; // text start (leaves room for the icon)
 pub const RESULTS_TOP: f32 = 58.0;
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
@@ -181,6 +182,9 @@ pub struct Renderer {
     mode_buffer: Buffer,
     /// Physical-px left edge of the mode label (right-aligned in set_mode).
     mode_left: f32,
+    /// Big calculator answer drawn over the first result row (empty = none).
+    answer_buffer: Buffer,
+    has_answer: bool,
 
     /// Cache from icon name to its glyph id. `None` records a *miss* so a
     /// failing freedesktop lookup (which scans every theme dir) runs once, not
@@ -298,6 +302,10 @@ impl Renderer {
         let mut mode_buffer = Buffer::new(&mut font_system, Metrics::new(MODE_FONT, LINE_HEIGHT));
         mode_buffer.set_size(Some(width as f32), Some(height as f32));
         mode_buffer.shape_until_scroll(&mut font_system, false);
+        let mut answer_buffer =
+            Buffer::new(&mut font_system, Metrics::new(ANSWER_FONT, ANSWER_FONT + 4.0));
+        answer_buffer.set_size(Some(width as f32), Some(height as f32));
+        answer_buffer.shape_until_scroll(&mut font_system, false);
         let text_color = TextColor::rgb(55, 55, 65);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -412,6 +420,8 @@ impl Renderer {
             text_color,
             mode_buffer,
             mode_left: 0.0,
+            answer_buffer,
+            has_answer: false,
 
             icon_ids: HashMap::new(),
             icon_sources: Vec::new(),
@@ -503,6 +513,20 @@ impl Renderer {
         };
     }
 
+    /// Set the big calculator answer drawn over the first result row (`None`
+    /// clears it, restoring the normal row title).
+    pub fn set_answer(&mut self, text: Option<&str>) {
+        self.has_answer = text.is_some();
+        self.answer_buffer.set_text(
+            text.unwrap_or(""),
+            &Attrs::new().family(Family::Name("Inter")),
+            Shaping::Advanced,
+            None,
+        );
+        self.answer_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+    }
+
     /// Set the right-aligned scope label ("Apps"/"Files") in the search bar.
     pub fn set_mode(&mut self, label: &str) {
         self.mode_buffer.set_text(
@@ -541,6 +565,8 @@ impl Renderer {
         self.icon_anchor
             .set_size(Some(width as f32), Some(height as f32));
         self.mode_buffer
+            .set_size(Some(width as f32), Some(height as f32));
+        self.answer_buffer
             .set_size(Some(width as f32), Some(height as f32));
         self.write_uniforms();
     }
@@ -686,6 +712,21 @@ impl Renderer {
                             bottom: self.config.height as i32,
                         },
                         default_color: TextColor::rgba(255, 255, 255, 235),
+                        custom_glyphs: &[],
+                    },
+                    // Big calculator answer over the first row (empty otherwise).
+                    TextArea {
+                        buffer: &self.answer_buffer,
+                        left: RESULT_LEFT,
+                        top: RESULTS_TOP + 5.0,
+                        scale: RENDER_SCALE,
+                        bounds: TextBounds {
+                            left: 0,
+                            top: 0,
+                            right: self.config.width as i32,
+                            bottom: self.config.height as i32,
+                        },
+                        default_color: TextColor::rgba(255, 255, 255, 255),
                         custom_glyphs: &[],
                     },
                     // Row icons (custom glyphs), anchored at (0,0) so the glyph

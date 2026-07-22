@@ -89,8 +89,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var a = clamp(u.base_alpha * edge_material_scale + border_highlight * 0.12, 0.0, 0.65);
 
     // Magnifier icon on the left: a ring plus a diagonal handle, drawn in grey.
-    // Magnifier centered in the icon column (ICON_LEFT 20 + ICON_SIZE/2 16.5 = 36.5).
-    let icon_center = vec2<f32>(36.5, 25.0);
+    // Nudged slightly left of the result-icon column for a lighter look.
+    let icon_center = vec2<f32>(30.0, 24.0);
     let ip = p - icon_center;
     let ring = abs(length(ip) - 7.0) - 1.4;
     let handle = sd_segment(ip, vec2<f32>(5.0, 5.0), vec2<f32>(11.0, 11.0)) - 1.5;
