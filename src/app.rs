@@ -12,7 +12,10 @@ use smithay_client_toolkit::{
     },
     shell::{
         WaylandSurface,
-        wlr_layer::{LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
     },
 };
 use wayland_client::{
@@ -48,52 +51,163 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 pub const OUTPUT_WIDTH: i32 = 2867;
 pub const OUTPUT_HEIGHT: i32 = 1200;
 
+const SURFACE_WIDTH: i32 = 580;
+const SURFACE_HEIGHT: i32 = 50;
+
+/// Everything tied to a single on-screen showing of the launcher: recreated on
+/// show, destroyed on hide. Field order matters for drop: the wgpu renderer
+/// (its surface is bound to the wl_surface) must drop before `layer_surface`,
+/// which destroys the wl_surface.
+struct Ui {
+    renderer: Option<Renderer>,
+    viewport: WpViewport,
+    layer_surface: LayerSurface,
+    surface_width: i32,
+    surface_height: i32,
+}
+
 pub struct App {
     pub registry_state: RegistryState,
     pub seat_state: SeatState,
 
-    pub layer_surface: LayerSurface,
-    pub viewport: WpViewport,
-    pub pointer: Option<wl_pointer::WlPointer>,
-    pub keyboard: Option<wl_keyboard::WlKeyboard>,
+    // Globals kept alive so the surface can be (re)created on each show.
+    compositor: wl_compositor::WlCompositor,
+    layer_shell: LayerShell,
+    viewporter: WpViewporter,
+
+    pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
 
     /// Current search query text.
-    pub query: String,
+    query: String,
     /// Active search scope (Apps/Files), switched with Tab.
-    pub mode: Mode,
+    mode: Mode,
     /// Reference time for the caret blink phase (reset on keystroke).
-    pub caret_clock: Instant,
+    caret_clock: Instant,
 
-    pub search: Search,
-    pub results: Vec<SearchResult>,
-    pub selected: usize,
+    search: Search,
+    results: Vec<SearchResult>,
+    selected: usize,
     /// Index of the first visible result row (scroll position).
-    pub scroll: usize,
+    scroll: usize,
 
-    pub renderer: Option<Renderer>,
+    /// Present only while the launcher is shown; `None` when hidden.
+    ui: Option<Ui>,
 
-    pub position_top: i32,
-    pub position_left: i32,
-
-    pub surface_width: i32,
-    pub surface_height: i32,
-
-    pub running: bool,
+    running: bool,
 }
 
 impl App {
+    pub fn new(
+        registry_state: RegistryState,
+        seat_state: SeatState,
+        compositor: wl_compositor::WlCompositor,
+        layer_shell: LayerShell,
+        viewporter: WpViewporter,
+        search: Search,
+    ) -> Self {
+        Self {
+            registry_state,
+            seat_state,
+            compositor,
+            layer_shell,
+            viewporter,
+            pointer: None,
+            keyboard: None,
+            query: String::new(),
+            mode: Mode::Apps,
+            caret_clock: Instant::now(),
+            search,
+            results: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            ui: None,
+            running: true,
+        }
+    }
+
+    /// Toggle the launcher between shown and hidden (the hotkey action).
+    pub fn toggle(&mut self, queue_handle: &QueueHandle<Self>) {
+        if self.ui.is_some() {
+            self.hide();
+        } else {
+            self.show(queue_handle);
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// Create the layer surface, grab the keyboard, and reset to a clean query.
+    /// The renderer is created on the first configure.
+    pub fn show(&mut self, queue_handle: &QueueHandle<Self>) {
+        if self.ui.is_some() {
+            return;
+        }
+        self.query.clear();
+        self.mode = Mode::Apps;
+        self.results.clear();
+        self.selected = 0;
+        self.scroll = 0;
+        self.caret_clock = Instant::now();
+
+        let surface = self.compositor.create_surface(queue_handle, ());
+        let layer_surface = self.layer_shell.create_layer_surface(
+            queue_handle,
+            surface,
+            Layer::Overlay,
+            Some("hks-shell"),
+            None,
+        );
+        let viewport =
+            self.viewporter
+                .get_viewport(layer_surface.wl_surface(), queue_handle, ());
+        viewport.set_destination(SURFACE_WIDTH, SURFACE_HEIGHT);
+
+        layer_surface.set_size(SURFACE_WIDTH as u32, SURFACE_HEIGHT as u32);
+        layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        let left = ((OUTPUT_WIDTH - SURFACE_WIDTH) / 2).max(0);
+        let top = ((OUTPUT_HEIGHT - SURFACE_HEIGHT) / 2).max(0);
+        layer_surface.set_margin(top, 0, 0, left);
+        layer_surface.commit();
+
+        self.ui = Some(Ui {
+            renderer: None,
+            viewport,
+            layer_surface,
+            surface_width: SURFACE_WIDTH,
+            surface_height: SURFACE_HEIGHT,
+        });
+    }
+
+    /// Unmap and destroy the surface (the frost follows geometry, so hiding
+    /// means truly unmapping — a transparent frame would leave the glass band).
+    /// The process and the search index stay alive.
+    pub fn hide(&mut self) {
+        if let Some(ui) = self.ui.take() {
+            ui.viewport.destroy();
+            // Dropping `ui` destroys the renderer (wgpu surface) before the
+            // layer surface (which destroys the wl_surface) — see Ui field order.
+        }
+    }
+
     fn ensure_renderer(&mut self, connection: &Connection) {
-        if self.renderer.is_some() {
+        let Some(ui) = self.ui.as_mut() else {
+            return;
+        };
+        if ui.renderer.is_some() {
             return;
         }
         let display_ptr = connection.backend().display_ptr() as *mut c_void;
-        let surface_ptr = self.layer_surface.wl_surface().id().as_ptr() as *mut c_void;
+        let surface_ptr = ui.layer_surface.wl_surface().id().as_ptr() as *mut c_void;
 
-        self.renderer = Some(Renderer::new(
+        ui.renderer = Some(Renderer::new(
             display_ptr,
             surface_ptr,
-            self.surface_width as u32,
-            self.surface_height as u32,
+            ui.surface_width as u32,
+            ui.surface_height as u32,
             GlassParams::default(),
         ));
     }
@@ -102,14 +216,13 @@ impl App {
     fn handle_key(&mut self, event: &KeyEvent) {
         match event.keysym {
             Keysym::Escape => {
-                // For now Escape closes the launcher; later it will just hide it.
-                self.running = false;
+                self.hide();
             }
             Keysym::Return | Keysym::KP_Enter => {
                 if let Some(result) = self.results.get(self.selected) {
                     result.action.run();
                 }
-                self.running = false;
+                self.hide();
             }
             Keysym::Up => {
                 if self.selected > 0 {
@@ -161,9 +274,11 @@ impl App {
     /// Update the caret opacity from the blink phase (called each frame tick).
     pub fn update_caret(&mut self) {
         let alpha = caret_alpha(self.caret_clock.elapsed());
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.set_caret_alpha(alpha);
-            renderer.render();
+        if let Some(ui) = self.ui.as_mut() {
+            if let Some(renderer) = ui.renderer.as_mut() {
+                renderer.set_caret_alpha(alpha);
+                renderer.render();
+            }
         }
     }
 
@@ -180,19 +295,35 @@ impl App {
     /// Resize the panel to fit the results, or just redraw if the height is
     /// unchanged. On resize the compositor's configure drives the redraw.
     fn sync_panel(&mut self) {
+        if self.ui.is_none() {
+            return;
+        }
         let target = self.target_height();
-        if target != self.surface_height {
-            self.surface_height = target;
-            self.layer_surface
-                .set_size(self.surface_width as u32, target as u32);
-            self.layer_surface.commit();
-        } else {
+        let resized = {
+            let ui = self.ui.as_mut().unwrap();
+            if target != ui.surface_height {
+                ui.surface_height = target;
+                ui.layer_surface
+                    .set_size(ui.surface_width as u32, target as u32);
+                ui.layer_surface.commit();
+                true
+            } else {
+                false
+            }
+        };
+        // On resize the compositor's configure drives the redraw; otherwise
+        // redraw now.
+        if !resized {
             self.refresh();
         }
     }
 
     /// Push the current query + results to the renderer and redraw.
     fn refresh(&mut self) {
+        let Some(surface_height) = self.ui.as_ref().map(|ui| ui.surface_height) else {
+            return;
+        };
+
         let (text, placeholder) = if self.query.is_empty() {
             (self.mode.placeholder().to_string(), true)
         } else {
@@ -220,7 +351,7 @@ impl App {
         let total = self.results.len();
         let (sb_top, sb_h) = if total > MAX_ROWS {
             let track_top = RESULTS_TOP;
-            let track_h = ((self.surface_height as f32 - 8.0) - track_top).max(1.0);
+            let track_h = ((surface_height as f32 - 8.0) - track_top).max(1.0);
             let thumb_h = (MAX_ROWS as f32 / total as f32 * track_h).max(24.0);
             let frac = (scroll as f32 / (total - MAX_ROWS) as f32).clamp(0.0, 1.0);
             (track_top + frac * (track_h - thumb_h), thumb_h)
@@ -229,14 +360,17 @@ impl App {
         };
 
         let caret = caret_alpha(self.caret_clock.elapsed());
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.set_text(&text, placeholder);
-            renderer.set_mode(self.mode.label());
-            renderer.set_results(&titles, &subtitles, &icons);
-            renderer.set_selection(selection);
-            renderer.set_caret_alpha(caret);
-            renderer.set_scrollbar(sb_top, sb_h);
-            renderer.render();
+        let mode_label = self.mode.label();
+        if let Some(ui) = self.ui.as_mut() {
+            if let Some(renderer) = ui.renderer.as_mut() {
+                renderer.set_text(&text, placeholder);
+                renderer.set_mode(mode_label);
+                renderer.set_results(&titles, &subtitles, &icons);
+                renderer.set_selection(selection);
+                renderer.set_caret_alpha(caret);
+                renderer.set_scrollbar(sb_top, sb_h);
+                renderer.render();
+            }
         }
     }
 }
@@ -272,7 +406,9 @@ impl LayerShellHandler for App {
         _queue_handle: &QueueHandle<Self>,
         _layer: &LayerSurface,
     ) {
-        self.running = false;
+        // Compositor destroyed our surface — drop our state and stay a hidden
+        // daemon rather than exiting.
+        self.ui = None;
     }
 
     fn configure(
@@ -284,13 +420,15 @@ impl LayerShellHandler for App {
         _serial: u32,
     ) {
         self.ensure_renderer(connection);
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.resize(self.surface_width as u32, self.surface_height as u32);
+        if let Some(ui) = self.ui.as_mut() {
+            let (w, h) = (ui.surface_width, ui.surface_height);
+            if let Some(renderer) = ui.renderer.as_mut() {
+                renderer.resize(w as u32, h as u32);
+            }
+            // Update the viewport destination together with the resized buffer
+            // (the render below commits both atomically), avoiding a stretch.
+            ui.viewport.set_destination(w, h);
         }
-        // Update the viewport destination together with the resized buffer (the
-        // render below commits both atomically), avoiding a stretched frame.
-        self.viewport
-            .set_destination(self.surface_width, self.surface_height);
         self.refresh();
     }
 }
@@ -367,10 +505,17 @@ impl PointerHandler for App {
         _pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
+        let Some(wl_surface) = self
+            .ui
+            .as_ref()
+            .map(|ui| ui.layer_surface.wl_surface().clone())
+        else {
+            return;
+        };
         let mut scroll_delta: i32 = 0;
 
         for event in events {
-            if &event.surface != self.layer_surface.wl_surface() {
+            if event.surface != wl_surface {
                 continue;
             }
 

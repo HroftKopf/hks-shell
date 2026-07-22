@@ -17,6 +17,26 @@
 // on save; only shader-source changes in the fork need a rebuild.
 // ============================================================================
 
+// ── Launcher: hidden daemon at login + hotkey to toggle ─────────────────────
+// (Replace /home/hks/hks-shell with your checkout path.)
+//
+// The DAEMON creates the GPU surface, so on NixOS it needs the dev-shell's
+// runtime libs (libwayland, Vulkan) — start it through nix-shell (slow only
+// once, at login). `--daemon` keeps it hidden so it doesn't grab the keyboard
+// until you toggle it. The single process keeps the app/file index warm, so
+// opening is instant after the first launch.
+spawn-at-startup "sh" "-c" "cd /home/hks/hks-shell && exec nix-shell --run './target/debug/hks-shell --daemon'"
+
+// The HOTKEY calls the raw binary directly — its toggle path returns before it
+// touches Wayland, so it needs no special env and stays instant. Add this line
+// to your EXISTING `binds { }` block (Niri won't accept a second binds block):
+//
+//   Mod+Space hotkey-overlay-title="Launcher" { spawn "/home/hks/hks-shell/target/debug/hks-shell"; }
+//
+// Once the Nix package wraps the binary this simplifies to
+//   spawn-at-startup "hks-shell" "--daemon"
+//   Mod+Space { spawn "hks-shell"; }
+
 // Global blur strength — shared by every background-effect (the layer-rule
 // below sets `blur true`, which uses these passes).
 blur {

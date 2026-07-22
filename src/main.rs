@@ -1,33 +1,40 @@
 mod app;
+mod ipc;
 mod renderer;
 mod search;
 
 use smithay_client_toolkit::{
     registry::RegistryState,
     seat::SeatState,
-    shell::{
-        WaylandSurface,
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell},
-    },
+    shell::wlr_layer::LayerShell,
 };
 use wayland_client::{
     Connection, globals::registry_queue_init, protocol::wl_compositor,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
+use std::io::Read;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use app::{App, OUTPUT_HEIGHT, OUTPUT_WIDTH};
-
-const SURFACE_WIDTH: i32 = 580;
-const SURFACE_HEIGHT: i32 = 50;
+use app::App;
 
 fn main() {
-    let initial_left = ((OUTPUT_WIDTH - SURFACE_WIDTH) / 2).max(0);
-    let initial_top = ((OUTPUT_HEIGHT - SURFACE_HEIGHT) / 2).max(0);
+    // `--daemon` (used by spawn-at-startup) starts hidden; a bare invocation
+    // (the hotkey) toggles a running daemon, or becomes one and shows.
+    let start_hidden = std::env::args().any(|arg| arg == "--daemon");
+
+    if start_hidden {
+        if ipc::daemon_alive() {
+            return; // already running
+        }
+    } else if ipc::send_toggle() {
+        return; // told the running daemon to toggle
+    }
+
+    let listener = ipc::bind_listener().expect("failed to bind the hks-shell socket");
 
     let connection =
         Connection::connect_to_env().expect("failed to connect to the Wayland compositor");
@@ -42,79 +49,37 @@ fn main() {
     let compositor: wl_compositor::WlCompositor = globals
         .bind(&queue_handle, 1..=6, ())
         .expect("compositor not available");
-    let surface = compositor.create_surface(&queue_handle, ());
-
     let layer_shell = LayerShell::bind(&globals, &queue_handle).expect("layer shell not available");
-    let layer_surface = layer_shell.create_layer_surface(
-        &queue_handle,
-        surface,
-        Layer::Overlay,
-        Some("hks-shell"),
-        None,
-    );
-
-    // wp_viewport: the buffer is rendered at physical (1.2x) resolution; the
-    // viewport maps it back to the logical surface size so the fractional-scale
-    // output shows a crisp 1:1 image instead of upscaling a soft one.
     let viewporter: WpViewporter = globals
         .bind(&queue_handle, 1..=1, ())
         .expect("wp_viewporter not available");
-    let viewport = viewporter.get_viewport(layer_surface.wl_surface(), &queue_handle, ());
-    viewport.set_destination(SURFACE_WIDTH, SURFACE_HEIGHT);
 
-    let mut app = App {
+    let mut app = App::new(
         registry_state,
         seat_state,
+        compositor,
+        layer_shell,
+        viewporter,
+        search::Search::new(),
+    );
 
-        layer_surface,
-        viewport,
-        pointer: None,
-        keyboard: None,
+    // A bare launch is the hotkey press that started us: show immediately so the
+    // first press opens the launcher rather than just spawning a hidden daemon.
+    if !start_hidden {
+        app.show(&queue_handle);
+    }
 
-        query: String::new(),
-        mode: search::Mode::Apps,
-        caret_clock: Instant::now(),
-
-        search: search::Search::new(),
-        results: Vec::new(),
-        selected: 0,
-        scroll: 0,
-
-        renderer: None,
-
-        position_top: initial_top,
-        position_left: initial_left,
-
-        surface_width: SURFACE_WIDTH,
-        surface_height: SURFACE_HEIGHT,
-
-        running: true,
-    };
-
-    app.layer_surface
-        .set_size(SURFACE_WIDTH as u32, SURFACE_HEIGHT as u32);
-    app.layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
-    // Grab keyboard focus so the launcher receives typed input immediately.
-    app.layer_surface
-        .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-    app.layer_surface
-        .set_margin(app.position_top, 0, 0, app.position_left);
-
-    // First commit requests a configure from the compositor; the renderer is
-    // created and first frame drawn in the configure handler.
-    app.layer_surface.commit();
-
-    // Event loop with a caret-blink timer: poll the Wayland fd with a timeout,
-    // ticking the caret fade at ~25 fps while idle.
+    // Event loop: poll the Wayland fd (for events + the ~25fps caret tick) and
+    // the toggle socket together.
     let frame = Duration::from_millis(40);
     let mut last_frame = Instant::now();
 
-    while app.running {
+    while app.running() {
         let _ = connection.flush();
         event_queue
             .dispatch_pending(&mut app)
             .expect("Wayland event dispatch error");
-        if !app.running {
+        if !app.running() {
             break;
         }
 
@@ -127,11 +92,17 @@ fn main() {
             tv_sec: remaining.as_secs() as _,
             tv_nsec: remaining.subsec_nanos() as _,
         };
-        let fd = connection.as_fd();
-        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-        let ready = poll(&mut fds, Some(&timeout)).map(|n| n > 0).unwrap_or(false);
+        let wl_fd = connection.as_fd();
+        let sock_fd = listener.as_fd();
+        let mut fds = [
+            PollFd::new(&wl_fd, PollFlags::IN),
+            PollFd::new(&sock_fd, PollFlags::IN),
+        ];
+        let _ = poll(&mut fds, Some(&timeout));
+        let wl_ready = fds[0].revents().contains(PollFlags::IN);
+        let sock_ready = fds[1].revents().contains(PollFlags::IN);
 
-        if ready {
+        if wl_ready {
             let _ = read_guard.read();
         } else {
             drop(read_guard);
@@ -139,6 +110,15 @@ fn main() {
         event_queue
             .dispatch_pending(&mut app)
             .expect("Wayland event dispatch error");
+
+        // Drain toggle requests (each connection = one hotkey press).
+        if sock_ready {
+            while let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 16];
+                let _ = stream.read(&mut buf);
+                app.toggle(&queue_handle);
+            }
+        }
 
         if last_frame.elapsed() >= frame {
             last_frame = Instant::now();
