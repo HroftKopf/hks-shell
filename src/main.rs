@@ -72,6 +72,7 @@ fn main() {
         keyboard: None,
 
         query: String::new(),
+        mode: search::Mode::Apps,
         caret_clock: Instant::now(),
 
         search: search::Search::new(),

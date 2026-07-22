@@ -24,7 +24,7 @@ use wayland_protocols::wp::viewporter::client::{
 };
 
 use crate::renderer::{BAR_H, GlassParams, RESULTS_TOP, ROW_H, Renderer};
-use crate::search::{Search, SearchResult};
+use crate::search::{Mode, Search, SearchResult};
 
 /// Max result rows shown (scroll comes later).
 const MAX_ROWS: usize = 10;
@@ -59,6 +59,8 @@ pub struct App {
 
     /// Current search query text.
     pub query: String,
+    /// Active search scope (Apps/Files), switched with Tab.
+    pub mode: Mode,
     /// Reference time for the caret blink phase (reset on keystroke).
     pub caret_clock: Instant,
 
@@ -127,6 +129,11 @@ impl App {
                     self.refresh();
                 }
             }
+            Keysym::Tab | Keysym::ISO_Left_Tab => {
+                // Cycle the search scope, Spotlight style; keep the typed query.
+                self.mode = self.mode.next();
+                self.on_query_changed();
+            }
             Keysym::BackSpace => {
                 self.query.pop();
                 self.on_query_changed();
@@ -144,7 +151,7 @@ impl App {
 
     /// Re-run the search after the query changed, resize the panel and redraw.
     fn on_query_changed(&mut self) {
-        self.results = self.search.query(&self.query);
+        self.results = self.search.query(self.mode, &self.query);
         self.selected = 0;
         self.scroll = 0;
         self.caret_clock = Instant::now(); // caret solid right after typing
@@ -187,7 +194,7 @@ impl App {
     /// Push the current query + results to the renderer and redraw.
     fn refresh(&mut self) {
         let (text, placeholder) = if self.query.is_empty() {
-            ("Search".to_string(), true)
+            (self.mode.placeholder().to_string(), true)
         } else {
             (self.query.clone(), false)
         };
@@ -224,6 +231,8 @@ impl App {
         let caret = caret_alpha(self.caret_clock.elapsed());
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_text(&text, placeholder);
+            renderer.set_mode(self.mode.label());
+            renderer.set_file_glyph(self.mode == Mode::Files);
             renderer.set_results(&titles, &subtitles, &icons);
             renderer.set_selection(selection);
             renderer.set_caret_alpha(caret);

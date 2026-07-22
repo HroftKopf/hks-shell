@@ -5,7 +5,7 @@ use freedesktop_desktop_entry::{DesktopEntry, Iter, default_paths, get_languages
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
 
-use super::{Action, SearchProvider, SearchResult};
+use super::{Action, Query, SearchProvider, SearchResult};
 
 struct AppEntry {
     name: String,
@@ -62,19 +62,21 @@ impl DesktopAppProvider {
             matcher: SkimMatcherV2::default(),
         }
     }
-
-    pub fn len(&self) -> usize {
-        self.apps.len()
-    }
 }
 
 impl SearchProvider for DesktopAppProvider {
-    fn search(&self, query: &str) -> Vec<SearchResult> {
+    fn search(&self, query: &Query) -> Vec<SearchResult> {
+        let Query::Apps { term } = query else {
+            return Vec::new();
+        };
+        if term.is_empty() {
+            return Vec::new();
+        }
         self.apps
             .iter()
             .filter_map(|app| {
                 self.matcher
-                    .fuzzy_match(&app.name, query)
+                    .fuzzy_match(&app.name, term)
                     .map(|score| SearchResult {
                         title: app.name.clone(),
                         subtitle: app.subtitle.clone(),

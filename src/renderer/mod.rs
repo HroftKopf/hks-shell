@@ -28,6 +28,9 @@ const TEXT_LEFT: f32 = 68.0; // query text aligns with the result-name column
 const TEXT_TOP: f32 = 12.0;
 const FONT_SIZE: f32 = 20.0;
 const LINE_HEIGHT: f32 = 26.0;
+const MODE_FONT: f32 = 13.0; // scope label ("Apps"/"Files")
+const MODE_TOP: f32 = 18.0; // baseline-nudged to center against the query text
+const MODE_RIGHT: f32 = 22.0; // logical gap from the bar's right edge
 
 /// Search-bar height, and per-result row height. `pub` so the app sizes the
 /// panel to fit the result count using the same layout numbers.
@@ -107,7 +110,9 @@ struct Uniforms {
     scrollbar_top: f32,
     scrollbar_height: f32,
     caret_alpha: f32,
-    _pad5: f32,
+    /// 1.0 when result rows are files (draw a generic document glyph in the
+    /// empty tile), 0.0 for apps (which have their own icon).
+    file_glyph: f32,
 }
 
 impl Uniforms {
@@ -123,6 +128,7 @@ impl Uniforms {
         caret_alpha: f32,
         scrollbar_top: f32,
         scrollbar_height: f32,
+        file_glyph: f32,
     ) -> Self {
         Self {
             resolution: [width as f32, height as f32],
@@ -141,7 +147,7 @@ impl Uniforms {
             scrollbar_top,
             scrollbar_height,
             caret_alpha,
-            _pad5: 0.0,
+            file_glyph,
         }
     }
 }
@@ -162,6 +168,7 @@ pub struct Renderer {
     caret_alpha: f32,
     scrollbar_top: f32,
     scrollbar_height: f32,
+    file_glyph: f32,
 
     // Text rendering (glyphon).
     font_system: FontSystem,
@@ -174,8 +181,15 @@ pub struct Renderer {
     subs_buffer: Buffer,
     icon_anchor: Buffer,
     text_color: TextColor,
+    /// Right-aligned scope label ("Apps"/"Files") shown in the search bar.
+    mode_buffer: Buffer,
+    /// Physical-px left edge of the mode label (right-aligned in set_mode).
+    mode_left: f32,
 
-    icon_ids: HashMap<String, u16>,
+    /// Cache from icon name to its glyph id. `None` records a *miss* so a
+    /// failing freedesktop lookup (which scans every theme dir) runs once, not
+    /// on every refresh — this is the difference between smooth and ~180ms/frame.
+    icon_ids: HashMap<String, Option<u16>>,
     icon_sources: Vec<IconSource>,
     icon_glyphs: Vec<CustomGlyph>,
 }
@@ -285,6 +299,9 @@ impl Renderer {
         // positions are absolute (glyph coords are relative to the TextArea).
         let mut icon_anchor = Buffer::new(&mut font_system, Metrics::new(RESULT_FONT, ROW_H));
         icon_anchor.set_size(Some(width as f32), Some(height as f32));
+        let mut mode_buffer = Buffer::new(&mut font_system, Metrics::new(MODE_FONT, LINE_HEIGHT));
+        mode_buffer.set_size(Some(width as f32), Some(height as f32));
+        mode_buffer.shape_until_scroll(&mut font_system, false);
         let text_color = TextColor::rgb(55, 55, 65);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -303,6 +320,7 @@ impl Renderer {
             0.0,
             -1.0,
             1.0,
+            0.0,
             0.0,
             0.0,
         );
@@ -386,6 +404,7 @@ impl Renderer {
             caret_alpha: 1.0,
             scrollbar_top: 0.0,
             scrollbar_height: 0.0,
+            file_glyph: 0.0,
 
             font_system,
             swash_cache,
@@ -397,6 +416,8 @@ impl Renderer {
             subs_buffer,
             icon_anchor,
             text_color,
+            mode_buffer,
+            mode_left: 0.0,
 
             icon_ids: HashMap::new(),
             icon_sources: Vec::new(),
@@ -443,14 +464,16 @@ impl Renderer {
     /// Get (resolving+decoding on first use) a stable custom-glyph id for an
     /// icon name; `None` if it can't be resolved.
     fn icon_id(&mut self, name: &str) -> Option<u16> {
-        if let Some(&id) = self.icon_ids.get(name) {
-            return Some(id);
+        if let Some(&cached) = self.icon_ids.get(name) {
+            return cached; // hit or cached miss
         }
-        let source = resolve_icon(name)?;
-        let id = self.icon_sources.len() as u16;
-        self.icon_sources.push(source);
-        self.icon_ids.insert(name.to_string(), id);
-        Some(id)
+        let resolved = resolve_icon(name).map(|source| {
+            let id = self.icon_sources.len() as u16;
+            self.icon_sources.push(source);
+            id
+        });
+        self.icon_ids.insert(name.to_string(), resolved);
+        resolved
     }
 
     /// Set the search-bar text (the query, or a dimmer placeholder when empty).
@@ -486,6 +509,28 @@ impl Renderer {
         };
     }
 
+    /// Set the right-aligned scope label ("Apps"/"Files") in the search bar.
+    pub fn set_mode(&mut self, label: &str) {
+        self.mode_buffer.set_text(
+            label,
+            &Attrs::new().family(Family::Name("Inter")),
+            Shaping::Advanced,
+            None,
+        );
+        self.mode_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+
+        // glyphon's TextArea.left is physical px and unscaled; glyph offsets are
+        // scaled by RENDER_SCALE. The bar's right edge is config.width (physical);
+        // right-align the label a MODE_RIGHT logical gap in from it.
+        let width = self
+            .mode_buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0_f32, f32::max);
+        self.mode_left = self.config.width as f32 - (MODE_RIGHT + width) * RENDER_SCALE;
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -500,6 +545,8 @@ impl Renderer {
         self.subs_buffer
             .set_size(Some(width as f32), Some(height as f32));
         self.icon_anchor
+            .set_size(Some(width as f32), Some(height as f32));
+        self.mode_buffer
             .set_size(Some(width as f32), Some(height as f32));
         self.write_uniforms();
     }
@@ -516,9 +563,16 @@ impl Renderer {
             self.caret_alpha,
             self.scrollbar_top,
             self.scrollbar_height,
+            self.file_glyph,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+    }
+
+    /// Toggle the generic document glyph drawn in empty result tiles (file mode).
+    pub fn set_file_glyph(&mut self, on: bool) {
+        self.file_glyph = if on { 1.0 } else { 0.0 };
+        self.write_uniforms();
     }
 
     /// Set the caret opacity (0..1) for the smooth blink.
@@ -608,6 +662,21 @@ impl Renderer {
                             bottom: self.config.height as i32,
                         },
                         default_color: self.text_color,
+                        custom_glyphs: &[],
+                    },
+                    // Scope label ("Apps"/"Files"), right-aligned in the bar.
+                    TextArea {
+                        buffer: &self.mode_buffer,
+                        left: self.mode_left,
+                        top: MODE_TOP,
+                        scale: RENDER_SCALE,
+                        bounds: TextBounds {
+                            left: 0,
+                            top: 0,
+                            right: self.config.width as i32,
+                            bottom: self.config.height as i32,
+                        },
+                        default_color: TextColor::rgba(255, 255, 255, 120),
                         custom_glyphs: &[],
                     },
                     // Result row titles.

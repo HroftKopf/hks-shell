@@ -3,8 +3,96 @@
 //! calculator, …) plug in without touching the launcher UI.
 
 mod desktop;
+mod files;
 
 pub use desktop::DesktopAppProvider;
+pub use files::FileProvider;
+
+use std::path::PathBuf;
+
+/// The active search scope. The user switches it explicitly (Tab), Spotlight
+/// style, instead of typing flags. New scopes slot in as new variants.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Default: fuzzy-match installed applications by name.
+    Apps,
+    /// Match files under `$HOME` by name (a leading `.ext` filters by extension).
+    Files,
+}
+
+impl Mode {
+    /// Cycle to the next scope (wraps around).
+    pub fn next(self) -> Mode {
+        match self {
+            Mode::Apps => Mode::Files,
+            Mode::Files => Mode::Apps,
+        }
+    }
+
+    /// Short label shown in the search bar.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Apps => "Apps",
+            Mode::Files => "Files",
+        }
+    }
+
+    /// Placeholder text shown when the query is empty.
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            Mode::Apps => "Search apps",
+            Mode::Files => "Search files",
+        }
+    }
+}
+
+/// A parsed query for a given [`Mode`]: the scope plus the terms to match.
+/// Handed to every provider; each handles the variant it knows and ignores the
+/// rest.
+pub enum Query {
+    Apps { term: String },
+    /// `extension` (lowercase, no dot) filters to one extension when present.
+    Files { extension: Option<String>, term: String },
+}
+
+impl Query {
+    /// Build a query from the active mode and the raw text.
+    pub fn build(mode: Mode, raw: &str) -> Query {
+        let text = raw.trim();
+        match mode {
+            Mode::Apps => Query::Apps { term: text.to_string() },
+            Mode::Files => {
+                let (extension, term) = split_extension(text);
+                Query::Files { extension, term }
+            }
+        }
+    }
+
+    /// Whether this query is specific enough to run — otherwise the launcher
+    /// shows an empty list (an empty app term, or file mode with neither an
+    /// extension nor a name, would match everything).
+    fn wants_results(&self) -> bool {
+        match self {
+            Query::Apps { term } => !term.is_empty(),
+            Query::Files { extension, term } => extension.is_some() || !term.is_empty(),
+        }
+    }
+}
+
+/// If `body` starts with a `.ext` token, split it into `(extension, rest)`;
+/// otherwise `(None, body)`. The extension is lowercased and dot-stripped.
+fn split_extension(body: &str) -> (Option<String>, String) {
+    let body = body.trim();
+    if let Some(rest) = body.strip_prefix('.') {
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let ext = parts.next().unwrap_or("");
+        let term = parts.next().unwrap_or("").trim().to_string();
+        if !ext.is_empty() {
+            return (Some(ext.to_ascii_lowercase()), term);
+        }
+    }
+    (None, body.to_string())
+}
 
 /// A single result row.
 #[derive(Clone)]
@@ -23,6 +111,10 @@ pub struct SearchResult {
 pub enum Action {
     /// Spawn a program detached from the shell.
     Launch { program: String, args: Vec<String> },
+    /// Open a file with its default handler (`xdg-open`).
+    Open { path: PathBuf },
+    /// No-op: an informational row (e.g. "Indexing…") that can't be activated.
+    None,
 }
 
 impl Action {
@@ -34,13 +126,19 @@ impl Action {
                     eprintln!("failed to launch {program}: {err}");
                 }
             }
+            Action::Open { path } => {
+                if let Err(err) = std::process::Command::new("xdg-open").arg(path).spawn() {
+                    eprintln!("failed to open {}: {err}", path.display());
+                }
+            }
+            Action::None => {}
         }
     }
 }
 
 /// A source of results for a query.
 pub trait SearchProvider {
-    fn search(&self, query: &str) -> Vec<SearchResult>;
+    fn search(&self, query: &Query) -> Vec<SearchResult>;
 }
 
 /// Aggregates providers and ranks their combined results.
@@ -51,19 +149,24 @@ pub struct Search {
 impl Search {
     pub fn new() -> Self {
         Self {
-            providers: vec![Box::new(DesktopAppProvider::load())],
+            providers: vec![
+                Box::new(DesktopAppProvider::load()),
+                Box::new(FileProvider::new()),
+            ],
         }
     }
 
-    /// Query all providers and return the best results, highest score first.
-    pub fn query(&self, query: &str) -> Vec<SearchResult> {
-        if query.is_empty() {
+    /// Query all providers for the active mode and return the best results,
+    /// highest score first.
+    pub fn query(&self, mode: Mode, raw: &str) -> Vec<SearchResult> {
+        let query = Query::build(mode, raw);
+        if !query.wants_results() {
             return Vec::new();
         }
         let mut results: Vec<SearchResult> = self
             .providers
             .iter()
-            .flat_map(|provider| provider.search(query))
+            .flat_map(|provider| provider.search(&query))
             .collect();
         results.sort_by(|a, b| b.score.cmp(&a.score));
         results.truncate(20);
