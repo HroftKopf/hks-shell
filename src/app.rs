@@ -57,7 +57,16 @@ fn file_mtime(path: PathBuf) -> Option<SystemTime> {
 pub const OUTPUT_WIDTH: i32 = 2867;
 pub const OUTPUT_HEIGHT: i32 = 1200;
 
-const SURFACE_HEIGHT: i32 = 68; // search-row height (spec)
+const SURFACE_HEIGHT: i32 = 68; // search-row height (spec, design space)
+
+/// On-screen shrink factor: the panel is laid out/rendered in design space and
+/// displayed `UI_SCALE`× smaller via the viewport (supersampled → stays crisp).
+const UI_SCALE: f32 = 1.2;
+
+/// Design-space logical px -> on-screen logical px.
+fn on_screen(design: i32) -> i32 {
+    (design as f32 / UI_SCALE).round() as i32
+}
 
 /// Everything tied to a single on-screen showing of the launcher: recreated on
 /// show, destroyed on hide. Field order matters for drop: the wgpu renderer
@@ -239,16 +248,19 @@ impl App {
             Some("hks-shell"),
             None,
         );
-        let width = self.surface_width;
+        let width = self.surface_width; // design space
         let viewport =
             self.viewporter
                 .get_viewport(layer_surface.wl_surface(), queue_handle, ());
-        viewport.set_destination(width, SURFACE_HEIGHT);
+        // On-screen size is design / UI_SCALE; the renderer still uses design.
+        let on_w = on_screen(width);
+        let on_h = on_screen(SURFACE_HEIGHT);
+        viewport.set_destination(on_w, on_h);
 
-        layer_surface.set_size(width as u32, SURFACE_HEIGHT as u32);
+        layer_surface.set_size(on_w as u32, on_h as u32);
         layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        let left = ((OUTPUT_WIDTH - width) / 2).max(0);
+        let left = ((OUTPUT_WIDTH - on_w) / 2).max(0);
         // Fixed top edge at `vertical_anchor` of the screen; the panel grows down.
         let top = ((OUTPUT_HEIGHT as f32) * self.vertical_anchor) as i32;
         layer_surface.set_margin(top.max(0), 0, 0, left);
@@ -522,7 +534,7 @@ impl App {
             if target != ui.surface_height {
                 ui.surface_height = target;
                 ui.layer_surface
-                    .set_size(ui.surface_width as u32, target as u32);
+                    .set_size(on_screen(ui.surface_width) as u32, on_screen(target) as u32);
                 ui.layer_surface.commit();
                 true
             } else {
@@ -684,13 +696,12 @@ impl LayerShellHandler for App {
     ) {
         self.ensure_renderer(connection);
         if let Some(ui) = self.ui.as_mut() {
-            let (w, h) = (ui.surface_width, ui.surface_height);
+            let (w, h) = (ui.surface_width, ui.surface_height); // design
             if let Some(renderer) = ui.renderer.as_mut() {
                 renderer.resize(w as u32, h as u32);
             }
-            // Update the viewport destination together with the resized buffer
-            // (the render below commits both atomically), avoiding a stretch.
-            ui.viewport.set_destination(w, h);
+            // Viewport maps the design-space buffer down to the on-screen size.
+            ui.viewport.set_destination(on_screen(w), on_screen(h));
         }
         self.refresh();
     }
