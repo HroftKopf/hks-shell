@@ -110,9 +110,7 @@ struct Uniforms {
     scrollbar_top: f32,
     scrollbar_height: f32,
     caret_alpha: f32,
-    /// 1.0 when result rows are files (draw a generic document glyph in the
-    /// empty tile), 0.0 for apps (which have their own icon).
-    file_glyph: f32,
+    _pad5: f32,
 }
 
 impl Uniforms {
@@ -128,7 +126,6 @@ impl Uniforms {
         caret_alpha: f32,
         scrollbar_top: f32,
         scrollbar_height: f32,
-        file_glyph: f32,
     ) -> Self {
         Self {
             resolution: [width as f32, height as f32],
@@ -147,7 +144,7 @@ impl Uniforms {
             scrollbar_top,
             scrollbar_height,
             caret_alpha,
-            file_glyph,
+            _pad5: 0.0,
         }
     }
 }
@@ -168,7 +165,6 @@ pub struct Renderer {
     caret_alpha: f32,
     scrollbar_top: f32,
     scrollbar_height: f32,
-    file_glyph: f32,
 
     // Text rendering (glyphon).
     font_system: FontSystem,
@@ -322,7 +318,6 @@ impl Renderer {
             1.0,
             0.0,
             0.0,
-            0.0,
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -404,7 +399,6 @@ impl Renderer {
             caret_alpha: 1.0,
             scrollbar_top: 0.0,
             scrollbar_height: 0.0,
-            file_glyph: 0.0,
 
             font_system,
             swash_cache,
@@ -563,16 +557,9 @@ impl Renderer {
             self.caret_alpha,
             self.scrollbar_top,
             self.scrollbar_height,
-            self.file_glyph,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
-    }
-
-    /// Toggle the generic document glyph drawn in empty result tiles (file mode).
-    pub fn set_file_glyph(&mut self, on: bool) {
-        self.file_glyph = if on { 1.0 } else { 0.0 };
-        self.write_uniforms();
     }
 
     /// Set the caret opacity (0..1) for the smooth blink.

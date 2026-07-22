@@ -232,7 +232,6 @@ impl App {
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_text(&text, placeholder);
             renderer.set_mode(self.mode.label());
-            renderer.set_file_glyph(self.mode == Mode::Files);
             renderer.set_results(&titles, &subtitles, &icons);
             renderer.set_selection(selection);
             renderer.set_caret_alpha(caret);

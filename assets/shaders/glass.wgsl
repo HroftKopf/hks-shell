@@ -21,7 +21,7 @@ struct Uniforms {
     scrollbar_top: f32,
     scrollbar_height: f32,
     caret_alpha: f32,
-    file_glyph: f32,
+    _pad5: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -134,37 +134,6 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage;
             rgb = mix(rgb, vec3<f32>(0.90, 0.90, 0.92), tcov * 0.85);
             a = max(a, tcov * 0.85);
-
-            // Generic document glyph in the tile for file results (no theme icon):
-            // a page with a folded top-right corner and a few text lines.
-            if (u.file_glyph > 0.5) {
-                let q = p - tile_center;
-                let fold = 4.0;
-                let body = sd_round_rect(q, vec2<f32>(6.0, 8.0), 1.5);
-                let corner = vec2<f32>(6.0 - fold, -8.0);
-                let n = vec2<f32>(0.7071068, -0.7071068); // diagonal cut normal
-                let cut = dot(q - corner, n);
-                let page = max(body, cut);
-                let pcov = (1.0 - smootherstep(-0.7, 0.7, page)) * coverage;
-                rgb = mix(rgb, vec3<f32>(0.42, 0.46, 0.56), pcov);
-                a = max(a, pcov);
-
-                // Folded-corner flap, a shade darker.
-                let flap = max(max(-(q.y + 8.0), q.x - 6.0), max(-cut, body));
-                let fcov = (1.0 - smootherstep(-0.7, 0.7, flap)) * coverage;
-                rgb = mix(rgb, vec3<f32>(0.30, 0.34, 0.44), fcov);
-                a = max(a, fcov);
-
-                // Text lines (near-white on the page).
-                let lw = vec2<f32>(3.6, 0.55);
-                let l1 = sd_round_rect(q - vec2<f32>(-0.4, 0.5), lw, 0.55);
-                let l2 = sd_round_rect(q - vec2<f32>(-0.4, 3.5), lw, 0.55);
-                let l3 = sd_round_rect(q - vec2<f32>(-0.4, 6.5), vec2<f32>(2.4, 0.55), 0.55);
-                let ld = min(min(l1, l2), l3);
-                let lcov = (1.0 - smootherstep(-0.6, 0.6, ld)) * coverage;
-                rgb = mix(rgb, vec3<f32>(0.90, 0.92, 0.96), lcov);
-                a = max(a, lcov);
-            }
         }
     }
 

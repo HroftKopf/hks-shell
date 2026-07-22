@@ -12,9 +12,30 @@ pub enum IconSource {
     Raster(image::RgbaImage),
 }
 
+/// Bundled file-type icons (embedded so they never depend on an installed icon
+/// theme). Keyed by the suffix after `filetype:` (see `search::files`).
+const FILETYPE_ICONS: &[(&str, &[u8])] = &[
+    ("document", include_bytes!("../../assets/icons/filetypes/document.svg")),
+    ("image", include_bytes!("../../assets/icons/filetypes/image.svg")),
+    ("video", include_bytes!("../../assets/icons/filetypes/video.svg")),
+    ("audio", include_bytes!("../../assets/icons/filetypes/audio.svg")),
+    ("archive", include_bytes!("../../assets/icons/filetypes/archive.svg")),
+    ("code", include_bytes!("../../assets/icons/filetypes/code.svg")),
+];
+
 /// Resolve an icon name (or absolute path) from the `.desktop` `Icon=` key to a
 /// decoded source. Returns `None` if it can't be found or decoded.
 pub fn resolve_icon(name: &str) -> Option<IconSource> {
+    // Bundled file-type icon: "filetype:<key>".
+    if let Some(key) = name.strip_prefix("filetype:") {
+        let bytes = FILETYPE_ICONS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, b)| *b)?;
+        let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
+        return Some(IconSource::Svg(tree));
+    }
+
     let path: PathBuf = if Path::new(name).is_absolute() {
         PathBuf::from(name)
     } else {

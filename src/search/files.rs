@@ -67,7 +67,7 @@ impl SearchProvider for FileProvider {
             return vec![SearchResult {
                 title: "Indexing files…".to_string(),
                 subtitle: Some("hang on a second".to_string()),
-                icon: Some("folder".to_string()),
+                icon: Some("filetype:document".to_string()),
                 score: i64::MAX,
                 action: Action::None,
             }];
@@ -195,18 +195,21 @@ fn build_index(index: &Arc<Mutex<Index>>) {
     guard.ready = true;
 }
 
-/// Map a lowercase extension to a freedesktop generic icon name.
+/// Map a lowercase extension to a bundled file-type icon key (see
+/// `renderer::icons`). Unknown types fall back to the generic document.
 fn icon_for_ext(ext: &str) -> &'static str {
     match ext {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tiff" => "image-x-generic",
-        "mp4" | "mkv" | "webm" | "mov" | "avi" | "flv" | "wmv" => "video-x-generic",
-        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "opus" | "aac" => "audio-x-generic",
-        "pdf" => "application-pdf",
-        "doc" | "docx" | "odt" | "rtf" => "x-office-document",
-        "xls" | "xlsx" | "ods" | "csv" => "x-office-spreadsheet",
-        "ppt" | "pptx" | "odp" => "x-office-presentation",
-        "zip" | "tar" | "gz" | "xz" | "bz2" | "7z" | "rar" | "zst" => "package-x-generic",
-        "appimage" | "sh" | "run" | "bin" | "exe" => "application-x-executable",
-        _ => "text-x-generic",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tiff" | "ico" | "heic" => {
+            "filetype:image"
+        }
+        "mp4" | "mkv" | "webm" | "mov" | "avi" | "flv" | "wmv" | "m4v" => "filetype:video",
+        "mp3" | "flac" | "wav" | "ogg" | "m4a" | "opus" | "aac" => "filetype:audio",
+        "zip" | "tar" | "gz" | "xz" | "bz2" | "7z" | "rar" | "zst" | "appimage" => {
+            "filetype:archive"
+        }
+        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "hpp" | "go" | "java" | "rb" | "sh"
+        | "toml" | "yaml" | "yml" | "json" | "lock" | "frag" | "vert" | "wgsl" | "kdl" | "nix"
+        | "lua" | "html" | "css" => "filetype:code",
+        _ => "filetype:document",
     }
 }
