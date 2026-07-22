@@ -31,11 +31,14 @@ spawn-at-startup "sh" "-c" "cd /home/hks/hks-shell && exec nix-shell --run './ta
 // touches Wayland, so it needs no special env and stays instant. Add this line
 // to your EXISTING `binds { }` block (Niri won't accept a second binds block):
 //
-//   Mod+Space hotkey-overlay-title="Launcher" { spawn "/home/hks/hks-shell/target/debug/hks-shell"; }
+//   Mod+R hotkey-overlay-title="Launcher" { spawn "/home/hks/hks-shell/target/debug/hks-shell"; }
+//
+// (Mod+R = Win+R. Niri's default config may bind Mod+R to
+// switch-preset-column-width — remove/replace that line so it doesn't clash.)
 //
 // Once the Nix package wraps the binary this simplifies to
 //   spawn-at-startup "hks-shell" "--daemon"
-//   Mod+Space { spawn "hks-shell"; }
+//   Mod+R { spawn "hks-shell"; }
 
 // Global blur strength — shared by every background-effect (the layer-rule
 // below sets `blur true`, which uses these passes).
