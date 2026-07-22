@@ -2,6 +2,7 @@
 //! results. Kept provider-generic so later sources (commands, files,
 //! calculator, …) plug in without touching the launcher UI.
 
+mod calc;
 mod desktop;
 mod files;
 mod recent;
@@ -115,6 +116,8 @@ pub enum Action {
     Launch { program: String, args: Vec<String> },
     /// Open a file with its default handler (`xdg-open`).
     Open { path: PathBuf },
+    /// Copy text to the Wayland clipboard (`wl-copy`).
+    Copy { text: String },
     /// No-op: an informational row (e.g. "Indexing…") that can't be activated.
     None,
 }
@@ -131,6 +134,11 @@ impl Action {
             Action::Open { path } => {
                 if let Err(err) = std::process::Command::new("xdg-open").arg(path).spawn() {
                     eprintln!("failed to open {}: {err}", path.display());
+                }
+            }
+            Action::Copy { text } => {
+                if let Err(err) = std::process::Command::new("wl-copy").arg(text).spawn() {
+                    eprintln!("failed to copy (is wl-clipboard installed?): {err}");
                 }
             }
             Action::None => {}
@@ -161,9 +169,17 @@ impl Search {
     /// Query all providers for the active mode and return the best results,
     /// highest score first.
     pub fn query(&self, mode: Mode, raw: &str) -> Vec<SearchResult> {
+        let trimmed = raw.trim();
+
+        // `/c <expr>`: calculator, works in any mode.
+        if let Some(rest) = trimmed.strip_prefix("/c") {
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return calc::evaluate(rest.trim());
+            }
+        }
+
         // `/r` (or `/recent`): show recent items for the active mode instead of
         // searching. Returned pre-ordered (most recent first), so no re-sort.
-        let trimmed = raw.trim();
         if trimmed == "/r" || trimmed == "/recent" {
             return match mode {
                 Mode::Apps => recent::recent_apps(),

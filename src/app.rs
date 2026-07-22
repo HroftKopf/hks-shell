@@ -29,7 +29,7 @@ use wayland_protocols::wp::viewporter::client::{
 
 use crate::config::Config;
 use crate::renderer::{BAR_H, GlassParams, RESULTS_TOP, ROW_H, Renderer};
-use crate::search::{Mode, Search, SearchResult};
+use crate::search::{Action, Mode, Search, SearchResult};
 
 /// Max result rows shown (scroll comes later).
 const MAX_ROWS: usize = 10;
@@ -390,6 +390,18 @@ impl App {
             subtitles.push(result.subtitle.clone().unwrap_or_default());
             icons.push(result.icon.clone());
         }
+
+        // Calculator answer: render the first row's number large. Blank the
+        // normal title/subtitle so only the big glyph shows (the expression is
+        // already visible in the search bar).
+        let big_answer = self.results.first().and_then(|r| match &r.action {
+            Action::Copy { .. } => Some(r.title.clone()),
+            _ => None,
+        });
+        if big_answer.is_some() && scroll == 0 && !titles.is_empty() {
+            titles[0].clear();
+            subtitles[0].clear();
+        }
         let visible = titles.len();
         let selection = if visible > 0 && self.selected >= scroll && self.selected < scroll + visible {
             Some(self.selected - scroll)
@@ -414,6 +426,7 @@ impl App {
             if let Some(renderer) = ui.renderer.as_mut() {
                 renderer.set_text(&text, placeholder);
                 renderer.set_mode(mode_label);
+                renderer.set_answer(big_answer.as_deref());
                 renderer.set_results(&titles, &subtitles, &icons);
                 renderer.set_selection(selection);
                 renderer.set_caret_alpha(caret);
