@@ -89,7 +89,11 @@ fn main() {
             continue;
         };
 
-        let remaining = frame.saturating_sub(last_frame.elapsed());
+        let mut remaining = frame.saturating_sub(last_frame.elapsed());
+        // Poll faster while a key is held so key-repeat runs smoothly.
+        if app.key_held() {
+            remaining = remaining.min(Duration::from_millis(15));
+        }
         let timeout = Timespec {
             tv_sec: remaining.as_secs() as _,
             tv_nsec: remaining.subsec_nanos() as _,
@@ -112,6 +116,8 @@ fn main() {
         event_queue
             .dispatch_pending(&mut app)
             .expect("Wayland event dispatch error");
+
+        app.tick_key_repeat();
 
         // Drain toggle requests (each connection = one hotkey press).
         if sock_ready {

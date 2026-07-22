@@ -108,6 +108,11 @@ pub struct App {
     /// Present only while the launcher is shown; `None` when hidden.
     ui: Option<Ui>,
 
+    /// Held key for manual key-repeat (arrows + backspace), plus its timing.
+    held_key: Option<Keysym>,
+    nav_press: Instant,
+    nav_last: Instant,
+
     running: bool,
 }
 
@@ -143,6 +148,9 @@ impl App {
             selected: 0,
             scroll: 0,
             ui: None,
+            held_key: None,
+            nav_press: Instant::now(),
+            nav_last: Instant::now(),
             running: true,
         }
     }
@@ -233,6 +241,7 @@ impl App {
     /// means truly unmapping — a transparent frame would leave the glass band).
     /// The process and the search index stay alive.
     pub fn hide(&mut self) {
+        self.held_key = None;
         if let Some(ui) = self.ui.take() {
             ui.viewport.destroy();
             // Dropping `ui` destroys the renderer (wgpu surface) before the
@@ -273,24 +282,8 @@ impl App {
                 }
                 self.hide();
             }
-            Keysym::Up => {
-                if self.selected > 0 {
-                    self.selected -= 1;
-                    if self.selected < self.scroll {
-                        self.scroll = self.selected;
-                    }
-                    self.refresh();
-                }
-            }
-            Keysym::Down => {
-                if self.selected + 1 < self.results.len() {
-                    self.selected += 1;
-                    if self.selected >= self.scroll + MAX_ROWS {
-                        self.scroll = self.selected + 1 - MAX_ROWS;
-                    }
-                    self.refresh();
-                }
-            }
+            Keysym::Up => self.move_selection(-1),
+            Keysym::Down => self.move_selection(1),
             Keysym::Tab | Keysym::ISO_Left_Tab => {
                 // Cycle the search scope, Spotlight style; keep the typed query.
                 self.mode = self.mode.next();
@@ -308,6 +301,54 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Move the selection by `delta` (up = -1, down = +1), following the scroll.
+    fn move_selection(&mut self, delta: i32) {
+        if delta < 0 {
+            if self.selected > 0 {
+                self.selected -= 1;
+                if self.selected < self.scroll {
+                    self.scroll = self.selected;
+                }
+                self.refresh();
+            }
+        } else if self.selected + 1 < self.results.len() {
+            self.selected += 1;
+            if self.selected >= self.scroll + MAX_ROWS {
+                self.scroll = self.selected + 1 - MAX_ROWS;
+            }
+            self.refresh();
+        }
+    }
+
+    /// Manual key-repeat (we don't drive sctk's calloop repeat): after an
+    /// initial delay, re-fire the held key at a fast interval — arrows step the
+    /// selection, Backspace deletes. Returns whether a repeatable key is held.
+    pub fn key_held(&self) -> bool {
+        self.held_key.is_some()
+    }
+
+    pub fn tick_key_repeat(&mut self) {
+        let Some(key) = self.held_key else {
+            return;
+        };
+        let now = Instant::now();
+        if now.duration_since(self.nav_press) < Duration::from_millis(250)
+            || now.duration_since(self.nav_last) < Duration::from_millis(28)
+        {
+            return;
+        }
+        self.nav_last = now;
+        match key {
+            Keysym::Up => self.move_selection(-1),
+            Keysym::Down => self.move_selection(1),
+            Keysym::BackSpace => {
+                self.query.pop();
+                self.on_query_changed();
+            }
+            _ => {}
         }
     }
 
@@ -638,6 +679,16 @@ impl KeyboardHandler for App {
         event: KeyEvent,
     ) {
         self.handle_key(&event);
+        // Arm manual key-repeat for arrows and backspace.
+        if matches!(
+            event.keysym,
+            Keysym::Up | Keysym::Down | Keysym::BackSpace
+        ) {
+            self.held_key = Some(event.keysym);
+            let now = Instant::now();
+            self.nav_press = now;
+            self.nav_last = now;
+        }
     }
 
     fn repeat_key(
@@ -657,8 +708,11 @@ impl KeyboardHandler for App {
         _queue_handle: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _event: KeyEvent,
+        event: KeyEvent,
     ) {
+        if self.held_key == Some(event.keysym) {
+            self.held_key = None;
+        }
     }
 
     fn update_modifiers(
