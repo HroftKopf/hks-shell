@@ -48,7 +48,7 @@ pub const BAR_H: f32 = 50.0;
 pub const ROW_H: f32 = 48.0;
 const RESULT_FONT: f32 = 15.0;
 const SUB_FONT: f32 = 13.0;
-const ANSWER_FONT: f32 = 30.0; // big calculator result
+const ANSWER_FONT: f32 = 22.0; // big calculator result
 const RESULT_LEFT: f32 = 68.0; // text start (leaves room for the icon)
 pub const RESULTS_TOP: f32 = 58.0;
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
@@ -718,7 +718,7 @@ impl Renderer {
                     TextArea {
                         buffer: &self.answer_buffer,
                         left: RESULT_LEFT,
-                        top: RESULTS_TOP + 5.0,
+                        top: RESULTS_TOP + 24.0,
                         scale: RENDER_SCALE,
                         bounds: TextBounds {
                             left: 0,

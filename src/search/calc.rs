@@ -11,11 +11,8 @@ pub fn evaluate(expr: &str) -> Vec<SearchResult> {
     match fasteval::ez_eval(expr, &mut fasteval::EmptyNamespace) {
         Ok(value) if value.is_finite() => {
             let text = format_number(value);
-            vec![row(
-                &text,
-                Some(expr),
-                Action::Copy { text: text.clone() },
-            )]
+            // Displayed as " = N"; Enter copies just the number.
+            vec![row(&format!(" = {text}"), Some(expr), Action::Copy { text })]
         }
         _ => vec![row("= ?", Some(expr), Action::None)],
     }
