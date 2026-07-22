@@ -23,17 +23,22 @@ use std::collections::HashMap;
 
 use icons::{IconSource, rasterize_icon, resolve_icon};
 
-// Search-bar text layout (logical px).
-const TEXT_LEFT: f32 = 61.0; // query text, nudged slightly left of the result column
-const TEXT_TOP: f32 = 12.0;
-const FONT_SIZE: f32 = 20.0;
-const LINE_HEIGHT: f32 = 26.0;
-// Mode segmented control on the right of the search bar (logical px).
-const MODE_SEG_W: f32 = 44.0; // per-icon slot width (icons are separate, with gaps)
+// Search-row text layout (logical px). Row is BAR_H=68 tall.
+const TEXT_TOP: f32 = 30.0;
+const FONT_SIZE: f32 = 23.0; // input font (spec)
+const LINE_HEIGHT: f32 = 30.0;
+// Mode chip (shows the current scope, before the input).
+const CHIP_LEFT: f32 = 60.0; // after the magnifier (height 36 hardcoded in shader)
+const CHIP_GAP: f32 = 14.0; // gap chip -> input
+const CHIP_FONT: f32 = 15.0;
+const CHIP_TOP: f32 = 32.0; // baseline nudge to center in the row
+const HINT_FONT: f32 = 12.0; // right-aligned row hint
+// Mode buttons on the right (3 circular buttons, 48px, 4px gap -> 52 stride).
+const MODE_SEG_W: f32 = 52.0; // per-button stride (48 button + 4 gap)
 const MODE_COUNT: usize = 3; // Apps / Files / Clipboard
-const MODE_MARGIN: f32 = 9.0; // gap from the bar's right edge
-const MODE_ICON: f32 = 28.0; // mode icon size
-const MODE_CY: f32 = 25.0; // vertical center (search-bar center)
+const MODE_MARGIN: f32 = 14.0; // gap from the row's right edge
+const MODE_ICON: f32 = 24.0; // mode icon size
+const MODE_CY: f32 = 34.0; // vertical center (search-row center)
 /// Bundled icon name per mode index (resolved via the "filetype:" bundle).
 const MODE_ICONS: [&str; MODE_COUNT] =
     ["filetype:mode-apps", "filetype:mode-files", "filetype:mode-clip"];
@@ -50,19 +55,19 @@ fn physical(logical: u32) -> u32 {
     ((logical as f32) * RENDER_SCALE).round().max(1.0) as u32
 }
 
-pub const BAR_H: f32 = 50.0;
-pub const ROW_H: f32 = 48.0;
-const RESULT_FONT: f32 = 15.0;
-const COMPACT_FONT: f32 = 12.5; // clipboard rows (entries can be long)
+pub const BAR_H: f32 = 68.0; // search-row height (spec)
+pub const ROW_H: f32 = 66.0; // result-row height
+const RESULT_FONT: f32 = 17.0; // app name (spec)
+const COMPACT_FONT: f32 = 14.0; // clipboard rows (entries can be long)
 const SUB_FONT: f32 = 13.0;
-const ANSWER_FONT: f32 = 22.0; // big calculator result
-const RESULT_LEFT: f32 = 68.0; // text start (leaves room for the icon)
-pub const RESULTS_TOP: f32 = 58.0;
+const ANSWER_FONT: f32 = 24.0; // big calculator result
+const RESULT_LEFT: f32 = 82.0; // name start (25 tile-left + 42 tile + 15 gap)
+pub const RESULTS_TOP: f32 = 76.0; // BAR_H 68 + 8 results top padding
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
 const NAME_DY: f32 = 3.0;
-const ICON_LEFT: f32 = 20.0;
-const ICON_SIZE: f32 = 33.0; // grey tile size
-const ICON_INNER: f32 = 24.0; // app logo size, inset within the tile
+const ICON_LEFT: f32 = 25.0; // icon tile left (row margin 9 + row padding 16)
+const ICON_SIZE: f32 = 42.0; // app icon tile (spec)
+const ICON_INNER: f32 = 30.0; // app icon inside the tile
 
 /// Tunable glass appearance — the former `GlassStyle`, now feeding a GPU uniform.
 #[derive(Clone, Copy)]
@@ -79,21 +84,16 @@ pub struct GlassParams {
 
 impl Default for GlassParams {
     fn default() -> Self {
+        // Glass Launcher spec material.
         Self {
-            radius: 25.0,
-            edge_feather: 3.5,
-            material_fade_width: 20.0,
-            // Keep the darkening nearly uniform to the edge (higher = less of a
-            // light rim where the bright frost would otherwise show through).
-            edge_alpha_scale: 0.7,
-            // Rei's idea: darken the backdrop (frost * ~0.8) instead of a grey
-            // fill. A near-black tint at this alpha is an alpha-over multiply,
-            // so refraction stays visible — just dimmed — giving contrast for
-            // white content on any background.
-            base_alpha: 0.30,
-            border_width: 10.0,
-            highlight_strength: 0.03,
-            tint_rgb: [0.02, 0.02, 0.04],
+            radius: 34.0,
+            edge_feather: 2.5,
+            material_fade_width: 16.0,
+            edge_alpha_scale: 1.0,
+            base_alpha: 0.58,
+            border_width: 1.0,
+            highlight_strength: 0.14,
+            tint_rgb: [0.102, 0.114, 0.137], // rgba(26,29,35)
         }
     }
 }
@@ -139,6 +139,7 @@ impl Uniforms {
         scroll_offset: f32,
         mode_pos: f32,
         mode_stretch: f32,
+        chip_width: f32,
     ) -> Self {
         Self {
             resolution: [width as f32, height as f32],
@@ -158,7 +159,7 @@ impl Uniforms {
             scrollbar_height,
             caret_alpha,
             scroll_offset,
-            mode_sel: [mode_pos, mode_stretch, 0.0, 0.0],
+            mode_sel: [mode_pos, mode_stretch, chip_width, 0.0],
         }
     }
 }
@@ -203,6 +204,13 @@ pub struct Renderer {
     /// Big calculator answer drawn over the first result row (empty = none).
     answer_buffer: Buffer,
     has_answer: bool,
+    /// Mode chip (scope label before the input) + derived input position.
+    chip_buffer: Buffer,
+    chip_width: f32,
+    chip_text_left: f32,
+    input_left: f32,
+    /// Right-aligned per-row hints ("↵ open" / "apps" / …).
+    hint_buffer: Buffer,
 
     /// Cache from icon name to its glyph id. `None` records a *miss* so a
     /// failing freedesktop lookup (which scans every theme dir) runs once, not
@@ -320,6 +328,12 @@ impl Renderer {
         let mut answer_buffer =
             Buffer::new(&mut font_system, Metrics::new(ANSWER_FONT, ANSWER_FONT + 4.0));
         answer_buffer.set_size(Some(width as f32), Some(height as f32));
+        let mut chip_buffer = Buffer::new(&mut font_system, Metrics::new(CHIP_FONT, LINE_HEIGHT));
+        chip_buffer.set_size(Some(width as f32), Some(height as f32));
+        chip_buffer.shape_until_scroll(&mut font_system, false);
+        let mut hint_buffer = Buffer::new(&mut font_system, Metrics::new(HINT_FONT, ROW_H));
+        hint_buffer.set_size(Some(width as f32), Some(height as f32));
+        hint_buffer.shape_until_scroll(&mut font_system, false);
         answer_buffer.shape_until_scroll(&mut font_system, false);
         let text_color = TextColor::rgb(55, 55, 65);
 
@@ -344,6 +358,7 @@ impl Renderer {
             0.0,
             0.0,
             0.0,
+            62.0,
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -421,7 +436,7 @@ impl Renderer {
             sel_top: 0.0,
             sel_height: 0.0,
             row_count: 0.0,
-            caret_base_x: TEXT_LEFT,
+            caret_base_x: CHIP_LEFT + 62.0 + CHIP_GAP,
             caret_alpha: 1.0,
             scrollbar_top: 0.0,
             scrollbar_height: 0.0,
@@ -442,6 +457,11 @@ impl Renderer {
             mode_stretch: 0.0,
             answer_buffer,
             has_answer: false,
+            chip_buffer,
+            chip_width: 62.0,
+            chip_text_left: CHIP_LEFT * RENDER_SCALE,
+            input_left: (CHIP_LEFT + 62.0 + CHIP_GAP) * RENDER_SCALE,
+            hint_buffer,
 
             icon_ids: HashMap::new(),
             icon_sources: Vec::new(),
@@ -550,7 +570,7 @@ impl Renderer {
         // glyphon treats TextArea.left as PHYSICAL px (it doesn't scale `left`),
         // so the text sits at TEXT_LEFT / RENDER_SCALE in the shader's logical
         // space. Match the caret to that, otherwise it drifts right by the scale.
-        let left = TEXT_LEFT / RENDER_SCALE;
+        let left = self.input_left / RENDER_SCALE;
         self.caret_base_x = if placeholder {
             left - 2.0
         } else {
@@ -561,6 +581,42 @@ impl Renderer {
                 .fold(0.0_f32, f32::max);
             left + w - 1.0
         };
+    }
+
+    /// Set the mode chip: `label` (scope name) + its fixed `width` (logical px).
+    /// Derives the centered chip-text position and the input's left edge.
+    pub fn set_chip(&mut self, label: &str, width: f32) {
+        self.chip_buffer.set_text(
+            label,
+            &Attrs::new().family(Family::Name("Inter")),
+            Shaping::Advanced,
+            None,
+        );
+        self.chip_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+        let text_w = self
+            .chip_buffer
+            .layout_runs()
+            .map(|run| run.line_w)
+            .fold(0.0_f32, f32::max);
+        self.chip_width = width;
+        // glyphon TextArea.left is physical; the shader pill is logical — so
+        // positions here are `logical * RENDER_SCALE`.
+        self.chip_text_left = (CHIP_LEFT + (width - text_w) * 0.5) * RENDER_SCALE;
+        self.input_left = (CHIP_LEFT + width + CHIP_GAP) * RENDER_SCALE;
+        self.write_uniforms();
+    }
+
+    /// Set the right-aligned per-row hints (one line per visible row).
+    pub fn set_hints(&mut self, hints: &[String]) {
+        self.hint_buffer.set_text(
+            &hints.join("\n"),
+            &Attrs::new().family(Family::Name("Inter")),
+            Shaping::Advanced,
+            Some(glyphon::cosmic_text::Align::Right),
+        );
+        self.hint_buffer
+            .shape_until_scroll(&mut self.font_system, false);
     }
 
     /// Set the big calculator answer drawn over the first result row (`None`
@@ -622,6 +678,7 @@ impl Renderer {
             self.scroll_offset,
             self.mode_pos,
             self.mode_stretch,
+            self.chip_width,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
@@ -697,7 +754,7 @@ impl Renderer {
         // clip full rows (glyphon places row text a few px above its nominal top).
         // No bottom clip: rows run to the panel's bottom edge.
         let scroll_shift = self.scroll_offset * RENDER_SCALE;
-        let clip_top = (50.0 * RENDER_SCALE) as i32;
+        let clip_top = (68.0 * RENDER_SCALE) as i32;
         self.text_renderer
             .prepare_with_custom(
                 &self.device,
@@ -709,7 +766,7 @@ impl Renderer {
                     // Soft drop shadow: same text, dark, offset down.
                     TextArea {
                         buffer: &self.text_buffer,
-                        left: TEXT_LEFT,
+                        left: self.input_left,
                         top: TEXT_TOP + 1.5,
                         scale: RENDER_SCALE,
                         bounds: TextBounds {
@@ -724,7 +781,7 @@ impl Renderer {
                     // Main text on top.
                     TextArea {
                         buffer: &self.text_buffer,
-                        left: TEXT_LEFT,
+                        left: self.input_left,
                         top: TEXT_TOP,
                         scale: RENDER_SCALE,
                         bounds: TextBounds {
@@ -734,6 +791,36 @@ impl Renderer {
                             bottom: self.config.height as i32,
                         },
                         default_color: self.text_color,
+                        custom_glyphs: &[],
+                    },
+                    // Mode chip label (centered in the pill).
+                    TextArea {
+                        buffer: &self.chip_buffer,
+                        left: self.chip_text_left,
+                        top: CHIP_TOP,
+                        scale: RENDER_SCALE,
+                        bounds: TextBounds {
+                            left: 0,
+                            top: 0,
+                            right: self.config.width as i32,
+                            bottom: self.config.height as i32,
+                        },
+                        default_color: TextColor::rgba(255, 255, 255, 255),
+                        custom_glyphs: &[],
+                    },
+                    // Right-aligned per-row hints.
+                    TextArea {
+                        buffer: &self.hint_buffer,
+                        left: -25.0 * RENDER_SCALE,
+                        top: RESULTS_TOP + NAME_DY - scroll_shift,
+                        scale: RENDER_SCALE,
+                        bounds: TextBounds {
+                            left: 0,
+                            top: clip_top,
+                            right: self.config.width as i32,
+                            bottom: self.config.height as i32,
+                        },
+                        default_color: TextColor::rgba(255, 255, 255, 140),
                         custom_glyphs: &[],
                     },
                     // Mode-selector icons (Apps/Files/Clipboard) on the right.

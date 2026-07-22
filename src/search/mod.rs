@@ -35,6 +35,15 @@ impl Mode {
         }
     }
 
+    /// Fixed chip width per mode (logical px, spec).
+    pub fn chip_width(self) -> f32 {
+        match self {
+            Mode::Apps => 62.0,
+            Mode::Files => 58.0,
+            Mode::Clipboard => 92.0,
+        }
+    }
+
     /// Index of the mode (drives the highlighted selector segment).
     pub fn index(self) -> usize {
         match self {
@@ -54,13 +63,10 @@ impl Mode {
         }
     }
 
-    /// Placeholder text shown when the query is empty — the scope name.
+    /// Placeholder text shown when the query is empty (the mode chip shows the
+    /// scope, so the input just says "Search").
     pub fn placeholder(self) -> &'static str {
-        match self {
-            Mode::Apps => "Applications",
-            Mode::Files => "Files",
-            Mode::Clipboard => "Clipboard",
-        }
+        "Search"
     }
 }
 

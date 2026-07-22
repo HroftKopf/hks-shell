@@ -54,24 +54,24 @@ impl Default for Config {
 impl Default for Launcher {
     fn default() -> Self {
         Self {
-            width: 580,
-            vertical_anchor: 0.45, // slightly above center
+            width: 780,
+            vertical_anchor: 0.15, // panel top edge at ~15% of screen height
         }
     }
 }
 
 impl Default for Glass {
     fn default() -> Self {
-        // Mirrors GlassParams::default() (the darken-the-backdrop design).
+        // Glass Launcher spec: dark translucent tint rgba(26,29,35,0.58).
         Self {
-            tint: "#05050A".to_string(),
-            opacity: 0.30,
-            corner_radius: 25.0,
-            edge_feather: 3.5,
-            material_fade_width: 20.0,
-            edge_alpha_scale: 0.7,
-            border_width: 10.0,
-            highlight_strength: 0.03,
+            tint: "#1A1D23".to_string(),
+            opacity: 0.58,
+            corner_radius: 34.0,
+            edge_feather: 2.5,
+            material_fade_width: 16.0,
+            edge_alpha_scale: 1.0,
+            border_width: 1.0,
+            highlight_strength: 0.14,
         }
     }
 }

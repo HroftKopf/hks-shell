@@ -57,7 +57,7 @@ fn file_mtime(path: PathBuf) -> Option<SystemTime> {
 pub const OUTPUT_WIDTH: i32 = 2867;
 pub const OUTPUT_HEIGHT: i32 = 1200;
 
-const SURFACE_HEIGHT: i32 = 50;
+const SURFACE_HEIGHT: i32 = 68; // search-row height (spec)
 
 /// Everything tied to a single on-screen showing of the launcher: recreated on
 /// show, destroyed on hide. Field order matters for drop: the wgpu renderer
@@ -249,7 +249,8 @@ impl App {
         layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         let left = ((OUTPUT_WIDTH - width) / 2).max(0);
-        let top = (((OUTPUT_HEIGHT - SURFACE_HEIGHT) as f32) * self.vertical_anchor) as i32;
+        // Fixed top edge at `vertical_anchor` of the screen; the panel grows down.
+        let top = ((OUTPUT_HEIGHT as f32) * self.vertical_anchor) as i32;
         layer_surface.set_margin(top.max(0), 0, 0, left);
         layer_surface.commit();
 
@@ -574,6 +575,23 @@ impl App {
             subtitles[0].clear();
         }
 
+        // Per-row hints: selected row shows "↵ open", others the mode name.
+        let mode_lower = self.mode.label().to_lowercase();
+        let hints: Vec<String> = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if matches!(r.action, Action::None) {
+                    String::new()
+                } else if i == self.selected {
+                    "↵ open".to_string()
+                } else {
+                    mode_lower.clone()
+                }
+            })
+            .collect();
+
         // Selection plate top (logical px, scroll-adjusted); the shader clips it
         // to the results area, so off-screen selections simply don't draw.
         let selection = if self.results.is_empty() {
@@ -600,10 +618,14 @@ impl App {
 
         let caret = caret_alpha(self.caret_clock.elapsed());
         let mode_pos = self.mode_pos;
+        let mode_chip_label = self.mode.label();
+        let mode_chip_width = self.mode.chip_width();
         if let Some(ui) = self.ui.as_mut() {
             if let Some(renderer) = ui.renderer.as_mut() {
                 renderer.set_text(&text, placeholder);
                 renderer.set_mode_highlight(mode_pos, 0.0);
+                renderer.set_chip(mode_chip_label, mode_chip_width);
+                renderer.set_hints(&hints);
                 renderer.set_answer(big_answer.as_deref());
                 renderer.set_scroll_offset(self.scroll_px);
                 renderer.set_results(&titles, &subtitles, &icons, self.mode == Mode::Clipboard);

@@ -89,40 +89,55 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     var a = clamp(u.base_alpha * edge_material_scale + border_highlight * 0.12, 0.0, 0.65);
 
-    // Magnifier icon on the left: a ring plus a diagonal handle, drawn in grey.
-    // Nudged slightly left of the result-icon column for a lighter look.
-    let icon_center = vec2<f32>(30.0, 24.0);
+    // Magnifier icon on the left (22px, centered at x=35, row center y=34).
+    let icon_center = vec2<f32>(35.0, 34.0);
     let ip = p - icon_center;
-    let ring = abs(length(ip) - 7.0) - 1.4;
-    let handle = sd_segment(ip, vec2<f32>(5.0, 5.0), vec2<f32>(11.0, 11.0)) - 1.5;
+    let ring = abs(length(ip) - 8.0) - 1.1;
+    let handle = sd_segment(ip, vec2<f32>(5.7, 5.7), vec2<f32>(11.5, 11.5)) - 1.1;
     let icon_d = min(ring, handle);
     let icon_cov = (1.0 - smootherstep(-0.75, 0.75, icon_d)) * coverage;
-    rgb = mix(rgb, vec3<f32>(0.95, 0.95, 0.98), icon_cov);
-    a = max(a, icon_cov * 0.92);
+    rgb = mix(rgb, vec3<f32>(0.9, 0.9, 0.93), icon_cov);
+    a = max(a, icon_cov * 0.85);
 
-    // Mode selector: separate icons on the right (no container). Only the
-    // active one gets a rounded highlight plate behind it. Geometry must match
-    // renderer's MODE_* constants (seg_w 44, margin 9).
+    // Mode chip pill before the input (width = mode_sel.z, left = 60).
     {
-        let seg_w = 44.0;
+        let chip_left = 60.0;
+        let chip_w = u.mode_sel.z;
+        let cc = vec2<f32>(chip_left + chip_w * 0.5, 34.0);
+        let ch = vec2<f32>(chip_w * 0.5, 18.0); // 36 tall
+        let cd = sd_round_rect(p - cc, ch, 12.0);
+        // Fill rgba(255,255,255,0.08).
+        let fill = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage;
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), fill * 0.08);
+        a = max(a, fill * 0.10);
+        // 1px border rgba(255,255,255,0.32).
+        let border = (1.0 - smootherstep(0.0, 1.0, abs(cd + 0.5))) * coverage;
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), border * 0.32);
+        a = max(a, border * 0.32);
+    }
+
+    // Mode buttons on the right: a sliding indicator circle behind the active
+    // one. Geometry matches renderer MODE_* (stride 52, margin 14, cy 34).
+    {
+        let seg_w = 52.0;
         let count = 3.0;
-        let margin = 9.0;
+        let margin = 14.0;
         let cont_left = res.x - margin - count * seg_w;
-        let cy = 25.0;
+        let cy = 34.0;
         let seg_cx = cont_left + (u.mode_sel.x + 0.5) * seg_w;
         // Ellipse: horizontally stretched by mode_sel.y during the move.
-        let rx = 17.0 + u.mode_sel.y;
-        let ry = 17.0;
+        let rx = 24.0 + u.mode_sel.y;
+        let ry = 24.0;
         let q = p - vec2<f32>(seg_cx, cy);
         let seg_d = (length(q / vec2<f32>(rx, ry)) - 1.0) * min(rx, ry);
         let seg_cov = (1.0 - smootherstep(-0.75, 0.75, seg_d)) * coverage;
-        rgb = mix(rgb, vec3<f32>(0.5, 0.5, 0.52), seg_cov * 0.75);
-        a = max(a, seg_cov * 0.75); // grey disc at 0.75 opacity
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), seg_cov * 0.20); // rgba(255,255,255,0.20)
+        a = max(a, seg_cov * 0.20);
     }
 
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.
     if (u.caret_x > 0.5) {
-        let cd = sd_round_rect(p - vec2<f32>(u.caret_x, 25.0), vec2<f32>(1.0, 11.0), 1.0);
+        let cd = sd_round_rect(p - vec2<f32>(u.caret_x, 34.0), vec2<f32>(1.0, 14.0), 1.0);
         let ccov = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage * u.caret_alpha;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), ccov);
         a = max(a, ccov);
@@ -133,41 +148,39 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.sel_height > 0.5) {
         // Slightly larger inset on the right so the plate clears the scrollbar
         // thumb (its left edge sits at res.x - 11.5) instead of touching it.
-        let left_inset = 13.0;
-        let right_inset = 13.0;
-        let hl_center = vec2<f32>((left_inset + res.x - right_inset) * 0.5, u.sel_top + u.sel_height * 0.5);
-        let hl_half = vec2<f32>((res.x - left_inset - right_inset) * 0.5, u.sel_height * 0.5 - 3.0);
-        let hl_d = sd_round_rect(p - hl_center, hl_half, 14.0);
+        // Rows are inset 9px; selected plate radius 16 (spec).
+        let inset = 9.0;
+        let hl_center = vec2<f32>(res.x * 0.5, u.sel_top + u.sel_height * 0.5);
+        let hl_half = vec2<f32>(res.x * 0.5 - inset, u.sel_height * 0.5 - 3.0);
+        let hl_d = sd_round_rect(p - hl_center, hl_half, 16.0);
         // Clip a partially-scrolled selection at the divider (top only).
-        let clip = step(50.0, p.y);
+        let clip = step(68.0, p.y);
         let hl_cov = (1.0 - smootherstep(-0.75, 0.75, hl_d)) * coverage * clip;
-        rgb = mix(rgb, vec3<f32>(0.34, 0.60, 1.0), hl_cov * 0.60);
-        a = max(a, hl_cov * 0.52);
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), hl_cov * 0.14); // rgba(255,255,255,0.14)
+        a = max(a, hl_cov * 0.20);
     }
 
-    // Grey rounded-square tile behind each result icon. Drawn AFTER the
-    // highlight so the tile keeps its colour on the selected row.
-    // RESULTS_TOP=58, ROW_H=48, icon column center 36.5. Rows scroll by
-    // scroll_offset; clipped at the divider (top only).
-    if (u.row_count > 0.5 && p.y > 50.0) {
-        let row = floor((p.y - 58.0 + u.scroll_offset) / 48.0);
+    // Rounded tile behind each result icon (42px, radius 12; column center 46).
+    // RESULTS_TOP=76, ROW_H=66. Rows scroll by scroll_offset; clipped at divider.
+    if (u.row_count > 0.5 && p.y > 68.0) {
+        let row = floor((p.y - 76.0 + u.scroll_offset) / 66.0);
         if (row >= 0.0 && row < u.row_count) {
-            let row_top = 58.0 + row * 48.0 - u.scroll_offset;
-            let tile_center = vec2<f32>(36.5, row_top + 24.0);
-            let td = sd_round_rect(p - tile_center, vec2<f32>(16.5, 16.5), 9.0);
+            let row_top = 76.0 + row * 66.0 - u.scroll_offset;
+            let tile_center = vec2<f32>(46.0, row_top + 33.0);
+            let td = sd_round_rect(p - tile_center, vec2<f32>(21.0, 21.0), 12.0);
             let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage;
             rgb = mix(rgb, vec3<f32>(0.90, 0.90, 0.92), tcov * 0.85);
             a = max(a, tcov * 0.85);
         }
     }
 
-    // Hairline divider under the search bar (only when results are shown).
-    if (res.y > 60.0) {
-        let dy = abs(p.y - 50.0);
-        if (dy < 0.8 && p.x > 18.0 && p.x < res.x - 18.0) {
+    // Hairline divider under the search row (y=68), only when results show.
+    if (res.y > 80.0) {
+        let dy = abs(p.y - 68.0);
+        if (dy < 0.8 && p.x > 24.0 && p.x < res.x - 24.0) {
             let dcov = (1.0 - smootherstep(0.0, 0.8, dy)) * coverage;
-            rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), dcov * 0.45);
-            a = max(a, dcov * 0.45);
+            rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), dcov * 0.35);
+            a = max(a, dcov * 0.35);
         }
     }
 
@@ -175,7 +188,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // rounded thumb (hidden when the list fits). RESULTS_TOP = 58.
     if (u.scrollbar_height > 0.5) {
         let sb_x = res.x - 9.0;
-        let track_top = 60.0;
+        let track_top = 78.0;
         let track_bot = res.y - 10.0;
         let track_c = vec2<f32>(sb_x, (track_top + track_bot) * 0.5);
         let track_d = sd_round_rect(p - track_c, vec2<f32>(1.5, (track_bot - track_top) * 0.5), 1.5);
