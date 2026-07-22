@@ -1,0 +1,131 @@
+//! User configuration, loaded once at startup from
+//! `$XDG_CONFIG_HOME/hks-shell/config.toml` (fallback `~/.config/...`).
+//!
+//! Every field has a default equal to the current built-in value, so a missing
+//! file — or a partial one — reproduces the shipped appearance. Only the
+//! client-owned knobs live here; the compositor glass optics (blur/refraction)
+//! are configured in `config/niri/hks-shell.kdl`, not readable by the client.
+
+use serde::Deserialize;
+
+use crate::renderer::GlassParams;
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub launcher: Launcher,
+    pub glass: Glass,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Launcher {
+    /// Search-panel width in logical px (height grows with results).
+    pub width: i32,
+    /// Vertical placement of the panel: 0.0 = top, 0.5 = centered.
+    pub vertical_anchor: f32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Glass {
+    /// Backdrop tint as `#RRGGBB` (darkens the frost for contrast).
+    pub tint: String,
+    /// Base material alpha (how strongly the backdrop is darkened).
+    pub opacity: f32,
+    /// Corner radius of the client silhouette (matches the compositor clip).
+    pub corner_radius: f32,
+    pub edge_feather: f32,
+    pub material_fade_width: f32,
+    pub edge_alpha_scale: f32,
+    pub border_width: f32,
+    pub highlight_strength: f32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            launcher: Launcher::default(),
+            glass: Glass::default(),
+        }
+    }
+}
+
+impl Default for Launcher {
+    fn default() -> Self {
+        Self {
+            width: 580,
+            vertical_anchor: 0.45, // slightly above center
+        }
+    }
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        // Mirrors GlassParams::default() (the darken-the-backdrop design).
+        Self {
+            tint: "#05050A".to_string(),
+            opacity: 0.30,
+            corner_radius: 25.0,
+            edge_feather: 3.5,
+            material_fade_width: 20.0,
+            edge_alpha_scale: 0.7,
+            border_width: 10.0,
+            highlight_strength: 0.03,
+        }
+    }
+}
+
+impl Config {
+    /// Load the config, falling back to defaults if the file is missing or
+    /// invalid (a parse error is logged, not fatal).
+    pub fn load() -> Self {
+        let Some(path) = config_path() else {
+            return Self::default();
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => return Self::default(), // no file → defaults
+        };
+        match toml::from_str(&text) {
+            Ok(config) => config,
+            Err(err) => {
+                eprintln!("hks-shell: ignoring invalid {}: {err}", path.display());
+                Self::default()
+            }
+        }
+    }
+
+    /// Client-side glass appearance derived from the config.
+    pub fn glass_params(&self) -> GlassParams {
+        GlassParams {
+            radius: self.glass.corner_radius,
+            edge_feather: self.glass.edge_feather,
+            material_fade_width: self.glass.material_fade_width,
+            edge_alpha_scale: self.glass.edge_alpha_scale,
+            base_alpha: self.glass.opacity,
+            border_width: self.glass.border_width,
+            highlight_strength: self.glass.highlight_strength,
+            tint_rgb: parse_hex(&self.glass.tint).unwrap_or([0.02, 0.02, 0.04]),
+        }
+    }
+}
+
+fn config_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    Some(base.join("hks-shell").join("config.toml"))
+}
+
+/// Parse `#RRGGBB` into linear-ish 0..1 components (as the shader consumes them).
+fn parse_hex(hex: &str) -> Option<[f32; 3]> {
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+}

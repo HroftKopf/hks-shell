@@ -1,4 +1,5 @@
 mod app;
+mod config;
 mod ipc;
 mod renderer;
 mod search;
@@ -61,6 +62,7 @@ fn main() {
         layer_shell,
         viewporter,
         search::Search::new(),
+        config::Config::load(),
     );
 
     // A bare launch is the hotkey press that started us: show immediately so the

@@ -26,6 +26,7 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
+use crate::config::Config;
 use crate::renderer::{BAR_H, GlassParams, RESULTS_TOP, ROW_H, Renderer};
 use crate::search::{Mode, Search, SearchResult};
 
@@ -51,7 +52,6 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 pub const OUTPUT_WIDTH: i32 = 2867;
 pub const OUTPUT_HEIGHT: i32 = 1200;
 
-const SURFACE_WIDTH: i32 = 580;
 const SURFACE_HEIGHT: i32 = 50;
 
 /// Everything tied to a single on-screen showing of the launcher: recreated on
@@ -74,6 +74,12 @@ pub struct App {
     compositor: wl_compositor::WlCompositor,
     layer_shell: LayerShell,
     viewporter: WpViewporter,
+
+    // Loaded from config at startup.
+    glass_params: GlassParams,
+    surface_width: i32,
+    /// Vertical placement: 0.0 = top, 0.5 = centered.
+    vertical_anchor: f32,
 
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -105,6 +111,7 @@ impl App {
         layer_shell: LayerShell,
         viewporter: WpViewporter,
         search: Search,
+        config: Config,
     ) -> Self {
         Self {
             registry_state,
@@ -112,6 +119,9 @@ impl App {
             compositor,
             layer_shell,
             viewporter,
+            glass_params: config.glass_params(),
+            surface_width: config.launcher.width.max(120),
+            vertical_anchor: config.launcher.vertical_anchor.clamp(0.0, 1.0),
             pointer: None,
             keyboard: None,
             query: String::new(),
@@ -160,24 +170,25 @@ impl App {
             Some("hks-shell"),
             None,
         );
+        let width = self.surface_width;
         let viewport =
             self.viewporter
                 .get_viewport(layer_surface.wl_surface(), queue_handle, ());
-        viewport.set_destination(SURFACE_WIDTH, SURFACE_HEIGHT);
+        viewport.set_destination(width, SURFACE_HEIGHT);
 
-        layer_surface.set_size(SURFACE_WIDTH as u32, SURFACE_HEIGHT as u32);
+        layer_surface.set_size(width as u32, SURFACE_HEIGHT as u32);
         layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        let left = ((OUTPUT_WIDTH - SURFACE_WIDTH) / 2).max(0);
-        let top = ((OUTPUT_HEIGHT - SURFACE_HEIGHT) / 2).max(0);
-        layer_surface.set_margin(top, 0, 0, left);
+        let left = ((OUTPUT_WIDTH - width) / 2).max(0);
+        let top = (((OUTPUT_HEIGHT - SURFACE_HEIGHT) as f32) * self.vertical_anchor) as i32;
+        layer_surface.set_margin(top.max(0), 0, 0, left);
         layer_surface.commit();
 
         self.ui = Some(Ui {
             renderer: None,
             viewport,
             layer_surface,
-            surface_width: SURFACE_WIDTH,
+            surface_width: width,
             surface_height: SURFACE_HEIGHT,
         });
     }
@@ -194,6 +205,7 @@ impl App {
     }
 
     fn ensure_renderer(&mut self, connection: &Connection) {
+        let glass_params = self.glass_params;
         let Some(ui) = self.ui.as_mut() else {
             return;
         };
@@ -208,7 +220,7 @@ impl App {
             surface_ptr,
             ui.surface_width as u32,
             ui.surface_height as u32,
-            GlassParams::default(),
+            glass_params,
         ));
     }
 
