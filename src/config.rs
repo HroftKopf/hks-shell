@@ -80,7 +80,7 @@ impl Config {
     /// Load the config, falling back to defaults if the file is missing or
     /// invalid (a parse error is logged, not fatal).
     pub fn load() -> Self {
-        let Some(path) = config_path() else {
+        let Some(path) = path() else {
             return Self::default();
         };
         let text = match std::fs::read_to_string(&path) {
@@ -111,7 +111,8 @@ impl Config {
     }
 }
 
-fn config_path() -> Option<std::path::PathBuf> {
+/// Path to the user config file (may not exist).
+pub fn path() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;

@@ -124,6 +124,7 @@ fn main() {
 
         if last_frame.elapsed() >= frame {
             last_frame = Instant::now();
+            app.reload_config_if_changed();
             app.update_caret();
         }
     }

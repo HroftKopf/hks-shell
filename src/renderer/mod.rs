@@ -562,6 +562,13 @@ impl Renderer {
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
 
+    /// Replace the glass appearance and redraw (used by config live-reload).
+    pub fn set_glass_params(&mut self, params: GlassParams) {
+        self.params = params;
+        self.write_uniforms();
+        self.render();
+    }
+
     /// Set the caret opacity (0..1) for the smooth blink.
     pub fn set_caret_alpha(&mut self, alpha: f32) {
         self.caret_alpha = alpha;

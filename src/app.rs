@@ -1,5 +1,6 @@
 use std::ffi::c_void;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
 
 use smithay_client_toolkit::{
     delegate_keyboard, delegate_layer, delegate_pointer, delegate_registry, delegate_seat,
@@ -47,6 +48,10 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn file_mtime(path: PathBuf) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 // Current output: 3440x1440 @ scale 1.2 -> logical 2867x1200.
 // Layer Shell works in logical coordinates.
 pub const OUTPUT_WIDTH: i32 = 2867;
@@ -80,6 +85,9 @@ pub struct App {
     surface_width: i32,
     /// Vertical placement: 0.0 = top, 0.5 = centered.
     vertical_anchor: f32,
+    /// Config file path + last-seen mtime, for live-reload polling.
+    config_path: Option<PathBuf>,
+    config_mtime: Option<SystemTime>,
 
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -113,6 +121,7 @@ impl App {
         search: Search,
         config: Config,
     ) -> Self {
+        let config_path = crate::config::path();
         Self {
             registry_state,
             seat_state,
@@ -122,6 +131,8 @@ impl App {
             glass_params: config.glass_params(),
             surface_width: config.launcher.width.max(120),
             vertical_anchor: config.launcher.vertical_anchor.clamp(0.0, 1.0),
+            config_path: config_path.clone(),
+            config_mtime: config_path.and_then(file_mtime),
             pointer: None,
             keyboard: None,
             query: String::new(),
@@ -147,6 +158,31 @@ impl App {
 
     pub fn running(&self) -> bool {
         self.running
+    }
+
+    /// Re-read the config if the file's mtime changed. Glass appearance applies
+    /// live to a shown surface; width/anchor take effect on the next show.
+    pub fn reload_config_if_changed(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        let mtime = file_mtime(path);
+        if mtime == self.config_mtime {
+            return;
+        }
+        self.config_mtime = mtime;
+
+        let config = Config::load();
+        self.glass_params = config.glass_params();
+        self.surface_width = config.launcher.width.max(120);
+        self.vertical_anchor = config.launcher.vertical_anchor.clamp(0.0, 1.0);
+
+        let glass_params = self.glass_params;
+        if let Some(ui) = self.ui.as_mut() {
+            if let Some(renderer) = ui.renderer.as_mut() {
+                renderer.set_glass_params(glass_params);
+            }
+        }
     }
 
     /// Create the layer surface, grab the keyboard, and reset to a clean query.
