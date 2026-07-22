@@ -197,7 +197,7 @@ fn build_index(index: &Arc<Mutex<Index>>) {
 
 /// Map a lowercase extension to a bundled file-type icon key (see
 /// `renderer::icons`). Unknown types fall back to the generic document.
-fn icon_for_ext(ext: &str) -> &'static str {
+pub(super) fn icon_for_ext(ext: &str) -> &'static str {
     match ext {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tiff" | "ico" | "heic" => {
             "filetype:image"

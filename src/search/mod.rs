@@ -4,9 +4,11 @@
 
 mod desktop;
 mod files;
+mod recent;
 
 pub use desktop::DesktopAppProvider;
 pub use files::FileProvider;
+pub use recent::record;
 
 use std::path::PathBuf;
 
@@ -159,6 +161,16 @@ impl Search {
     /// Query all providers for the active mode and return the best results,
     /// highest score first.
     pub fn query(&self, mode: Mode, raw: &str) -> Vec<SearchResult> {
+        // `/r` (or `/recent`): show recent items for the active mode instead of
+        // searching. Returned pre-ordered (most recent first), so no re-sort.
+        let trimmed = raw.trim();
+        if trimmed == "/r" || trimmed == "/recent" {
+            return match mode {
+                Mode::Apps => recent::recent_apps(),
+                Mode::Files => recent::recent_files(),
+            };
+        }
+
         let query = Query::build(mode, raw);
         if !query.wants_results() {
             return Vec::new();

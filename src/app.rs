@@ -232,6 +232,7 @@ impl App {
             }
             Keysym::Return | Keysym::KP_Enter => {
                 if let Some(result) = self.results.get(self.selected) {
+                    crate::search::record(result);
                     result.action.run();
                 }
                 self.hide();
