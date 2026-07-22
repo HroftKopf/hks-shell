@@ -102,8 +102,10 @@ pub struct App {
     search: Search,
     results: Vec<SearchResult>,
     selected: usize,
-    /// Index of the first visible result row (scroll position).
-    scroll: usize,
+    /// Smooth scroll (logical px the results are shifted up by): animated
+    /// current value easing toward the target.
+    scroll_px: f32,
+    scroll_target: f32,
 
     /// Present only while the launcher is shown; `None` when hidden.
     ui: Option<Ui>,
@@ -146,7 +148,8 @@ impl App {
             search,
             results: Vec::new(),
             selected: 0,
-            scroll: 0,
+            scroll_px: 0.0,
+            scroll_target: 0.0,
             ui: None,
             held_key: None,
             nav_press: Instant::now(),
@@ -203,7 +206,8 @@ impl App {
         self.mode = Mode::Apps;
         self.results.clear();
         self.selected = 0;
-        self.scroll = 0;
+        self.scroll_px = 0.0;
+        self.scroll_target = 0.0;
         self.caret_clock = Instant::now();
 
         let surface = self.compositor.create_surface(queue_handle, ());
@@ -304,23 +308,62 @@ impl App {
         }
     }
 
-    /// Move the selection by `delta` (up = -1, down = +1), following the scroll.
+    /// Move the selection by `delta` (up = -1, down = +1). Keyboard nav snaps
+    /// the scroll immediately (no easing) so it stays responsive.
     fn move_selection(&mut self, delta: i32) {
         if delta < 0 {
-            if self.selected > 0 {
-                self.selected -= 1;
-                if self.selected < self.scroll {
-                    self.scroll = self.selected;
-                }
-                self.refresh();
+            if self.selected == 0 {
+                return;
             }
+            self.selected -= 1;
         } else if self.selected + 1 < self.results.len() {
             self.selected += 1;
-            if self.selected >= self.scroll + MAX_ROWS {
-                self.scroll = self.selected + 1 - MAX_ROWS;
-            }
-            self.refresh();
+        } else {
+            return;
         }
+        self.scroll_into_view();
+        self.scroll_px = self.scroll_target;
+        self.refresh();
+    }
+
+    /// Maximum scroll offset in logical px (0 when everything fits).
+    fn max_scroll_px(&self) -> f32 {
+        (self.results.len().saturating_sub(MAX_ROWS) as f32 * ROW_H).max(0.0)
+    }
+
+    /// Snap the scroll target (row-aligned) so `selected` is fully visible.
+    fn scroll_into_view(&mut self) {
+        let sel_top = self.selected as f32 * ROW_H;
+        let sel_bottom = sel_top + ROW_H;
+        let view_bottom = self.scroll_target + MAX_ROWS as f32 * ROW_H;
+        if sel_top < self.scroll_target {
+            self.scroll_target = sel_top;
+        } else if sel_bottom > view_bottom {
+            self.scroll_target = sel_bottom - MAX_ROWS as f32 * ROW_H;
+        }
+        self.scroll_target = self.scroll_target.clamp(0.0, self.max_scroll_px());
+    }
+
+    /// Whether a smooth scroll animation is in progress.
+    pub fn scrolling(&self) -> bool {
+        (self.scroll_target - self.scroll_px).abs() >= 0.4
+    }
+
+    /// Ease the scroll toward its target (called each frame while scrolling).
+    pub fn tick_scroll(&mut self) {
+        if self.ui.is_none() {
+            return;
+        }
+        let diff = self.scroll_target - self.scroll_px;
+        if diff.abs() < 0.4 {
+            if self.scroll_px != self.scroll_target {
+                self.scroll_px = self.scroll_target;
+                self.refresh();
+            }
+            return;
+        }
+        self.scroll_px += diff * 0.22;
+        self.refresh();
     }
 
     /// Manual key-repeat (we don't drive sctk's calloop repeat): after an
@@ -356,7 +399,8 @@ impl App {
     fn on_query_changed(&mut self) {
         self.results = self.search.query(self.mode, &self.query);
         self.selected = 0;
-        self.scroll = 0;
+        self.scroll_px = 0.0;
+        self.scroll_target = 0.0;
         self.caret_clock = Instant::now(); // caret solid right after typing
         self.sync_panel();
     }
@@ -419,14 +463,17 @@ impl App {
         } else {
             (self.query.clone(), false)
         };
-        let scroll_max = self.results.len().saturating_sub(MAX_ROWS);
-        self.scroll = self.scroll.min(scroll_max);
-        let scroll = self.scroll;
+        // Clamp the scroll to the current result count.
+        let max_scroll = self.max_scroll_px();
+        self.scroll_px = self.scroll_px.clamp(0.0, max_scroll);
+        self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
 
+        // All results go to the renderer; it scrolls them by scroll_px and clips
+        // to the results area (partial rows appear at the edges).
         let mut titles = Vec::new();
         let mut subtitles = Vec::new();
         let mut icons = Vec::new();
-        for result in self.results.iter().skip(scroll).take(MAX_ROWS) {
+        for result in &self.results {
             titles.push(result.title.clone());
             subtitles.push(result.subtitle.clone().unwrap_or_default());
             icons.push(result.icon.clone());
@@ -439,23 +486,30 @@ impl App {
             Action::Copy { .. } => Some(r.title.clone()),
             _ => None,
         });
-        if big_answer.is_some() && scroll == 0 && !titles.is_empty() {
+        if big_answer.is_some() && !titles.is_empty() {
             titles[0].clear();
             subtitles[0].clear();
         }
-        let visible = titles.len();
-        let selection = if visible > 0 && self.selected >= scroll && self.selected < scroll + visible {
-            Some(self.selected - scroll)
-        } else {
+
+        // Selection plate top (logical px, scroll-adjusted); the shader clips it
+        // to the results area, so off-screen selections simply don't draw.
+        let selection = if self.results.is_empty() {
             None
+        } else {
+            Some(RESULTS_TOP + self.selected as f32 * ROW_H - self.scroll_px)
         };
+
         // Scrollbar thumb geometry (logical px); hidden when everything fits.
         let total = self.results.len();
         let (sb_top, sb_h) = if total > MAX_ROWS {
             let track_top = RESULTS_TOP;
             let track_h = ((surface_height as f32 - 8.0) - track_top).max(1.0);
             let thumb_h = (MAX_ROWS as f32 / total as f32 * track_h).max(24.0);
-            let frac = (scroll as f32 / (total - MAX_ROWS) as f32).clamp(0.0, 1.0);
+            let frac = if max_scroll > 0.0 {
+                (self.scroll_px / max_scroll).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             (track_top + frac * (track_h - thumb_h), thumb_h)
         } else {
             (0.0, 0.0)
@@ -468,6 +522,7 @@ impl App {
                 renderer.set_text(&text, placeholder);
                 renderer.set_mode(mode_label);
                 renderer.set_answer(big_answer.as_deref());
+                renderer.set_scroll_offset(self.scroll_px);
                 renderer.set_results(&titles, &subtitles, &icons);
                 renderer.set_selection(selection);
                 renderer.set_caret_alpha(caret);
@@ -641,8 +696,9 @@ impl PointerHandler for App {
         }
 
         if scroll_delta != 0 && self.results.len() > MAX_ROWS {
-            self.scroll = (self.scroll as i64 + scroll_delta as i64).max(0) as usize;
-            self.refresh();
+            // Nudge the target; tick_scroll eases scroll_px toward it.
+            self.scroll_target = (self.scroll_target + scroll_delta as f32 * ROW_H)
+                .clamp(0.0, self.max_scroll_px());
         }
     }
 }

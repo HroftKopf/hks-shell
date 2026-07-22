@@ -21,7 +21,7 @@ struct Uniforms {
     scrollbar_top: f32,
     scrollbar_height: f32,
     caret_alpha: f32,
-    _pad5: f32,
+    scroll_offset: f32, // results scrolled up by this many logical px
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -117,18 +117,21 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let hl_center = vec2<f32>((left_inset + res.x - right_inset) * 0.5, u.sel_top + u.sel_height * 0.5);
         let hl_half = vec2<f32>((res.x - left_inset - right_inset) * 0.5, u.sel_height * 0.5 - 3.0);
         let hl_d = sd_round_rect(p - hl_center, hl_half, 14.0);
-        let hl_cov = (1.0 - smootherstep(-0.75, 0.75, hl_d)) * coverage;
+        // Clip a partially-scrolled selection at the divider (top only).
+        let clip = step(50.0, p.y);
+        let hl_cov = (1.0 - smootherstep(-0.75, 0.75, hl_d)) * coverage * clip;
         rgb = mix(rgb, vec3<f32>(0.34, 0.60, 1.0), hl_cov * 0.60);
         a = max(a, hl_cov * 0.52);
     }
 
     // Grey rounded-square tile behind each result icon. Drawn AFTER the
     // highlight so the tile keeps its colour on the selected row.
-    // RESULTS_TOP=58, ROW_H=48, icon column center 36.5.
-    if (u.row_count > 0.5 && p.y > 58.0) {
-        let row = floor((p.y - 58.0) / 48.0);
-        if (row < u.row_count) {
-            let row_top = 58.0 + row * 48.0;
+    // RESULTS_TOP=58, ROW_H=48, icon column center 36.5. Rows scroll by
+    // scroll_offset; clipped at the divider (top only).
+    if (u.row_count > 0.5 && p.y > 50.0) {
+        let row = floor((p.y - 58.0 + u.scroll_offset) / 48.0);
+        if (row >= 0.0 && row < u.row_count) {
+            let row_top = 58.0 + row * 48.0 - u.scroll_offset;
             let tile_center = vec2<f32>(36.5, row_top + 24.0);
             let td = sd_round_rect(p - tile_center, vec2<f32>(16.5, 16.5), 9.0);
             let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage;

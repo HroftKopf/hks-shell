@@ -111,7 +111,7 @@ struct Uniforms {
     scrollbar_top: f32,
     scrollbar_height: f32,
     caret_alpha: f32,
-    _pad5: f32,
+    scroll_offset: f32,
 }
 
 impl Uniforms {
@@ -127,6 +127,7 @@ impl Uniforms {
         caret_alpha: f32,
         scrollbar_top: f32,
         scrollbar_height: f32,
+        scroll_offset: f32,
     ) -> Self {
         Self {
             resolution: [width as f32, height as f32],
@@ -145,7 +146,7 @@ impl Uniforms {
             scrollbar_top,
             scrollbar_height,
             caret_alpha,
-            _pad5: 0.0,
+            scroll_offset,
         }
     }
 }
@@ -166,6 +167,8 @@ pub struct Renderer {
     caret_alpha: f32,
     scrollbar_top: f32,
     scrollbar_height: f32,
+    /// Results scrolled up by this many logical px (smooth mouse scroll).
+    scroll_offset: f32,
 
     // Text rendering (glyphon).
     font_system: FontSystem,
@@ -326,6 +329,7 @@ impl Renderer {
             1.0,
             0.0,
             0.0,
+            0.0,
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -407,6 +411,7 @@ impl Renderer {
             caret_alpha: 1.0,
             scrollbar_top: 0.0,
             scrollbar_height: 0.0,
+            scroll_offset: 0.0,
 
             font_system,
             swash_cache,
@@ -455,7 +460,8 @@ impl Renderer {
             self.icon_glyphs.push(CustomGlyph {
                 id,
                 left: ICON_LEFT + (ICON_SIZE - ICON_INNER) * 0.5,
-                top: RESULTS_TOP + i as f32 * ROW_H + (ROW_H - ICON_INNER) * 0.5,
+                top: RESULTS_TOP + i as f32 * ROW_H + (ROW_H - ICON_INNER) * 0.5
+                    - self.scroll_offset,
                 width: ICON_INNER,
                 height: ICON_INNER,
                 color: None,
@@ -583,9 +589,16 @@ impl Renderer {
             self.caret_alpha,
             self.scrollbar_top,
             self.scrollbar_height,
+            self.scroll_offset,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+    }
+
+    /// Set the smooth-scroll offset (logical px the results are shifted up by).
+    pub fn set_scroll_offset(&mut self, px: f32) {
+        self.scroll_offset = px;
+        self.write_uniforms();
     }
 
     /// Replace the glass appearance and redraw (used by config live-reload).
@@ -608,12 +621,12 @@ impl Renderer {
         self.write_uniforms();
     }
 
-    /// Set the highlighted result row (row 0 is the first row under the bar),
-    /// or clear the highlight with `None`.
-    pub fn set_selection(&mut self, selected: Option<usize>) {
-        match selected {
-            Some(i) => {
-                self.sel_top = RESULTS_TOP + i as f32 * ROW_H;
+    /// Set the highlighted row's top edge (logical px, already scroll-adjusted
+    /// by the caller), or clear the highlight with `None`.
+    pub fn set_selection(&mut self, sel_top: Option<f32>) {
+        match sel_top {
+            Some(top) => {
+                self.sel_top = top;
                 self.sel_height = ROW_H;
             }
             None => self.sel_height = 0.0,
@@ -646,6 +659,13 @@ impl Renderer {
             },
         );
         let icon_sources = &self.icon_sources;
+        // Results scroll up by scroll_offset (logical); glyphon tops are physical
+        // (unscaled), so shift by scroll_offset * scale. Clip partial rows only at
+        // the TOP, at the divider (y=50) — not at RESULTS_TOP (58), which would
+        // clip full rows (glyphon places row text a few px above its nominal top).
+        // No bottom clip: rows run to the panel's bottom edge.
+        let scroll_shift = self.scroll_offset * RENDER_SCALE;
+        let clip_top = (50.0 * RENDER_SCALE) as i32;
         self.text_renderer
             .prepare_with_custom(
                 &self.device,
@@ -699,15 +719,15 @@ impl Renderer {
                         default_color: TextColor::rgba(255, 255, 255, 120),
                         custom_glyphs: &[],
                     },
-                    // Result row titles.
+                    // Result row titles (scrolled; top-clipped at the divider).
                     TextArea {
                         buffer: &self.results_buffer,
                         left: RESULT_LEFT,
-                        top: RESULTS_TOP + NAME_DY,
+                        top: RESULTS_TOP + NAME_DY - scroll_shift,
                         scale: RENDER_SCALE,
                         bounds: TextBounds {
                             left: 0,
-                            top: 0,
+                            top: clip_top,
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
@@ -730,7 +750,7 @@ impl Renderer {
                         custom_glyphs: &[],
                     },
                     // Row icons (custom glyphs), anchored at (0,0) so the glyph
-                    // positions set in set_results() are absolute.
+                    // positions set in set_results() are absolute; top-clipped.
                     TextArea {
                         buffer: &self.icon_anchor,
                         left: 0.0,
@@ -738,7 +758,7 @@ impl Renderer {
                         scale: RENDER_SCALE,
                         bounds: TextBounds {
                             left: 0,
-                            top: 0,
+                            top: clip_top,
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
