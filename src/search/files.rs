@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use super::{Action, Query, SearchProvider, SearchResult};
+use super::{Action, Mode, Query, SearchProvider, SearchResult};
 
 /// Directory names never descended into (relative to any parent).
 const SKIP_DIRS: &[&str] = &[
@@ -57,6 +57,37 @@ impl FileProvider {
 }
 
 impl SearchProvider for FileProvider {
+    fn all(&self, mode: Mode) -> Vec<SearchResult> {
+        if mode != Mode::Files {
+            return Vec::new();
+        }
+        let index = self.index.lock().unwrap();
+        if !index.ready {
+            return vec![SearchResult {
+                title: "Indexing files…".to_string(),
+                subtitle: Some("hang on a second".to_string()),
+                icon: Some("filetype:document".to_string()),
+                score: i64::MAX,
+                action: Action::None,
+            }];
+        }
+        // Name-sorted, capped: the whole $HOME index is far too much to render.
+        let mut refs: Vec<&FileEntry> = index.entries.iter().collect();
+        refs.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
+        refs.truncate(80);
+        refs.into_iter()
+            .map(|entry| SearchResult {
+                title: entry.name.clone(),
+                subtitle: entry.path.parent().map(|dir| dir.display().to_string()),
+                icon: Some(icon_for_ext(&entry.ext).to_string()),
+                score: 0,
+                action: Action::Open {
+                    path: entry.path.clone(),
+                },
+            })
+            .collect()
+    }
+
     fn search(&self, query: &Query) -> Vec<SearchResult> {
         let Query::Files { extension, term } = query else {
             return Vec::new();

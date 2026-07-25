@@ -19,26 +19,27 @@ use glyphon::{
 };
 
 mod icons;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use icons::{IconSource, rasterize_icon, resolve_icon};
+pub use icons::{IconCache, RESULT_ICON_SIZES};
 
-// Search-row text layout (logical px). Row is BAR_H=68 tall.
-const TEXT_TOP: f32 = 30.0;
-const FONT_SIZE: f32 = 23.0; // input font (spec)
-const LINE_HEIGHT: f32 = 30.0;
+// Search-row text layout (logical px). Row is BAR_H=55 tall (native, no downscale).
+const TEXT_TOP: f32 = 18.0;
+const FONT_SIZE: f32 = 18.5; // input font
+const LINE_HEIGHT: f32 = 24.0;
 // Mode chip (shows the current scope, before the input).
-const CHIP_LEFT: f32 = 60.0; // after the magnifier (height 36 hardcoded in shader)
-const CHIP_GAP: f32 = 14.0; // gap chip -> input
-const CHIP_FONT: f32 = 15.0;
-const CHIP_TOP: f32 = 32.0; // baseline nudge to center in the row
-const HINT_FONT: f32 = 12.0; // right-aligned row hint
-// Mode buttons on the right (3 circular buttons, 48px, 4px gap -> 52 stride).
-const MODE_SEG_W: f32 = 52.0; // per-button stride (48 button + 4 gap)
+const CHIP_LEFT: f32 = 48.0; // after the magnifier (height 29 hardcoded in shader)
+const CHIP_GAP: f32 = 11.0; // gap chip -> input
+const CHIP_FONT: f32 = 12.0;
+const CHIP_TOP: f32 = 18.0; // baseline nudge to center in the row
+const HINT_FONT: f32 = 10.0; // right-aligned row hint
+// Mode buttons on the right (3 circular buttons, 42 stride).
+const MODE_SEG_W: f32 = 42.0; // per-button stride
 const MODE_COUNT: usize = 3; // Apps / Files / Clipboard
-const MODE_MARGIN: f32 = 14.0; // gap from the row's right edge
-const MODE_ICON: f32 = 24.0; // mode icon size
-const MODE_CY: f32 = 34.0; // vertical center (search-row center)
+const MODE_MARGIN: f32 = 11.0; // gap from the row's right edge
+const MODE_ICON: f32 = 19.5; // mode icon size
+const MODE_CY: f32 = 27.5; // vertical center (search-row center)
 /// Bundled icon name per mode index (resolved via the "filetype:" bundle).
 const MODE_ICONS: [&str; MODE_COUNT] =
     ["filetype:mode-apps", "filetype:mode-files", "filetype:mode-clip"];
@@ -55,19 +56,34 @@ fn physical(logical: u32) -> u32 {
     ((logical as f32) * RENDER_SCALE).round().max(1.0) as u32
 }
 
-pub const BAR_H: f32 = 68.0; // search-row height (spec)
-pub const ROW_H: f32 = 66.0; // result-row height
-const RESULT_FONT: f32 = 17.0; // app name (spec)
-const COMPACT_FONT: f32 = 14.0; // clipboard rows (entries can be long)
-const SUB_FONT: f32 = 13.0;
-const ANSWER_FONT: f32 = 24.0; // big calculator result
-const RESULT_LEFT: f32 = 82.0; // name start (25 tile-left + 42 tile + 15 gap)
-pub const RESULTS_TOP: f32 = 76.0; // BAR_H 68 + 8 results top padding
+pub const BAR_H: f32 = 55.0; // search-row height
+pub const ROW_H: f32 = 53.0; // result-row height
+const RESULT_FONT: f32 = 14.0; // app name
+const COMPACT_FONT: f32 = 11.0; // clipboard rows (entries can be long)
+const SUB_FONT: f32 = 11.0;
+const ANSWER_FONT: f32 = 19.5; // big calculator result
+const RESULT_LEFT: f32 = 69.6; // name start (tile-left + tile + gap), +3px right
+pub const RESULTS_TOP: f32 = 62.0; // BAR_H 55 + 7 results top padding
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
-const NAME_DY: f32 = 3.0;
-const ICON_LEFT: f32 = 25.0; // icon tile left (row margin 9 + row padding 16)
-const ICON_SIZE: f32 = 42.0; // app icon tile (spec)
-const ICON_INNER: f32 = 30.0; // app icon inside the tile
+const NAME_DY: f32 = 13.0;
+const ICON_LEFT: f32 = 20.0; // icon tile left
+const ICON_SIZE: f32 = 34.0; // app icon tile
+const ICON_INNER: f32 = 24.0; // app icon inside the tile
+const ICON_SEL_GROW: f32 = 1.12; // selected row: icon grows this much at full lift
+
+// Stagger-reveal of the results list: each row fades in `REVEAL_STAGGER` s after
+// the one above it, over `REVEAL_FADE` s. Kept in sync with the shader (tiles)
+// and app.rs (animation duration). `REVEAL_IDLE` = "not animating" (all opaque).
+const REVEAL_STAGGER: f32 = 0.0225;
+const REVEAL_FADE: f32 = 0.08;
+pub const REVEAL_IDLE: f32 = 1.0e6;
+
+/// Per-row reveal opacity at reveal time `t` (seconds since the list appeared),
+/// matching the shader's `reveal_a`. `t == REVEAL_IDLE` => fully opaque.
+fn reveal_alpha(t: f32, row: usize) -> f32 {
+    let x = ((t - row as f32 * REVEAL_STAGGER) / REVEAL_FADE).clamp(0.0, 1.0);
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
 
 /// Tunable glass appearance — the former `GlassStyle`, now feeding a GPU uniform.
 #[derive(Clone, Copy)]
@@ -86,14 +102,14 @@ impl Default for GlassParams {
     fn default() -> Self {
         // Glass Launcher spec material.
         Self {
-            radius: 34.0,
+            radius: 27.5,
             edge_feather: 2.5,
             material_fade_width: 16.0,
             edge_alpha_scale: 1.0,
-            base_alpha: 0.58,
+            base_alpha: 0.18,
             border_width: 1.0,
-            highlight_strength: 0.14,
-            tint_rgb: [0.102, 0.114, 0.137], // rgba(26,29,35)
+            highlight_strength: 0.14, // subtle top inner highlight (spec)
+            tint_rgb: [0.0196, 0.0196, 0.0196], // rgb(5,5,5), near-black neutral
         }
     }
 }
@@ -121,6 +137,8 @@ struct Uniforms {
     scroll_offset: f32,
     /// x = active mode index; yzw padding.
     mode_sel: [f32; 4],
+    /// x = list stagger-reveal time (s since the list appeared; large = idle).
+    anim: [f32; 4],
 }
 
 impl Uniforms {
@@ -140,6 +158,11 @@ impl Uniforms {
         mode_pos: f32,
         mode_stretch: f32,
         chip_width: f32,
+        sel_grow: f32,
+        reveal_t: f32,
+        content_scale_x: f32,
+        content_scale_y: f32,
+        content_fade: f32,
     ) -> Self {
         Self {
             resolution: [width as f32, height as f32],
@@ -159,7 +182,10 @@ impl Uniforms {
             scrollbar_height,
             caret_alpha,
             scroll_offset,
-            mode_sel: [mode_pos, mode_stretch, chip_width, 0.0],
+            mode_sel: [mode_pos, mode_stretch, chip_width, sel_grow],
+            // Open-flourish channels: y = sub-pixel horizontal content scale,
+            // z = sub-pixel vertical content scale, w = opacity fade (1 = solid).
+            anim: [reveal_t, content_scale_x, content_scale_y, content_fade],
         }
     }
 }
@@ -177,6 +203,33 @@ pub struct Renderer {
     sel_height: f32,
     row_count: f32,
     caret_base_x: f32,
+    /// Caret x relative to the input's left edge (so it tracks chip-width anim).
+    caret_offset: f32,
+    /// Left edge for result titles (physical px): smaller for the icon-less
+    /// empty-state message so it isn't indented under a missing tile.
+    results_left: f32,
+    /// Selection-lift factor (0..~1.1): scales the selected row's icon/tile
+    /// grow and its "↵ open" slide-in. Driven by the app's animation.
+    sel_grow: f32,
+    /// List stagger-reveal time (s since the list appeared; `REVEAL_IDLE` = off).
+    /// Fades result rows in one after another (text alpha + icon bucket + tile).
+    reveal_t: f32,
+    /// Open-flourish uniforms: sub-pixel content scale per axis (1.0 = none; the
+    /// surface resizes in integer px so blur follows, this scales the crisp
+    /// content in-buffer so its edges move smoothly between the integer steps),
+    /// and `content_fade` opacity (1.0 = solid).
+    content_scale_x: f32,
+    content_scale_y: f32,
+    content_fade: f32,
+    /// Currently selected row index (for the reveal-fade of its "↵ open" hint).
+    selected: usize,
+    /// Number of result rows currently laid out (title lines), for the per-row
+    /// reveal-faded TextAreas. Includes the single empty-state message row.
+    n_rows: usize,
+    /// Base icon id + row index for each entry in `icon_glyphs`, so the reveal
+    /// can recompose faded glyph ids per frame without reshaping the rows.
+    icon_bases: Vec<u16>,
+    icon_rows: Vec<usize>,
     caret_alpha: f32,
     scrollbar_top: f32,
     scrollbar_height: f32,
@@ -209,14 +262,17 @@ pub struct Renderer {
     chip_width: f32,
     chip_text_left: f32,
     input_left: f32,
-    /// Right-aligned per-row hints ("↵ open" / "apps" / …).
+    /// Right-aligned per-row hints ("apps" / "image" / …) for non-selected rows.
     hint_buffer: Buffer,
+    /// Same layout as `hint_buffer` but only the selected row's "↵ open" — its
+    /// own buffer so it can be brighter and nudged 1px right.
+    sel_hint_buffer: Buffer,
 
     /// Cache from icon name to its glyph id. `None` records a *miss* so a
     /// failing freedesktop lookup (which scans every theme dir) runs once, not
     /// on every refresh — this is the difference between smooth and ~180ms/frame.
-    icon_ids: HashMap<String, Option<u16>>,
-    icon_sources: Vec<IconSource>,
+    /// Shared, persistent icon cache (lives in `App`, survives open/close).
+    icon_cache: Rc<RefCell<IconCache>>,
     icon_glyphs: Vec<CustomGlyph>,
 }
 
@@ -232,6 +288,7 @@ impl Renderer {
         width: u32,
         height: u32,
         params: GlassParams,
+        icon_cache: Rc<RefCell<IconCache>>,
     ) -> Self {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -334,6 +391,9 @@ impl Renderer {
         let mut hint_buffer = Buffer::new(&mut font_system, Metrics::new(HINT_FONT, ROW_H));
         hint_buffer.set_size(Some(width as f32), Some(height as f32));
         hint_buffer.shape_until_scroll(&mut font_system, false);
+        let mut sel_hint_buffer = Buffer::new(&mut font_system, Metrics::new(HINT_FONT, ROW_H));
+        sel_hint_buffer.set_size(Some(width as f32), Some(height as f32));
+        sel_hint_buffer.shape_until_scroll(&mut font_system, false);
         answer_buffer.shape_until_scroll(&mut font_system, false);
         let text_color = TextColor::rgb(55, 55, 65);
 
@@ -359,6 +419,11 @@ impl Renderer {
             0.0,
             0.0,
             62.0,
+            1.0,
+            REVEAL_IDLE,
+            1.0, // content_scale_x
+            1.0, // content_scale_y
+            1.0, // content_fade (solid)
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -437,6 +502,17 @@ impl Renderer {
             sel_height: 0.0,
             row_count: 0.0,
             caret_base_x: CHIP_LEFT + 62.0 + CHIP_GAP,
+            caret_offset: -2.0,
+            results_left: RESULT_LEFT,
+            sel_grow: 1.0,
+            reveal_t: REVEAL_IDLE,
+            content_scale_x: 1.0,
+            content_scale_y: 1.0,
+            content_fade: 1.0,
+            selected: 0,
+            n_rows: 0,
+            icon_bases: Vec::new(),
+            icon_rows: Vec::new(),
             caret_alpha: 1.0,
             scrollbar_top: 0.0,
             scrollbar_height: 0.0,
@@ -462,9 +538,9 @@ impl Renderer {
             chip_text_left: CHIP_LEFT * RENDER_SCALE,
             input_left: (CHIP_LEFT + 62.0 + CHIP_GAP) * RENDER_SCALE,
             hint_buffer,
+            sel_hint_buffer,
 
-            icon_ids: HashMap::new(),
-            icon_sources: Vec::new(),
+            icon_cache,
             icon_glyphs: Vec::new(),
         };
         renderer.rebuild_mode_glyphs();
@@ -478,9 +554,12 @@ impl Renderer {
         let control_left = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W;
         self.mode_glyphs.clear();
         for i in 0..MODE_COUNT {
-            let Some(id) = self.icon_id(MODE_ICONS[i]) else {
+            let Some(base) = self.icon_id(MODE_ICONS[i]) else {
                 continue;
             };
+            // Faded by the spawn opacity (1.0 = solid); the colored icon's alpha
+            // is baked into the composed glyph (default_color can't fade it).
+            let id = IconCache::compose(base, self.content_fade);
             let cx = control_left + (i as f32 + 0.5) * MODE_SEG_W;
             self.mode_glyphs.push(CustomGlyph {
                 id,
@@ -503,10 +582,24 @@ impl Renderer {
         subtitles: &[String],
         icons: &[Option<String>],
         compact: bool,
+        emphasize: bool,
+        selected: usize,
     ) {
         let attrs = Attrs::new().family(Family::Name("Inter"));
-        let font = if compact { COMPACT_FONT } else { RESULT_FONT };
+        let base = if compact { COMPACT_FONT } else { RESULT_FONT };
+        // Empty-state message (a single informational row) reads a bit large.
+        let font = if emphasize { base * 1.15 } else { base };
+        // Size the buffers to hold every row: tying height to the (still-growing)
+        // panel would leave `shape_until_scroll` clipping the lower rows' text.
+        let lw = self.config.width as f32 / RENDER_SCALE;
+        let bh = (titles.len() as f32 + 1.0) * ROW_H;
+        self.results_buffer.set_size(Some(lw), Some(bh));
+        self.subs_buffer.set_size(Some(lw), Some(bh));
         self.results_buffer.set_metrics(Metrics::new(font, ROW_H));
+        // One physical line per row: long clipboard entries must not soft-wrap
+        // onto a second line (they're clipped at the row's right edge instead).
+        self.results_buffer
+            .set_wrap(glyphon::cosmic_text::Wrap::None);
         self.results_buffer
             .set_text(&titles.join("\n"), &attrs, Shaping::Advanced, None);
         self.results_buffer
@@ -516,18 +609,37 @@ impl Renderer {
         self.subs_buffer
             .shape_until_scroll(&mut self.font_system, false);
 
-        self.row_count = titles.len() as f32;
+        // Empty-state rows carry no icon tile — just the message at the left pad.
+        self.results_left = if emphasize { 26.0 } else { RESULT_LEFT };
+        self.row_count = if emphasize { 0.0 } else { titles.len() as f32 };
+        self.n_rows = titles.len();
+        self.selected = selected;
         self.icon_glyphs.clear();
-        for (i, icon) in icons.iter().enumerate() {
+        self.icon_bases.clear();
+        self.icon_rows.clear();
+        for (i, icon) in icons.iter().enumerate().filter(|_| !emphasize) {
             let Some(name) = icon else { continue };
-            let Some(id) = self.icon_id(name) else { continue };
+            let Some(base) = self.icon_id(name) else { continue };
+            // The selected row's icon grows with the lift (matches the tile).
+            // Quantize to whole px so the animation reuses a small set of raster
+            // sizes instead of bloating the glyph cache with every eased value.
+            let size = if i == selected {
+                (ICON_INNER * (1.0 + (ICON_SEL_GROW - 1.0) * self.sel_grow)).round()
+            } else {
+                ICON_INNER
+            };
+            let center_x = ICON_LEFT + ICON_SIZE * 0.5;
+            let center_y = RESULTS_TOP + i as f32 * ROW_H + ROW_H * 0.5 - self.scroll_offset;
+            // Fade the icon in with its row (opacity baked into the glyph id).
+            let id = IconCache::compose(base, reveal_alpha(self.reveal_t, i));
+            self.icon_bases.push(base);
+            self.icon_rows.push(i);
             self.icon_glyphs.push(CustomGlyph {
                 id,
-                left: ICON_LEFT + (ICON_SIZE - ICON_INNER) * 0.5,
-                top: RESULTS_TOP + i as f32 * ROW_H + (ROW_H - ICON_INNER) * 0.5
-                    - self.scroll_offset,
-                width: ICON_INNER,
-                height: ICON_INNER,
+                left: center_x - size * 0.5,
+                top: center_y - size * 0.5,
+                width: size,
+                height: size,
                 color: None,
                 snap_to_physical_pixel: true,
                 metadata: 0,
@@ -535,23 +647,28 @@ impl Renderer {
         }
     }
 
-    /// Get (resolving+decoding on first use) a stable custom-glyph id for an
-    /// icon name; `None` if it can't be resolved.
-    fn icon_id(&mut self, name: &str) -> Option<u16> {
-        if let Some(&cached) = self.icon_ids.get(name) {
-            return cached; // hit or cached miss
+    /// Advance the list stagger-reveal to time `t` (seconds since the list
+    /// appeared; `REVEAL_IDLE` = fully revealed): recompose each row icon's
+    /// faded glyph id and push the reveal time to the shader (tiles + selection).
+    /// Text row alphas are applied at render time. Caller renders afterwards.
+    pub fn apply_reveal(&mut self, t: f32) {
+        self.reveal_t = t;
+        for k in 0..self.icon_glyphs.len() {
+            let a = reveal_alpha(t, self.icon_rows[k]);
+            self.icon_glyphs[k].id = IconCache::compose(self.icon_bases[k], a);
         }
-        let resolved = resolve_icon(name).map(|source| {
-            let id = self.icon_sources.len() as u16;
-            self.icon_sources.push(source);
-            id
-        });
-        self.icon_ids.insert(name.to_string(), resolved);
-        resolved
+        self.write_uniforms();
     }
 
-    /// Set the search-bar text (the query, or a dimmer placeholder when empty).
-    pub fn set_text(&mut self, text: &str, placeholder: bool) {
+    /// Get (resolving+decoding on first use) a stable custom-glyph id for an
+    /// icon name; `None` if it can't be resolved. Backed by the shared cache.
+    fn icon_id(&mut self, name: &str) -> Option<u16> {
+        self.icon_cache.borrow_mut().id(name)
+    }
+
+    /// Set the search-bar text (the query, or a dimmer placeholder when empty)
+    /// and the caret byte offset (`cursor`) within it.
+    pub fn set_text(&mut self, text: &str, placeholder: bool, cursor: usize) {
         // White content over the darkened backdrop.
         self.text_color = if placeholder {
             TextColor::rgba(255, 255, 255, 180)
@@ -571,16 +688,29 @@ impl Renderer {
         // so the text sits at TEXT_LEFT / RENDER_SCALE in the shader's logical
         // space. Match the caret to that, otherwise it drifts right by the scale.
         let left = self.input_left / RENDER_SCALE;
-        self.caret_base_x = if placeholder {
-            left - 2.0
-        } else {
-            let w = self
-                .text_buffer
+        let line_w = || {
+            self.text_buffer
                 .layout_runs()
                 .map(|run| run.line_w)
-                .fold(0.0_f32, f32::max);
-            left + w - 1.0
+                .fold(0.0_f32, f32::max)
         };
+        self.caret_base_x = if placeholder {
+            left - 2.0
+        } else if cursor >= text.len() {
+            left + line_w() - 1.0 // caret at the very end of the text
+        } else {
+            // Caret before the glyph that begins at/after the cursor byte.
+            let x = self
+                .text_buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs.iter())
+                .find(|g| g.start >= cursor)
+                .map_or_else(&line_w, |g| g.x);
+            left + x
+        };
+        // Remember the caret offset from the input's left edge so it can follow
+        // the input as the mode chip animates its width.
+        self.caret_offset = self.caret_base_x - left;
     }
 
     /// Set the mode chip: `label` (scope name) + its fixed `width` (logical px).
@@ -604,18 +734,37 @@ impl Renderer {
         // positions here are `logical * RENDER_SCALE`.
         self.chip_text_left = (CHIP_LEFT + (width - text_w) * 0.5) * RENDER_SCALE;
         self.input_left = (CHIP_LEFT + width + CHIP_GAP) * RENDER_SCALE;
+        // Keep the caret glued to the (moving) input left edge.
+        self.caret_base_x = self.input_left / RENDER_SCALE + self.caret_offset;
         self.write_uniforms();
     }
 
-    /// Set the right-aligned per-row hints (one line per visible row).
-    pub fn set_hints(&mut self, hints: &[String]) {
-        self.hint_buffer.set_text(
-            &hints.join("\n"),
-            &Attrs::new().family(Family::Name("Inter")),
-            Shaping::Advanced,
-            Some(glyphon::cosmic_text::Align::Right),
-        );
+    /// Set the selection-lift factor (0 = flat, 1 = full grow; may slightly
+    /// overshoot). Feeds the tile grow (uniform), icon size, and hint slide.
+    pub fn set_sel_grow(&mut self, g: f32) {
+        self.sel_grow = g;
+        self.write_uniforms();
+    }
+
+    /// Set the right-aligned per-row hints (one line per visible row). `hints`
+    /// are the dim kind-labels (selected row blank); `sel_hints` carry only the
+    /// selected row's "↵ open" (all other lines blank) in a parallel buffer.
+    pub fn set_hints(&mut self, hints: &[String], sel_hints: &[String]) {
+        let attrs = Attrs::new().family(Family::Name("Inter"));
+        let align = Some(glyphon::cosmic_text::Align::Right);
+        // Size to fit every row (see set_results); otherwise the lower rows'
+        // hints get clipped by the buffer height while the panel is short.
+        let lw = self.config.width as f32 / RENDER_SCALE;
+        let bh = (hints.len() as f32 + 1.0) * ROW_H;
+        self.hint_buffer.set_size(Some(lw), Some(bh));
+        self.sel_hint_buffer.set_size(Some(lw), Some(bh));
         self.hint_buffer
+            .set_text(&hints.join("\n"), &attrs, Shaping::Advanced, align);
+        self.hint_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+        self.sel_hint_buffer
+            .set_text(&sel_hints.join("\n"), &attrs, Shaping::Advanced, align);
+        self.sel_hint_buffer
             .shape_until_scroll(&mut self.font_system, false);
     }
 
@@ -645,8 +794,15 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
-        self.config.width = physical(width);
-        self.config.height = physical(height);
+        let (pw, ph) = (physical(width), physical(height));
+        // Skip the costly swapchain reconfigure + buffer reshape when the
+        // design size is unchanged (e.g. every frame of the open stretch, which
+        // only breathes the on-screen viewport, not the design-space buffer).
+        if self.config.width == pw && self.config.height == ph {
+            return;
+        }
+        self.config.width = pw;
+        self.config.height = ph;
         self.surface.configure(&self.device, &self.config);
         self.text_buffer
             .set_size(Some(width as f32), Some(height as f32));
@@ -657,6 +813,12 @@ impl Renderer {
         self.icon_anchor
             .set_size(Some(width as f32), Some(height as f32));
         self.answer_buffer
+            .set_size(Some(width as f32), Some(height as f32));
+        // Without this the hint buffer keeps the collapsed-bar height and only
+        // ever shapes its first line, so only the top row shows a hint.
+        self.hint_buffer
+            .set_size(Some(width as f32), Some(height as f32));
+        self.sel_hint_buffer
             .set_size(Some(width as f32), Some(height as f32));
         // Mode-icon positions depend on the surface width.
         self.rebuild_mode_glyphs();
@@ -679,9 +841,30 @@ impl Renderer {
             self.mode_pos,
             self.mode_stretch,
             self.chip_width,
+            self.sel_grow,
+            self.reveal_t,
+            self.content_scale_x,
+            self.content_scale_y,
+            self.content_fade,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+    }
+
+    /// Set the open-flourish uniforms: sub-pixel content scale per axis and the
+    /// opacity fade (all 1.0 = neutral). Writing is enough; the next `render()`
+    /// picks them up.
+    pub fn set_intro(&mut self, scale_x: f32, scale_y: f32, fade: f32) {
+        self.content_scale_x = scale_x;
+        self.content_scale_y = scale_y;
+        let fade_changed = (self.content_fade - fade).abs() > f32::EPSILON;
+        self.content_fade = fade;
+        // Colored mode icons bake their alpha into the composed glyph, so refade
+        // them when the opacity changes (cheap — composes are cached by bucket).
+        if fade_changed {
+            self.rebuild_mode_glyphs();
+        }
+        self.write_uniforms();
     }
 
     /// Set the smooth-scroll offset (logical px the results are shifted up by).
@@ -747,14 +930,16 @@ impl Renderer {
                 height: self.config.height,
             },
         );
-        let icon_sources = &self.icon_sources;
+        let icon_cache = self.icon_cache.borrow();
         // Results scroll up by scroll_offset (logical); glyphon tops are physical
         // (unscaled), so shift by scroll_offset * scale. Clip partial rows only at
         // the TOP, at the divider (y=50) — not at RESULTS_TOP (58), which would
         // clip full rows (glyphon places row text a few px above its nominal top).
         // No bottom clip: rows run to the panel's bottom edge.
         let scroll_shift = self.scroll_offset * RENDER_SCALE;
-        let clip_top = (68.0 * RENDER_SCALE) as i32;
+        // Clip results 6px below the divider (y=55) so scrolled partial rows
+        // leave a small gap under the separator instead of touching it.
+        let clip_top = (61.0 * RENDER_SCALE) as i32;
         self.text_renderer
             .prepare_with_custom(
                 &self.device,
@@ -762,7 +947,17 @@ impl Renderer {
                 &mut self.font_system,
                 &mut self.text_atlas,
                 &self.viewport,
-                [
+                {
+                    let row_top = RESULTS_TOP + NAME_DY - scroll_shift;
+                    let row_adv = ROW_H * RENDER_SCALE; // physical per-row advance
+                    let title_right = (self.config.width as f32 - 92.0 * RENDER_SCALE) as i32;
+                    // Spawn fade: scale every text alpha by the open-flourish
+                    // opacity (1.0 = solid). Colored icons fade via `compose`.
+                    let cf = self.content_fade.clamp(0.0, 1.0);
+                    let fade = |c: TextColor| {
+                        TextColor::rgba(c.r(), c.g(), c.b(), (c.a() as f32 * cf) as u8)
+                    };
+                    let mut areas: Vec<TextArea> = vec![
                     // Soft drop shadow: same text, dark, offset down.
                     TextArea {
                         buffer: &self.text_buffer,
@@ -775,7 +970,7 @@ impl Renderer {
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
-                        default_color: TextColor::rgba(0, 0, 0, 90),
+                        default_color: fade(TextColor::rgba(0, 0, 0, 90)),
                         custom_glyphs: &[],
                     },
                     // Main text on top.
@@ -790,10 +985,26 @@ impl Renderer {
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
-                        default_color: self.text_color,
+                        default_color: fade(self.text_color),
                         custom_glyphs: &[],
                     },
-                    // Mode chip label (centered in the pill).
+                    // Mode chip label (centered). Rendered twice with a small
+                    // horizontal offset to fake a heavier weight (only Inter-Bold
+                    // is bundled).
+                    TextArea {
+                        buffer: &self.chip_buffer,
+                        left: self.chip_text_left + 0.7,
+                        top: CHIP_TOP,
+                        scale: RENDER_SCALE,
+                        bounds: TextBounds {
+                            left: 0,
+                            top: 0,
+                            right: self.config.width as i32,
+                            bottom: self.config.height as i32,
+                        },
+                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                        custom_glyphs: &[],
+                    },
                     TextArea {
                         buffer: &self.chip_buffer,
                         left: self.chip_text_left,
@@ -805,13 +1016,14 @@ impl Renderer {
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
-                        default_color: TextColor::rgba(255, 255, 255, 255),
+                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                         custom_glyphs: &[],
                     },
-                    // Right-aligned per-row hints.
+                    // Selected row's "↵ open": brightens (140→225) and slides up
+                    // to 2px right as the selection lift ramps in.
                     TextArea {
-                        buffer: &self.hint_buffer,
-                        left: -25.0 * RENDER_SCALE,
+                        buffer: &self.sel_hint_buffer,
+                        left: (-25.0 + 2.0 * self.sel_grow) * RENDER_SCALE,
                         top: RESULTS_TOP + NAME_DY - scroll_shift,
                         scale: RENDER_SCALE,
                         bounds: TextBounds {
@@ -820,7 +1032,14 @@ impl Renderer {
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
-                        default_color: TextColor::rgba(255, 255, 255, 140),
+                        default_color: TextColor::rgba(
+                            255,
+                            255,
+                            255,
+                            ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
+                                * reveal_alpha(self.reveal_t, self.selected))
+                                as u8,
+                        ),
                         custom_glyphs: &[],
                     },
                     // Mode-selector icons (Apps/Files/Clipboard) on the right.
@@ -835,23 +1054,8 @@ impl Renderer {
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
-                        default_color: TextColor::rgba(255, 255, 255, 255),
+                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                         custom_glyphs: &self.mode_glyphs,
-                    },
-                    // Result row titles (scrolled; top-clipped at the divider).
-                    TextArea {
-                        buffer: &self.results_buffer,
-                        left: RESULT_LEFT,
-                        top: RESULTS_TOP + NAME_DY - scroll_shift,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: clip_top,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
-                        },
-                        default_color: TextColor::rgba(255, 255, 255, 235),
-                        custom_glyphs: &[],
                     },
                     // Big calculator answer over the first row (empty otherwise).
                     TextArea {
@@ -865,7 +1069,7 @@ impl Renderer {
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
-                        default_color: TextColor::rgba(255, 255, 255, 255),
+                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                         custom_glyphs: &[],
                     },
                     // Row icons (custom glyphs), anchored at (0,0) so the glyph
@@ -881,12 +1085,50 @@ impl Renderer {
                             right: self.config.width as i32,
                             bottom: self.config.height as i32,
                         },
-                        default_color: TextColor::rgba(255, 255, 255, 255),
+                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                         custom_glyphs: &self.icon_glyphs,
                     },
-                ],
+                    ];
+                    // Per-row title + hint areas, each faded by its own reveal
+                    // alpha so the list appears one row at a time. (Icons fade
+                    // via their glyph id; tiles + selection fade in the shader.)
+                    for i in 0..self.n_rows {
+                        let a = reveal_alpha(self.reveal_t, i);
+                        let band_bot = (row_top + (i as f32 + 1.0) * row_adv) as i32;
+                        let top = ((row_top + i as f32 * row_adv) as i32).max(clip_top);
+                        areas.push(TextArea {
+                            buffer: &self.results_buffer,
+                            left: self.results_left,
+                            top: row_top,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top,
+                                right: title_right,
+                                bottom: band_bot,
+                            },
+                            default_color: TextColor::rgba(255, 255, 255, (235.0 * a) as u8),
+                            custom_glyphs: &[],
+                        });
+                        areas.push(TextArea {
+                            buffer: &self.hint_buffer,
+                            left: -25.0 * RENDER_SCALE,
+                            top: row_top,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top,
+                                right: self.config.width as i32,
+                                bottom: band_bot,
+                            },
+                            default_color: TextColor::rgba(255, 255, 255, (140.0 * a) as u8),
+                            custom_glyphs: &[],
+                        });
+                    }
+                    areas
+                },
                 &mut self.swash_cache,
-                |req| rasterize_icon(icon_sources, req),
+                |req| icon_cache.rasterize(req),
             )
             .expect("text prepare failed");
 

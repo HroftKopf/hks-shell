@@ -13,6 +13,7 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, globals::registry_queue_init, protocol::wl_compositor,
 };
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use std::io::Read;
@@ -55,6 +56,10 @@ fn main() {
     let viewporter: WpViewporter = globals
         .bind(&queue_handle, 1..=1, ())
         .expect("wp_viewporter not available");
+    // Optional: client-driven background blur (ext-background-effect-v1).
+    let bg_effect_mgr = globals
+        .bind::<ExtBackgroundEffectManagerV1, _, _>(&queue_handle, 1..=1, ())
+        .ok();
 
     let mut app = App::new(
         registry_state,
@@ -62,6 +67,8 @@ fn main() {
         compositor,
         layer_shell,
         viewporter,
+        bg_effect_mgr,
+        queue_handle.clone(),
         search::Search::new(),
         config::Config::load(),
     );
@@ -91,9 +98,18 @@ fn main() {
         };
 
         let mut remaining = frame.saturating_sub(last_frame.elapsed());
-        // Poll faster while a key is held or an animation is running.
-        if app.key_held() || app.scrolling() || app.mode_animating() {
-            remaining = remaining.min(Duration::from_millis(15));
+        // While animating, don't block in poll — let the Fifo (vsync) present in
+        // render() pace frames to the monitor's refresh instead of a fixed 15ms
+        // cap (which pinned animations to ~66fps regardless of refresh rate).
+        if app.key_held()
+            || app.scrolling()
+            || app.mode_animating()
+            || app.sel_grow_animating()
+            || app.panel_animating()
+            || app.reveal_animating()
+            || app.ui_intro_animating()
+        {
+            remaining = remaining.min(Duration::from_millis(2));
         }
         let timeout = Timespec {
             tv_sec: remaining.as_secs() as _,
@@ -121,6 +137,10 @@ fn main() {
         app.tick_key_repeat();
         app.tick_scroll();
         app.tick_mode();
+        app.tick_sel_grow();
+        app.tick_panel();
+        app.tick_reveal();
+        app.tick_intro();
 
         // Drain toggle requests (each connection = one hotkey press).
         if sock_ready {
@@ -136,6 +156,13 @@ fn main() {
             app.reload_config_if_changed();
             app.tick_clipboard();
             app.update_caret();
+        }
+
+        // One coalesced, vsync-paced present per iteration: the ticks above set a
+        // dirty flag rather than each presenting, so overlapping animations don't
+        // divide the effective framerate.
+        if app.take_dirty() {
+            app.flush_render();
         }
     }
 }

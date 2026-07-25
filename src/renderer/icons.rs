@@ -2,14 +2,142 @@
 //! (SVG via resvg, raster via image), and rasterize on demand for glyphon's
 //! custom-glyph mechanism (so icons ride the existing text pipeline).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use glyphon::{ContentType, RasterizeCustomGlyphRequest, RasterizedCustomGlyph};
+
+/// Icon sizes (physical px) result rows request: normal and selected (grown).
+/// Derived from ICON_INNER(24) * RENDER_SCALE(1.2) and the 1.12 selection grow.
+/// Kept here so the cache can be pre-rasterized at startup.
+pub const RESULT_ICON_SIZES: [u32; 2] = [29, 32];
 
 /// A decoded icon source, rasterized on demand at the requested size.
 pub enum IconSource {
     Svg(resvg::usvg::Tree),
     Raster(image::RgbaImage),
+}
+
+/// Number of opacity levels a glyph id can encode (bucket `BUCKETS-1` = fully
+/// opaque). Used by the list stagger-reveal to fade result icons in: a color
+/// glyph's alpha can't be set via glyphon's TextArea, so each (icon, opacity)
+/// pair is its own glyph id, rasterized by scaling the full-alpha bitmap.
+pub const ALPHA_BUCKETS: u16 = 12;
+
+/// Persistent icon cache. Both the freedesktop lookup+decode AND the resvg
+/// rasterization are expensive (some SVGs take 70-450 ms to render!), so we do
+/// each once and reuse. Lives in `App` (not the per-show `Renderer`) so nothing
+/// is redone when the launcher is closed and reopened; pre-warmed at startup.
+#[derive(Default)]
+pub struct IconCache {
+    /// name → resolved base id (or `None` for a cached miss).
+    ids: HashMap<String, Option<u16>>,
+    /// decoded sources, indexed by the base ids above.
+    sources: Vec<IconSource>,
+    /// Full-alpha rasterized premultiplied-RGBA bitmaps keyed by (base, w, h).
+    /// `RefCell` so `rasterize` can fill it behind a shared borrow (glyphon's
+    /// callback only gives us `&self`).
+    full: RefCell<HashMap<(u16, u32, u32), Vec<u8>>>,
+    /// Faded variants keyed by (composed glyph id, w, h) — the full bitmap
+    /// scaled by the bucket's opacity, so a fade reuses one decode/rasterize.
+    faded: RefCell<HashMap<(u16, u32, u32), Vec<u8>>>,
+}
+
+impl IconCache {
+    /// Compose a renderable glyph id from a base icon id and an opacity in
+    /// 0..1. `alpha == 1` yields the opaque bucket (the pre-warmed bitmap).
+    pub fn compose(base: u16, alpha: f32) -> u16 {
+        let a = alpha.clamp(0.0, 1.0);
+        let bucket = (a * (ALPHA_BUCKETS as f32 - 1.0)).round() as u16;
+        base.saturating_mul(ALPHA_BUCKETS)
+            .saturating_add(bucket.min(ALPHA_BUCKETS - 1))
+    }
+
+    /// Stable base id for an icon name; resolves+decodes+caches on first use.
+    /// Compose with an opacity (see [`IconCache::compose`]) to get a glyph id.
+    pub fn id(&mut self, name: &str) -> Option<u16> {
+        if let Some(&cached) = self.ids.get(name) {
+            return cached; // hit or cached miss
+        }
+        let resolved = resolve_icon(name).map(|source| {
+            let id = self.sources.len() as u16;
+            self.sources.push(source);
+            id
+        });
+        self.ids.insert(name.to_string(), resolved);
+        resolved
+    }
+
+    /// Full-alpha bitmap for a base icon at `w`x`h` (rasterized+cached once).
+    fn full_bitmap(&self, base: u16, w: u32, h: u32) -> Option<Vec<u8>> {
+        let key = (base, w, h);
+        if let Some(data) = self.full.borrow().get(&key) {
+            return Some(data.clone());
+        }
+        let source = self.sources.get(base as usize)?;
+        let data = rasterize_source(source, w, h)?;
+        self.full.borrow_mut().insert(key, data.clone());
+        Some(data)
+    }
+
+    /// Rasterize (or return a cached bitmap for) the requested glyph+size. The
+    /// glyph id encodes `base * ALPHA_BUCKETS + opacity_bucket`; the opaque
+    /// bucket returns the full bitmap, others a cheaply scaled (premultiplied) copy.
+    pub fn rasterize(&self, req: RasterizeCustomGlyphRequest) -> Option<RasterizedCustomGlyph> {
+        let (w, h) = (req.width as u32, req.height as u32);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let raw = req.id as u16;
+        let base = raw / ALPHA_BUCKETS;
+        let bucket = raw % ALPHA_BUCKETS;
+        let full = self.full_bitmap(base, w, h)?;
+        if bucket >= ALPHA_BUCKETS - 1 {
+            return Some(RasterizedCustomGlyph {
+                data: full,
+                content_type: ContentType::Color,
+            });
+        }
+        let fkey = (raw, w, h);
+        if let Some(data) = self.faded.borrow().get(&fkey) {
+            return Some(RasterizedCustomGlyph {
+                data: data.clone(),
+                content_type: ContentType::Color,
+            });
+        }
+        let alpha = bucket as f32 / (ALPHA_BUCKETS as f32 - 1.0);
+        // Premultiplied RGBA → scaling all four channels by `alpha` is a valid
+        // opacity multiply.
+        let data: Vec<u8> = full
+            .iter()
+            .map(|&c| (c as f32 * alpha).round() as u8)
+            .collect();
+        self.faded.borrow_mut().insert(fkey, data.clone());
+        Some(RasterizedCustomGlyph {
+            data,
+            content_type: ContentType::Color,
+        })
+    }
+
+    /// Resolve+decode a batch of names up front (at startup) so the first query
+    /// doesn't stall decoding many icons at once.
+    pub fn prewarm<I: IntoIterator<Item = String>>(&mut self, names: I) {
+        for name in names {
+            let _ = self.id(&name);
+        }
+    }
+
+    /// Pre-rasterize every decoded source at the given sizes and cache the
+    /// full-alpha bitmaps, so the (very slow) first render doesn't do it on the
+    /// UI thread. Faded variants derive from these on demand (cheap).
+    pub fn prewarm_raster(&self, sizes: &[u32]) {
+        for base in 0..self.sources.len() as u16 {
+            for &s in sizes {
+                let _ = self.full_bitmap(base, s, s);
+            }
+        }
+    }
 }
 
 /// Bundled file-type icons (embedded so they never depend on an installed icon
@@ -23,6 +151,7 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     ("code", include_bytes!("../../assets/icons/filetypes/code.svg")),
     ("calc", include_bytes!("../../assets/icons/filetypes/calc.svg")),
     ("clip", include_bytes!("../../assets/icons/filetypes/clip.svg")),
+    ("command", include_bytes!("../../assets/icons/filetypes/command.svg")),
     ("mode-apps", include_bytes!("../../assets/icons/modes/apps.svg")),
     ("mode-files", include_bytes!("../../assets/icons/modes/files.svg")),
     ("mode-clip", include_bytes!("../../assets/icons/modes/clip.svg")),
@@ -65,18 +194,9 @@ pub fn resolve_icon(name: &str) -> Option<IconSource> {
     }
 }
 
-/// Rasterize an icon (by id = index into `sources`) at the size glyphon asks
-/// for, returning premultiplied RGBA (glyphon `ContentType::Color`).
-pub fn rasterize_icon(
-    sources: &[IconSource],
-    req: RasterizeCustomGlyphRequest,
-) -> Option<RasterizedCustomGlyph> {
-    let source = sources.get(req.id as usize)?;
-    let (w, h) = (req.width as u32, req.height as u32);
-    if w == 0 || h == 0 {
-        return None;
-    }
-
+/// Rasterize one decoded source at `w`x`h` into premultiplied RGBA (glyphon
+/// `ContentType::Color`). Expensive for some SVGs — callers cache the result.
+fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
     let data = match source {
         IconSource::Svg(tree) => {
             let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
@@ -104,8 +224,25 @@ pub fn rasterize_icon(
         }
     };
 
-    Some(RasterizedCustomGlyph {
-        data,
-        content_type: ContentType::Color,
-    })
+    // Tone down app icons so their brand colours don't look over-vivid against
+    // the muted glass: first desaturate, then pull down contrast toward mid grey.
+    // Both work on premultiplied RGB — desaturation (mix toward luma) commutes
+    // with the premultiply; contrast toward mid `m` with factor `k` becomes
+    // c' = k*c + m*a*(1-k) once the constant is scaled by per-pixel alpha.
+    let mut data = data;
+    const SAT: f32 = 0.62; // stronger desaturation kills the "vivid" look
+    const CONTRAST: f32 = 0.68; // flatter (lower contrast)
+    const MID: f32 = 280.0; // very high pivot -> much lighter (brights clamp)
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3] as f32 / 255.0;
+        let (r, g, b) = (px[0] as f32, px[1] as f32, px[2] as f32);
+        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        let bias = MID * a * (1.0 - CONTRAST);
+        for (i, c) in [r, g, b].into_iter().enumerate() {
+            let desat = luma + (c - luma) * SAT;
+            px[i] = (desat * CONTRAST + bias).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    Some(data)
 }

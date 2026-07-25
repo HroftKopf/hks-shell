@@ -32,8 +32,13 @@ pub fn set(text: &str) {
 }
 
 /// Build result rows from the clipboard history, filtered by `query`.
+/// `/all` shows the whole history (unfiltered).
 pub fn results(history: &[String], query: &str) -> Vec<SearchResult> {
-    let needle = query.to_ascii_lowercase();
+    let needle = if query.trim() == "/all" {
+        String::new()
+    } else {
+        query.to_ascii_lowercase()
+    };
     let mut out: Vec<SearchResult> = history
         .iter()
         .filter(|entry| needle.is_empty() || entry.to_ascii_lowercase().contains(&needle))
