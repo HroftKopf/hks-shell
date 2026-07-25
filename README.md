@@ -1,7 +1,7 @@
 # hks-shell
 
 A Spotlight-style launcher for [niri](https://github.com/YaLTeR/niri) / Wayland,
-rendered as liquid glass. Runs as a persistent daemon and toggles on a hotkey
+rendered as frosted glass. Runs as a persistent daemon and toggles on a hotkey
 (`Mod+R`).
 
 <p align="center">
