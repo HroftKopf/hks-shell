@@ -31,6 +31,44 @@ pub fn set(text: &str) {
     }
 }
 
+/// Build a single clipboard result row for `entry` with the given score.
+fn clip_row(entry: &str, score: i64) -> SearchResult {
+    SearchResult {
+        id: None,
+        source: ResultSource::Clipboard,
+        title: preview(entry),
+        subtitle: None,
+        icon: Some("filetype:clip".to_string()),
+        score,
+        action: Action::Copy {
+            text: entry.to_string(),
+        },
+    }
+}
+
+/// Matched history rows for the unified All scope / browse mix — no
+/// informational row, capped to `limit`. An empty `term` browses (most-recent
+/// first); a non-empty term keeps substring matches, scored so earlier and more
+/// recent matches rank a little higher (Stage 5 normalises across sources).
+pub fn matches(history: &[String], term: &str, limit: usize) -> Vec<SearchResult> {
+    let needle = term.to_ascii_lowercase();
+    history
+        .iter()
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            let recency = (history.len() as i64 - i as i64).max(0);
+            let score = if needle.is_empty() {
+                recency
+            } else {
+                let pos = entry.to_ascii_lowercase().find(&needle)?;
+                (60 - pos as i64).max(1) + recency
+            };
+            Some(clip_row(entry, score))
+        })
+        .take(limit)
+        .collect()
+}
+
 /// Build result rows from the clipboard history, filtered by `query`.
 /// `/all` shows the whole history (unfiltered).
 pub fn results(history: &[String], query: &str) -> Vec<SearchResult> {
@@ -42,18 +80,7 @@ pub fn results(history: &[String], query: &str) -> Vec<SearchResult> {
     let mut out: Vec<SearchResult> = history
         .iter()
         .filter(|entry| needle.is_empty() || entry.to_ascii_lowercase().contains(&needle))
-        .map(|entry| SearchResult {
-            // Clipboard rows are ephemeral — never persisted to usage history.
-            id: None,
-            source: ResultSource::Clipboard,
-            title: preview(entry),
-            subtitle: None,
-            icon: Some("filetype:clip".to_string()),
-            score: 0,
-            action: Action::Copy {
-                text: entry.clone(),
-            },
-        })
+        .map(|entry| clip_row(entry, 0))
         .collect();
 
     if out.is_empty() {

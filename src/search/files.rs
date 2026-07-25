@@ -87,10 +87,7 @@ impl SearchProvider for FileProvider {
         matches!(mode, Mode::Files)
     }
 
-    fn all(&self, mode: Mode) -> Vec<SearchResult> {
-        if mode != Mode::Files {
-            return Vec::new();
-        }
+    fn all(&self) -> Vec<SearchResult> {
         let index = self.index.lock().unwrap();
         if !index.ready {
             return vec![indexing_row()];

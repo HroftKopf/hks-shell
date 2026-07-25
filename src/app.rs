@@ -324,7 +324,7 @@ impl App {
             keyboard: None,
             query: String::new(),
             cursor: 0,
-            mode: Mode::Apps,
+            mode: Mode::All,
             caret_clock: Instant::now(),
             last_caret_alpha: -1.0,
             search,
@@ -358,9 +358,9 @@ impl App {
             mode_from: 0.0,
             mode_to: 0.0,
             mode_anim: Instant::now(),
-            chip_pos: Mode::Apps.chip_width(),
-            chip_from: Mode::Apps.chip_width(),
-            chip_to: Mode::Apps.chip_width(),
+            chip_pos: Mode::All.chip_width(),
+            chip_from: Mode::All.chip_width(),
+            chip_to: Mode::All.chip_width(),
             running: true,
         }
     }
@@ -411,11 +411,11 @@ impl App {
         }
         self.query.clear();
         self.cursor = 0;
-        self.mode = Mode::Apps;
-        self.mode_pos = 0.0;
-        self.mode_from = 0.0;
-        self.mode_to = 0.0;
-        self.chip_pos = Mode::Apps.chip_width();
+        self.mode = Mode::All;
+        self.mode_pos = Mode::All.index() as f32;
+        self.mode_from = self.mode_pos;
+        self.mode_to = self.mode_pos;
+        self.chip_pos = Mode::All.chip_width();
         self.chip_from = self.chip_pos;
         self.chip_to = self.chip_pos;
         self.results.clear();
@@ -424,12 +424,17 @@ impl App {
         self.selected = 0;
         self.scroll_px = 0.0;
         self.scroll_target = 0.0;
-        self.panel_h = SURFACE_HEIGHT as f32;
-        self.panel_from = SURFACE_HEIGHT as f32;
-        self.panel_to = SURFACE_HEIGHT as f32;
         self.revealing = false;
         self.reveal_armed = true; // reveal the first list shown this open
         self.caret_clock = Instant::now();
+        // Prefill the empty-query browse so the launcher opens already useful,
+        // and size the panel to it up front so the open flourish scales the
+        // populated panel (no separate grow tween). Empty browse → the bare bar.
+        self.results = self.compute_results();
+        let open_h = self.target_height();
+        self.panel_h = open_h as f32;
+        self.panel_from = self.panel_h;
+        self.panel_to = self.panel_h;
         // Arm the spawn animation, but don't start its clock yet: it starts on
         // the first renderable frame (surface actually on screen) so the fade
         // and scale play from when the launcher appears, not from this key press
@@ -453,7 +458,7 @@ impl App {
         // The intro offset stretches this first frame (buffer stays design-size).
         let (dw, dh) = self.intro_offset();
         let on_w = on_screen(width) + dw;
-        let on_h = on_screen(SURFACE_HEIGHT) + dh;
+        let on_h = on_screen(open_h) + dh;
         self.last_commit_wh = (on_w, on_h);
         viewport.set_destination(on_w, on_h);
 
@@ -472,7 +477,7 @@ impl App {
             viewport,
             layer_surface,
             surface_width: width,
-            surface_height: SURFACE_HEIGHT,
+            surface_height: open_h,
         });
     }
 
@@ -539,10 +544,10 @@ impl App {
             Keysym::Right => self.move_cursor(1),
             Keysym::Home => self.set_cursor(0),
             Keysym::End => self.set_cursor(self.query.len()),
-            Keysym::Tab | Keysym::ISO_Left_Tab => {
-                // Cycle the search scope, Spotlight style; keep the typed query.
-                self.switch_to_mode(self.mode.next());
-            }
+            // Cycle the search scope, Spotlight style; keep the typed query.
+            // Tab forward through the four scopes, Shift+Tab backward.
+            Keysym::Tab => self.switch_to_mode(self.mode.next()),
+            Keysym::ISO_Left_Tab => self.switch_to_mode(self.mode.prev()),
             Keysym::BackSpace => self.delete_back(),
             Keysym::Delete => self.delete_forward(),
             _ => {
@@ -847,15 +852,11 @@ impl App {
         if dy < BAR_H {
             let seg_w = 42.0;
             let margin = 11.0;
-            let cont_left = self.surface_width as f32 - margin - 3.0 * seg_w;
-            for k in 0..3 {
+            let modes = crate::search::MODES;
+            let cont_left = self.surface_width as f32 - margin - modes.len() as f32 * seg_w;
+            for (k, &mode) in modes.iter().enumerate() {
                 let cx = cont_left + (k as f32 + 0.5) * seg_w;
                 if ((dx - cx).powi(2) + (dy - 27.5).powi(2)).sqrt() <= 19.5 {
-                    let mode = match k {
-                        0 => Mode::Apps,
-                        1 => Mode::Files,
-                        _ => Mode::Clipboard,
-                    };
                     self.switch_to_mode(mode);
                     return;
                 }
@@ -887,6 +888,33 @@ impl App {
         self.hide();
     }
 
+    /// Compute the result list for the current query + mode (no side effects):
+    /// the command palette, clipboard history, the empty-query browse listing, or
+    /// a normal ranked search.
+    fn compute_results(&self) -> Vec<SearchResult> {
+        // Typing a bare `/command` shows the command palette (all modes); once an
+        // argument/full command is present it falls through to the mode's source.
+        let q = self.query.trim();
+        let mut results = if let Some(hints) = crate::search::command_palette(q) {
+            hints
+        } else if self.mode == Mode::Clipboard {
+            // Clipboard owns its history; empty query browses the whole list.
+            crate::clipboard::results(&self.clipboard_history, &self.query)
+        } else if q.is_empty() {
+            // Useful empty state: a compact browse listing (recent/frequent),
+            // not the same as `/all`.
+            self.search.browse(self.mode, &self.clipboard_history)
+        } else {
+            self.search
+                .query(self.mode, &self.query, &self.clipboard_history)
+        };
+        // Empty state: a non-blank query with no matches shows a message row.
+        if results.is_empty() && !q.is_empty() {
+            results.push(SearchResult::info("No results", None));
+        }
+        results
+    }
+
     /// Re-run the search after the query changed, resize the panel and redraw.
     fn on_query_changed(&mut self) {
         // The open stretch is an entrance flourish; once the user starts editing
@@ -894,21 +922,7 @@ impl App {
         // fight — otherwise the list stretches horizontally as it expands.
         self.end_intro();
         self.cursor = self.cursor.min(self.query.len());
-        // Typing a bare `/command` shows the command palette (all modes); once an
-        // argument/full command is present it falls through to the mode's source.
-        let mut new_results = if let Some(hints) = crate::search::command_palette(self.query.trim())
-        {
-            hints
-        } else {
-            match self.mode {
-                Mode::Clipboard => crate::clipboard::results(&self.clipboard_history, &self.query),
-                _ => self.search.query(self.mode, &self.query),
-            }
-        };
-        // Empty state: a non-blank query with no matches shows a message row.
-        if new_results.is_empty() && !self.query.trim().is_empty() {
-            new_results.push(SearchResult::info("No results", None));
-        }
+        let new_results = self.compute_results();
 
         if new_results.is_empty() {
             // Nothing to show → collapse. Keep the current rows mounted for

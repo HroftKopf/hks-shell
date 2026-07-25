@@ -12,13 +12,16 @@ pub use desktop::DesktopAppProvider;
 pub use files::FileProvider;
 pub use recent::record;
 
+use crate::clipboard;
 use std::path::PathBuf;
 
 /// The active search scope. The user switches it explicitly (Tab), Spotlight
 /// style, instead of typing flags. New scopes slot in as new variants.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Default: fuzzy-match installed applications by name.
+    /// Default: search every source at once (apps, files, clipboard, calc).
+    All,
+    /// Fuzzy-match installed applications by name.
     Apps,
     /// Match files under `$HOME` by name (a leading `.ext` filters by extension).
     Files,
@@ -26,19 +29,24 @@ pub enum Mode {
     Clipboard,
 }
 
+/// Mode order (must match the selector-segment order and `index`).
+pub const MODES: [Mode; 4] = [Mode::All, Mode::Apps, Mode::Files, Mode::Clipboard];
+
 impl Mode {
-    /// Cycle to the next scope (wraps around).
+    /// Cycle to the next scope (wraps around): All → Apps → Files → Clipboard.
     pub fn next(self) -> Mode {
-        match self {
-            Mode::Apps => Mode::Files,
-            Mode::Files => Mode::Clipboard,
-            Mode::Clipboard => Mode::Apps,
-        }
+        MODES[(self.index() + 1) % MODES.len()]
+    }
+
+    /// Cycle to the previous scope (wraps around).
+    pub fn prev(self) -> Mode {
+        MODES[(self.index() + MODES.len() - 1) % MODES.len()]
     }
 
     /// Fixed chip width per mode (logical px, spec).
     pub fn chip_width(self) -> f32 {
         match self {
+            Mode::All => 52.0,
             Mode::Apps => 62.0,
             Mode::Files => 58.0,
             Mode::Clipboard => 92.0,
@@ -48,16 +56,17 @@ impl Mode {
     /// Index of the mode (drives the highlighted selector segment).
     pub fn index(self) -> usize {
         match self {
-            Mode::Apps => 0,
-            Mode::Files => 1,
-            Mode::Clipboard => 2,
+            Mode::All => 0,
+            Mode::Apps => 1,
+            Mode::Files => 2,
+            Mode::Clipboard => 3,
         }
     }
 
-    /// Short label (currently unused by the UI; kept for logging/debug).
-    #[allow(dead_code)]
+    /// Short label shown in the mode chip.
     pub fn label(self) -> &'static str {
         match self {
+            Mode::All => "All",
             Mode::Apps => "Apps",
             Mode::Files => "Files",
             Mode::Clipboard => "Clipboard",
@@ -97,7 +106,7 @@ impl SearchRequest {
         // Only file-serving scopes interpret a leading `.ext` as a filter; an
         // app query starting with a dot is just a literal term.
         let (extension, term) = match mode {
-            Mode::Files => split_extension(text),
+            Mode::Files | Mode::All => split_extension(text),
             _ => (None, text.to_string()),
         };
         SearchRequest {
@@ -257,9 +266,9 @@ pub trait SearchProvider {
 
     fn search(&self, request: &SearchRequest) -> Vec<SearchResult>;
 
-    /// Every item this provider offers for `mode`, unfiltered (for `/all`).
-    /// Default: nothing (providers that don't serve `mode` return empty).
-    fn all(&self, _mode: Mode) -> Vec<SearchResult> {
+    /// This provider's whole catalogue, unfiltered (backs `/all`; the caller
+    /// decides which providers to include via `supports`). Default: nothing.
+    fn all(&self) -> Vec<SearchResult> {
         Vec::new()
     }
 
@@ -291,18 +300,27 @@ impl Search {
     }
 
     /// Everything available in `mode` (the `/all` command), name-sorted and
-    /// capped so a huge scope (e.g. every file) stays cheap to render.
-    pub fn all(&self, mode: Mode) -> Vec<SearchResult> {
-        let mut results: Vec<SearchResult> =
-            self.providers.iter().flat_map(|p| p.all(mode)).collect();
+    /// capped so a huge scope (e.g. every file) stays cheap to render. Clipboard
+    /// history is owned by `App`, so it's passed in for the All scope.
+    pub fn all(&self, mode: Mode, clipboard: &[String]) -> Vec<SearchResult> {
+        let mut results: Vec<SearchResult> = self
+            .providers
+            .iter()
+            .filter(|p| p.supports(mode))
+            .flat_map(|p| p.all())
+            .collect();
+        if matches!(mode, Mode::All) {
+            results.extend(clipboard::matches(clipboard, "", 20));
+        }
         results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
         results.truncate(150);
         results
     }
 
-    /// Query all providers for the active mode and return the best results,
-    /// highest score first.
-    pub fn query(&self, mode: Mode, raw: &str) -> Vec<SearchResult> {
+    /// Query all providers that serve `mode` and return the best results. For
+    /// the All scope the clipboard snapshot joins the fan-out so its matches
+    /// participate in the combined ranking.
+    pub fn query(&self, mode: Mode, raw: &str, clipboard: &[String]) -> Vec<SearchResult> {
         let trimmed = raw.trim();
 
         // `/c <expr>`: calculator, works in any mode.
@@ -312,19 +330,24 @@ impl Search {
             }
         }
 
-        // `/r` (or `/recent`): show recent items for the active mode instead of
-        // searching. Returned pre-ordered (most recent first), so no re-sort.
+        // `/r` (or `/recent`): recent items for the active mode. Pre-ordered
+        // (most recent first), so no re-sort.
         if trimmed == "/r" || trimmed == "/recent" {
             return match mode {
                 Mode::Apps => recent::recent_apps(),
                 Mode::Files => recent::recent_files(),
+                Mode::All => {
+                    let mut v = recent::recent_apps_capped(8);
+                    v.extend(recent::recent_files_capped(8));
+                    v
+                }
                 Mode::Clipboard => Vec::new(),
             };
         }
 
         // `/all`: everything in the active scope (Clipboard is handled in `App`).
         if trimmed == "/all" {
-            return self.all(mode);
+            return self.all(mode, clipboard);
         }
 
         let request = SearchRequest::build(mode, raw);
@@ -333,13 +356,41 @@ impl Search {
         }
         // Fan out to every provider that serves this mode (one provider for a
         // scoped mode; all of them for All), then rank the combined list.
-        let results: Vec<SearchResult> = self
+        let mut results: Vec<SearchResult> = self
             .providers
             .iter()
             .filter(|provider| provider.supports(mode))
             .flat_map(|provider| provider.search(&request))
             .collect();
+        // In the All scope, clipboard matches join the same ranked list.
+        if matches!(mode, Mode::All) {
+            results.extend(clipboard::matches(clipboard, &request.term, 5));
+        }
         ranking::combine(results, &request)
+    }
+
+    /// Empty-query browse listing: a compact, useful set shown the moment the
+    /// launcher opens (not the same as `/all`). Clipboard is owned by `App` and
+    /// passed in. `Mode::Clipboard` browses via `App` directly, not here.
+    pub fn browse(&self, mode: Mode, clipboard: &[String]) -> Vec<SearchResult> {
+        match mode {
+            Mode::Apps => recent::recent_apps(),
+            Mode::Files => recent::recent_files(),
+            Mode::All => {
+                // A personal mix: recent apps + recent files + a few clips.
+                let mut out = recent::recent_apps_capped(6);
+                out.extend(recent::recent_files_capped(6));
+                out.extend(clipboard::matches(clipboard, "", 3));
+                out.retain(|r| r.source != ResultSource::Informational);
+                if out.is_empty() {
+                    out.push(SearchResult::info("Start typing to search", None));
+                }
+                out.truncate(15);
+                out
+            }
+            // Clipboard browse is produced by `App` (owns the history).
+            Mode::Clipboard => Vec::new(),
+        }
     }
 }
 

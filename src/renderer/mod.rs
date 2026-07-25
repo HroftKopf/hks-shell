@@ -36,12 +36,14 @@ const CHIP_TOP: f32 = 18.0; // baseline nudge to center in the row
 const HINT_FONT: f32 = 10.0; // right-aligned row hint
 // Mode buttons on the right (3 circular buttons, 42 stride).
 const MODE_SEG_W: f32 = 42.0; // per-button stride
-const MODE_COUNT: usize = 3; // Apps / Files / Clipboard
+const MODE_COUNT: usize = 4; // All / Apps / Files / Clipboard
 const MODE_MARGIN: f32 = 11.0; // gap from the row's right edge
 const MODE_ICON: f32 = 19.5; // mode icon size
 const MODE_CY: f32 = 27.5; // vertical center (search-row center)
-/// Bundled icon name per mode index (resolved via the "filetype:" bundle).
+/// Bundled icon name per mode index (order must match `search::Mode::index`).
+/// The shader draws `MODE_COUNT` segments (`assets/shaders/glass.wgsl` count).
 const MODE_ICONS: [&str; MODE_COUNT] = [
+    "filetype:mode-all",
     "filetype:mode-apps",
     "filetype:mode-files",
     "filetype:mode-clip",

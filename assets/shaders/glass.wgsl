@@ -144,7 +144,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // one. Geometry matches renderer MODE_* (stride 42, margin 11, cy 27.5).
     {
         let seg_w = 42.0;
-        let count = 3.0;
+        let count = 4.0;
         let margin = 11.0;
         let cont_left = res.x - margin - count * seg_w;
         let cy = 27.5;

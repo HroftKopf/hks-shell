@@ -97,10 +97,7 @@ impl SearchProvider for DesktopAppProvider {
         self.apps.iter().filter_map(|a| a.icon.clone()).collect()
     }
 
-    fn all(&self, mode: Mode) -> Vec<SearchResult> {
-        if mode != Mode::Apps {
-            return Vec::new();
-        }
+    fn all(&self) -> Vec<SearchResult> {
         self.apps.iter().map(|app| self.row(app, 0)).collect()
     }
 

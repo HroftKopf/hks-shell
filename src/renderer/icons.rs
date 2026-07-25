@@ -180,6 +180,10 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../../assets/icons/filetypes/command.svg"),
     ),
     (
+        "mode-all",
+        include_bytes!("../../assets/icons/modes/all.svg"),
+    ),
+    (
         "mode-apps",
         include_bytes!("../../assets/icons/modes/apps.svg"),
     ),

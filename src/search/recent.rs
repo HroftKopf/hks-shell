@@ -141,6 +141,24 @@ pub fn recent_files() -> Vec<SearchResult> {
     out
 }
 
+/// Recently launched apps, capped to `n` (for the All browse mix). Empty (no
+/// informational row) when there's nothing, so the mix stays clean.
+pub fn recent_apps_capped(n: usize) -> Vec<SearchResult> {
+    let mut v = recent_apps();
+    v.retain(|r| !matches!(r.action, Action::None));
+    v.truncate(n);
+    v
+}
+
+/// Recently opened files, capped to `n` (for the All browse mix). Empty when
+/// there's nothing.
+pub fn recent_files_capped(n: usize) -> Vec<SearchResult> {
+    let mut v = recent_files();
+    v.retain(|r| !matches!(r.action, Action::None));
+    v.truncate(n);
+    v
+}
+
 /// A single informational row when there's nothing to show.
 fn none(message: &str) -> Vec<SearchResult> {
     vec![SearchResult::info(message, Some("filetype:document"))]
