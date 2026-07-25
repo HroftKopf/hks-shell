@@ -13,7 +13,6 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, globals::registry_queue_init, protocol::wl_compositor,
 };
-use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use std::io::Read;
@@ -56,10 +55,6 @@ fn main() {
     let viewporter: WpViewporter = globals
         .bind(&queue_handle, 1..=1, ())
         .expect("wp_viewporter not available");
-    // Optional: client-driven background blur (ext-background-effect-v1).
-    let bg_effect_mgr = globals
-        .bind::<ExtBackgroundEffectManagerV1, _, _>(&queue_handle, 1..=1, ())
-        .ok();
 
     let mut app = App::new(
         registry_state,
@@ -67,8 +62,6 @@ fn main() {
         compositor,
         layer_shell,
         viewporter,
-        bg_effect_mgr,
-        queue_handle.clone(),
         search::Search::new(),
         config::Config::load(),
     );

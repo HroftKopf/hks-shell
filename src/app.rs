@@ -23,11 +23,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
-    protocol::{wl_compositor, wl_keyboard, wl_pointer, wl_region, wl_seat, wl_surface},
-};
-use wayland_protocols::ext::background_effect::v1::client::{
-    ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
-    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+    protocol::{wl_compositor, wl_keyboard, wl_pointer, wl_seat, wl_surface},
 };
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
@@ -173,9 +169,6 @@ fn on_screen(design: i32) -> i32 {
 /// which destroys the wl_surface.
 struct Ui {
     renderer: Option<Renderer>,
-    // Client-driven background blur for this surface (ext-background-effect-v1).
-    // Dropped before `layer_surface` so it's released while the surface lives.
-    bg_effect: Option<ExtBackgroundEffectSurfaceV1>,
     viewport: WpViewport,
     layer_surface: LayerSurface,
     surface_width: i32,
@@ -190,13 +183,6 @@ pub struct App {
     compositor: wl_compositor::WlCompositor,
     layer_shell: LayerShell,
     viewporter: WpViewporter,
-    /// Background-blur factory (ext-background-effect-v1), if the compositor
-    /// advertises it. Currently unused (compositor layer-rule blur is used
-    /// instead); kept wired for a possible future client-driven blur.
-    #[allow(dead_code)]
-    bg_effect_mgr: Option<ExtBackgroundEffectManagerV1>,
-    /// Kept so we can create wl_regions (blur region) outside event handlers.
-    qh: QueueHandle<App>,
     /// Persistent icon cache: survives open/close so icons are resolved+decoded
     /// once (per daemon), not on the first query of every open. Pre-warmed.
     icon_cache: Rc<RefCell<IconCache>>,
@@ -310,8 +296,6 @@ impl App {
         compositor: wl_compositor::WlCompositor,
         layer_shell: LayerShell,
         viewporter: WpViewporter,
-        bg_effect_mgr: Option<ExtBackgroundEffectManagerV1>,
-        qh: QueueHandle<App>,
         search: Search,
         config: Config,
     ) -> Self {
@@ -328,8 +312,6 @@ impl App {
             compositor,
             layer_shell,
             viewporter,
-            bg_effect_mgr,
-            qh,
             icon_cache,
             glass_params: config.glass_params(),
             surface_width: config.launcher.width.max(120),
@@ -481,18 +463,10 @@ impl App {
         let top = ((OUTPUT_HEIGHT as f32) * self.vertical_anchor) as i32;
         layer_surface.set_margin(top.max(0), 0, 0, left);
 
-        // Blur is left to the compositor's layer-rule `background-effect` (full
-        // surface, AA-rounded by geometry-corner-radius). Because we animate the
-        // real surface size, that blur follows the panel smoothly — no client
-        // region needed (its integer-rect edges were aliased). The client
-        // ext-background-effect path stays wired but unused for now.
-        let bg_effect: Option<ExtBackgroundEffectSurfaceV1> = None;
-
         layer_surface.commit();
 
         self.ui = Some(Ui {
             renderer: None,
-            bg_effect,
             viewport,
             layer_surface,
             surface_width: width,
@@ -508,9 +482,6 @@ impl App {
         self.held_key = None;
         self.intro_active = false;
         if let Some(ui) = self.ui.take() {
-            if let Some(effect) = &ui.bg_effect {
-                effect.destroy();
-            }
             ui.viewport.destroy();
             // Dropping `ui` destroys the renderer (wgpu surface) before the
             // layer surface (which destroys the wl_surface) — see Ui field order.
@@ -1008,34 +979,6 @@ impl App {
         }
     }
 
-    /// Build a rounded-rect blur region (surface-local, on-screen px) matching
-    /// the panel: a central full-width band plus per-row strips tracing the
-    /// `geometry-corner-radius` arcs at top and bottom. niri blurs exactly this
-    /// region (it does not round it), so the corners are traced here.
-    #[allow(dead_code)]
-    fn build_blur_region(&self, on_w: i32, on_h: i32) -> wl_region::WlRegion {
-        let region = self.compositor.create_region(&self.qh, ());
-        // wl_region is integer rects (no AA), so a rounded corner traced by
-        // strips is stair-stepped. Tuck the whole region a few px inside the
-        // panel edge so that hard/jagged blur boundary hides under the drawn
-        // glass rim; the smooth edge the user sees is the rim + geometry clip.
-        const INSET: i32 = 3;
-        let x0 = INSET;
-        let y0 = INSET;
-        let w = (on_w - 2 * INSET).max(0);
-        let h = (on_h - 2 * INSET).max(0);
-        let r = (25 - INSET).min(w / 2).min(h / 2).max(0);
-        region.add(x0, y0 + r, w, (h - 2 * r).max(0));
-        for dy in 0..r {
-            let dr = r - dy;
-            let ins = (r as f32 - ((r * r - dr * dr) as f32).max(0.0).sqrt()).round() as i32;
-            let ww = (w - 2 * ins).max(0);
-            region.add(x0 + ins, y0 + dy, ww, 1);
-            region.add(x0 + ins, y0 + h - 1 - dy, ww, 1);
-        }
-        region
-    }
-
     /// Current spawn-animation clock in seconds, or `None` when no spawn is
     /// running (or it's finished). While `intro_armed` (surface not yet on
     /// screen) it's pinned at 0 so the panel sits at the opened state until the
@@ -1117,11 +1060,6 @@ impl App {
             return false;
         }
         self.last_commit_wh = (on_w, on_h);
-        if let Some(effect) = self.ui.as_ref().unwrap().bg_effect.clone() {
-            let region = self.build_blur_region(on_w, on_h);
-            effect.set_blur_region(Some(&region));
-            region.destroy();
-        }
         // Keep the panel horizontally centred as the width breathes.
         let left = ((OUTPUT_WIDTH - on_w) / 2).max(0);
         let top = ((OUTPUT_HEIGHT as f32) * self.vertical_anchor) as i32;
@@ -1428,45 +1366,6 @@ impl Dispatch<wl_surface::WlSurface, ()> for App {
         _connection: &Connection,
         _queue_handle: &QueueHandle<Self>,
     ) {
-    }
-}
-
-impl Dispatch<wl_region::WlRegion, ()> for App {
-    fn event(
-        _state: &mut Self,
-        _region: &wl_region::WlRegion,
-        _event: wl_region::Event,
-        _data: &(),
-        _connection: &Connection,
-        _queue_handle: &QueueHandle<Self>,
-    ) {
-    }
-}
-
-impl Dispatch<ExtBackgroundEffectManagerV1, ()> for App {
-    fn event(
-        _state: &mut Self,
-        _mgr: &ExtBackgroundEffectManagerV1,
-        _event: <ExtBackgroundEffectManagerV1 as Proxy>::Event,
-        _data: &(),
-        _connection: &Connection,
-        _queue_handle: &QueueHandle<Self>,
-    ) {
-        // Only event is `capabilities`; we always request blur and let the
-        // compositor no-op if it isn't supported.
-    }
-}
-
-impl Dispatch<ExtBackgroundEffectSurfaceV1, ()> for App {
-    fn event(
-        _state: &mut Self,
-        _effect: &ExtBackgroundEffectSurfaceV1,
-        _event: <ExtBackgroundEffectSurfaceV1 as Proxy>::Event,
-        _data: &(),
-        _connection: &Connection,
-        _queue_handle: &QueueHandle<Self>,
-    ) {
-        // This interface has no events.
     }
 }
 
