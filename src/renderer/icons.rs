@@ -143,18 +143,54 @@ impl IconCache {
 /// Bundled file-type icons (embedded so they never depend on an installed icon
 /// theme). Keyed by the suffix after `filetype:` (see `search::files`).
 const FILETYPE_ICONS: &[(&str, &[u8])] = &[
-    ("document", include_bytes!("../../assets/icons/filetypes/document.svg")),
-    ("image", include_bytes!("../../assets/icons/filetypes/image.svg")),
-    ("video", include_bytes!("../../assets/icons/filetypes/video.svg")),
-    ("audio", include_bytes!("../../assets/icons/filetypes/audio.svg")),
-    ("archive", include_bytes!("../../assets/icons/filetypes/archive.svg")),
-    ("code", include_bytes!("../../assets/icons/filetypes/code.svg")),
-    ("calc", include_bytes!("../../assets/icons/filetypes/calc.svg")),
-    ("clip", include_bytes!("../../assets/icons/filetypes/clip.svg")),
-    ("command", include_bytes!("../../assets/icons/filetypes/command.svg")),
-    ("mode-apps", include_bytes!("../../assets/icons/modes/apps.svg")),
-    ("mode-files", include_bytes!("../../assets/icons/modes/files.svg")),
-    ("mode-clip", include_bytes!("../../assets/icons/modes/clip.svg")),
+    (
+        "document",
+        include_bytes!("../../assets/icons/filetypes/document.svg"),
+    ),
+    (
+        "image",
+        include_bytes!("../../assets/icons/filetypes/image.svg"),
+    ),
+    (
+        "video",
+        include_bytes!("../../assets/icons/filetypes/video.svg"),
+    ),
+    (
+        "audio",
+        include_bytes!("../../assets/icons/filetypes/audio.svg"),
+    ),
+    (
+        "archive",
+        include_bytes!("../../assets/icons/filetypes/archive.svg"),
+    ),
+    (
+        "code",
+        include_bytes!("../../assets/icons/filetypes/code.svg"),
+    ),
+    (
+        "calc",
+        include_bytes!("../../assets/icons/filetypes/calc.svg"),
+    ),
+    (
+        "clip",
+        include_bytes!("../../assets/icons/filetypes/clip.svg"),
+    ),
+    (
+        "command",
+        include_bytes!("../../assets/icons/filetypes/command.svg"),
+    ),
+    (
+        "mode-apps",
+        include_bytes!("../../assets/icons/modes/apps.svg"),
+    ),
+    (
+        "mode-files",
+        include_bytes!("../../assets/icons/modes/files.svg"),
+    ),
+    (
+        "mode-clip",
+        include_bytes!("../../assets/icons/modes/clip.svg"),
+    ),
 ];
 
 /// Resolve an icon name (or absolute path) from the `.desktop` `Icon=` key to a
@@ -210,8 +246,7 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
             pixmap.data().to_vec()
         }
         IconSource::Raster(img) => {
-            let resized =
-                image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3);
+            let resized = image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3);
             let mut data = resized.into_raw();
             // Premultiply alpha to match glyphon's color-glyph expectation.
             for px in data.chunks_exact_mut(4) {

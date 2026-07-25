@@ -5,6 +5,7 @@
 mod calc;
 mod desktop;
 mod files;
+mod ranking;
 mod recent;
 
 pub use desktop::DesktopAppProvider;
@@ -70,39 +71,50 @@ impl Mode {
     }
 }
 
-/// A parsed query for a given [`Mode`]: the scope plus the terms to match.
-/// Handed to every provider; each handles the variant it knows and ignores the
-/// rest.
-pub enum Query {
-    Apps { term: String },
-    /// `extension` (lowercase, no dot) filters to one extension when present.
-    Files { extension: Option<String>, term: String },
+/// A parsed query handed to every provider. Providers key off `mode`/`term`
+/// (and, from Stage 4, `directory_scope`) and ignore what they don't serve.
+/// Replaces the old per-mode `Query` enum so a single request can fan out to
+/// several providers at once (the All mode).
+pub struct SearchRequest {
+    pub mode: Mode,
+    /// The raw input, untrimmed (kept for context; most providers use `term`).
+    pub raw: String,
+    /// The cleaned search term: the `.ext` filter (and, later, the `in:` scope)
+    /// stripped out.
+    pub term: String,
+    /// `.ext` extension filter for file matching (lowercase, no dot).
+    pub extension: Option<String>,
+    /// Directory scope from `in:…` (Stage 4); `None` = the whole index.
+    pub directory_scope: Option<PathBuf>,
+    /// True when the input is empty — providers may return a browse listing.
+    pub browse: bool,
 }
 
-impl Query {
-    /// Build a query from the active mode and the raw text.
-    pub fn build(mode: Mode, raw: &str) -> Query {
+impl SearchRequest {
+    /// Build a request from the active mode and the raw text.
+    pub fn build(mode: Mode, raw: &str) -> SearchRequest {
         let text = raw.trim();
-        match mode {
-            Mode::Apps => Query::Apps { term: text.to_string() },
-            Mode::Files => {
-                let (extension, term) = split_extension(text);
-                Query::Files { extension, term }
-            }
-            // Clipboard results are built in the app (it owns the history), so
-            // this variant never reaches the providers; keep the match total.
-            Mode::Clipboard => Query::Apps { term: String::new() },
+        // Only file-serving scopes interpret a leading `.ext` as a filter; an
+        // app query starting with a dot is just a literal term.
+        let (extension, term) = match mode {
+            Mode::Files => split_extension(text),
+            _ => (None, text.to_string()),
+        };
+        SearchRequest {
+            mode,
+            raw: raw.to_string(),
+            term,
+            extension,
+            directory_scope: None,
+            browse: text.is_empty(),
         }
     }
 
-    /// Whether this query is specific enough to run — otherwise the launcher
-    /// shows an empty list (an empty app term, or file mode with neither an
-    /// extension nor a name, would match everything).
+    /// Whether this request is specific enough to run a normal search —
+    /// otherwise the caller shows a browse listing or an empty list (an empty
+    /// term with no extension filter would match everything).
     fn wants_results(&self) -> bool {
-        match self {
-            Query::Apps { term } => !term.is_empty(),
-            Query::Files { extension, term } => extension.is_some() || !term.is_empty(),
-        }
+        !self.term.is_empty() || self.extension.is_some()
     }
 }
 
@@ -121,9 +133,47 @@ fn split_extension(body: &str) -> (Option<String>, String) {
     (None, body.to_string())
 }
 
+/// Which provider/source produced a result. Drives the kind label on the right
+/// and (later) how ranking and the usage store treat the row. Renderer/behaviour
+/// keys off this, never off the `icon`/`title` strings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ResultSource {
+    App,
+    FileName,
+    FileContent,
+    Clipboard,
+    Calculator,
+    DirectorySuggestion,
+    /// A bare `/command` palette suggestion (autocompletes via `Action::Fill`).
+    Command,
+    /// Reserved for a future `SettingsProvider` (see docs / TODO). Already routed
+    /// through ranking + the renderer so registering the provider needs no core
+    /// changes.
+    Settings,
+    /// A non-activatable informational row ("No results", "Indexing…").
+    Informational,
+}
+
+impl ResultSource {
+    /// Whether activations of this source should feed the personal usage store
+    /// (Stage 5). Clipboard/calculator/informational/command never persist.
+    pub fn persists_usage(self) -> bool {
+        matches!(
+            self,
+            ResultSource::App | ResultSource::FileName | ResultSource::FileContent
+        )
+    }
+}
+
 /// A single result row.
 #[derive(Clone)]
 pub struct SearchResult {
+    /// Stable identity for usage ranking (Stage 5), e.g. `app:<desktop-id>` or
+    /// `file:<abs-path>`. `None` for ephemeral rows (calculator, clipboard,
+    /// informational) that are never persisted.
+    pub id: Option<String>,
+    /// Which provider/source produced this row.
+    pub source: ResultSource,
     pub title: String,
     pub subtitle: Option<String>,
     /// Freedesktop icon name (or absolute path) for the row icon.
@@ -131,6 +181,21 @@ pub struct SearchResult {
     /// Higher = better match.
     pub score: i64,
     pub action: Action,
+}
+
+impl SearchResult {
+    /// A non-activatable informational row ("No results", "Indexing…").
+    pub fn info(message: &str, icon: Option<&str>) -> Self {
+        SearchResult {
+            id: None,
+            source: ResultSource::Informational,
+            title: message.to_string(),
+            subtitle: None,
+            icon: icon.map(str::to_string),
+            score: 0,
+            action: Action::None,
+        }
+    }
 }
 
 /// What happens when a result is activated (Enter).
@@ -171,9 +236,26 @@ impl Action {
     }
 }
 
+/// Identifies a provider — for routing, result dedup, and the future settings
+/// hook-in. New providers (e.g. `Settings`) slot in as new variants.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProviderId {
+    Apps,
+    Files,
+    #[allow(dead_code)] // reserved for the future SettingsProvider (see docs)
+    Settings,
+}
+
 /// A source of results for a query.
 pub trait SearchProvider {
-    fn search(&self, query: &Query) -> Vec<SearchResult>;
+    /// Stable identity of this provider.
+    fn id(&self) -> ProviderId;
+
+    /// Whether this provider serves `mode`. The All mode includes every provider
+    /// that opts in; a scoped mode includes only its own provider.
+    fn supports(&self, mode: Mode) -> bool;
+
+    fn search(&self, request: &SearchRequest) -> Vec<SearchResult>;
 
     /// Every item this provider offers for `mode`, unfiltered (for `/all`).
     /// Default: nothing (providers that don't serve `mode` return empty).
@@ -245,18 +327,19 @@ impl Search {
             return self.all(mode);
         }
 
-        let query = Query::build(mode, raw);
-        if !query.wants_results() {
+        let request = SearchRequest::build(mode, raw);
+        if !request.wants_results() {
             return Vec::new();
         }
-        let mut results: Vec<SearchResult> = self
+        // Fan out to every provider that serves this mode (one provider for a
+        // scoped mode; all of them for All), then rank the combined list.
+        let results: Vec<SearchResult> = self
             .providers
             .iter()
-            .flat_map(|provider| provider.search(&query))
+            .filter(|provider| provider.supports(mode))
+            .flat_map(|provider| provider.search(&request))
             .collect();
-        results.sort_by(|a, b| b.score.cmp(&a.score));
-        results.truncate(20);
-        results
+        ranking::combine(results, &request)
     }
 }
 
@@ -270,9 +353,21 @@ struct Command {
 }
 
 const COMMANDS: &[Command] = &[
-    Command { trigger: "/all", desc: "Show everything in this scope", zero_arg: true },
-    Command { trigger: "/r", desc: "Recently used", zero_arg: true },
-    Command { trigger: "/c", desc: "Calculator, e.g. /c 2*(3+4)", zero_arg: false },
+    Command {
+        trigger: "/all",
+        desc: "Show everything in this scope",
+        zero_arg: true,
+    },
+    Command {
+        trigger: "/r",
+        desc: "Recently used",
+        zero_arg: true,
+    },
+    Command {
+        trigger: "/c",
+        desc: "Calculator, e.g. /c 2*(3+4)",
+        zero_arg: false,
+    },
 ];
 
 /// While the user is typing a bare `/command` (no argument yet), list the
@@ -298,12 +393,16 @@ pub fn command_palette(raw: &str) -> Option<Vec<SearchResult>> {
         .iter()
         .filter(|c| c.trigger[1..].starts_with(body))
         .map(|c| SearchResult {
+            id: None,
+            source: ResultSource::Command,
             // Subtitles aren't drawn, so the description rides inline in the title.
             title: format!("{}  ·  {}", c.trigger, c.desc),
             subtitle: None,
             icon: Some("filetype:command".to_string()),
             score: 0,
-            action: Action::Fill { text: format!("{} ", c.trigger) },
+            action: Action::Fill {
+                text: format!("{} ", c.trigger),
+            },
         })
         .collect();
     if rows.is_empty() { None } else { Some(rows) }

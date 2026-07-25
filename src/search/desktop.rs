@@ -5,7 +5,7 @@ use freedesktop_desktop_entry::{DesktopEntry, Iter, default_paths, get_languages
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
 
-use super::{Action, Mode, Query, SearchProvider, SearchResult};
+use super::{Action, Mode, ProviderId, ResultSource, SearchProvider, SearchRequest, SearchResult};
 
 struct AppEntry {
     name: String,
@@ -64,7 +64,35 @@ impl DesktopAppProvider {
     }
 }
 
+impl DesktopAppProvider {
+    /// Build a result row for `app` with the given match score.
+    fn row(&self, app: &AppEntry, score: i64) -> SearchResult {
+        SearchResult {
+            // Stable identity for usage ranking: the launched program is stable
+            // across localisations of the display name.
+            id: Some(format!("app:{}", app.program)),
+            source: ResultSource::App,
+            title: app.name.clone(),
+            subtitle: app.subtitle.clone(),
+            icon: app.icon.clone(),
+            score,
+            action: Action::Launch {
+                program: app.program.clone(),
+                args: app.args.clone(),
+            },
+        }
+    }
+}
+
 impl SearchProvider for DesktopAppProvider {
+    fn id(&self) -> ProviderId {
+        ProviderId::Apps
+    }
+
+    fn supports(&self, mode: Mode) -> bool {
+        matches!(mode, Mode::Apps)
+    }
+
     fn icon_names(&self) -> Vec<String> {
         self.apps.iter().filter_map(|a| a.icon.clone()).collect()
     }
@@ -73,25 +101,11 @@ impl SearchProvider for DesktopAppProvider {
         if mode != Mode::Apps {
             return Vec::new();
         }
-        self.apps
-            .iter()
-            .map(|app| SearchResult {
-                title: app.name.clone(),
-                subtitle: app.subtitle.clone(),
-                icon: app.icon.clone(),
-                score: 0,
-                action: Action::Launch {
-                    program: app.program.clone(),
-                    args: app.args.clone(),
-                },
-            })
-            .collect()
+        self.apps.iter().map(|app| self.row(app, 0)).collect()
     }
 
-    fn search(&self, query: &Query) -> Vec<SearchResult> {
-        let Query::Apps { term } = query else {
-            return Vec::new();
-        };
+    fn search(&self, request: &SearchRequest) -> Vec<SearchResult> {
+        let term = request.term.as_str();
         if term.is_empty() {
             return Vec::new();
         }
@@ -100,16 +114,7 @@ impl SearchProvider for DesktopAppProvider {
             .filter_map(|app| {
                 self.matcher
                     .fuzzy_match(&app.name, term)
-                    .map(|score| SearchResult {
-                        title: app.name.clone(),
-                        subtitle: app.subtitle.clone(),
-                        icon: app.icon.clone(),
-                        score,
-                        action: Action::Launch {
-                            program: app.program.clone(),
-                            args: app.args.clone(),
-                        },
-                    })
+                    .map(|score| self.row(app, score))
             })
             .collect()
     }

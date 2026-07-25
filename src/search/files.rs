@@ -6,16 +6,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use super::{Action, Mode, Query, SearchProvider, SearchResult};
+use super::{Action, Mode, ProviderId, ResultSource, SearchProvider, SearchRequest, SearchResult};
 
 /// Directory names never descended into (relative to any parent).
-const SKIP_DIRS: &[&str] = &[
-    "node_modules",
-    "target",
-    "__pycache__",
-    "venv",
-    ".venv",
-];
+const SKIP_DIRS: &[&str] = &["node_modules", "target", "__pycache__", "venv", ".venv"];
 
 /// Hard cap on indexed files — protects memory and walk time in the worst case.
 const MAX_FILES: usize = 100_000;
@@ -56,52 +50,65 @@ impl FileProvider {
     }
 }
 
+/// The "still indexing" placeholder row (sorts first via `i64::MAX`).
+fn indexing_row() -> SearchResult {
+    SearchResult {
+        id: None,
+        source: ResultSource::Informational,
+        title: "Indexing files…".to_string(),
+        subtitle: Some("hang on a second".to_string()),
+        icon: Some("filetype:document".to_string()),
+        score: i64::MAX,
+        action: Action::None,
+    }
+}
+
+/// Build a file result row for `entry` with the given match score.
+fn file_row(entry: &FileEntry, score: i64) -> SearchResult {
+    SearchResult {
+        id: Some(format!("file:{}", entry.path.display())),
+        source: ResultSource::FileName,
+        title: entry.name.clone(),
+        subtitle: entry.path.parent().map(|dir| dir.display().to_string()),
+        icon: Some(icon_for_ext(&entry.ext).to_string()),
+        score,
+        action: Action::Open {
+            path: entry.path.clone(),
+        },
+    }
+}
+
 impl SearchProvider for FileProvider {
+    fn id(&self) -> ProviderId {
+        ProviderId::Files
+    }
+
+    fn supports(&self, mode: Mode) -> bool {
+        matches!(mode, Mode::Files)
+    }
+
     fn all(&self, mode: Mode) -> Vec<SearchResult> {
         if mode != Mode::Files {
             return Vec::new();
         }
         let index = self.index.lock().unwrap();
         if !index.ready {
-            return vec![SearchResult {
-                title: "Indexing files…".to_string(),
-                subtitle: Some("hang on a second".to_string()),
-                icon: Some("filetype:document".to_string()),
-                score: i64::MAX,
-                action: Action::None,
-            }];
+            return vec![indexing_row()];
         }
         // Name-sorted, capped: the whole $HOME index is far too much to render.
         let mut refs: Vec<&FileEntry> = index.entries.iter().collect();
         refs.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
         refs.truncate(80);
-        refs.into_iter()
-            .map(|entry| SearchResult {
-                title: entry.name.clone(),
-                subtitle: entry.path.parent().map(|dir| dir.display().to_string()),
-                icon: Some(icon_for_ext(&entry.ext).to_string()),
-                score: 0,
-                action: Action::Open {
-                    path: entry.path.clone(),
-                },
-            })
-            .collect()
+        refs.into_iter().map(|entry| file_row(entry, 0)).collect()
     }
 
-    fn search(&self, query: &Query) -> Vec<SearchResult> {
-        let Query::Files { extension, term } = query else {
-            return Vec::new();
-        };
+    fn search(&self, request: &SearchRequest) -> Vec<SearchResult> {
+        let extension = request.extension.as_ref();
+        let term = &request.term;
 
         let index = self.index.lock().unwrap();
         if !index.ready {
-            return vec![SearchResult {
-                title: "Indexing files…".to_string(),
-                subtitle: Some("hang on a second".to_string()),
-                icon: Some("filetype:document".to_string()),
-                score: i64::MAX,
-                action: Action::None,
-            }];
+            return vec![indexing_row()];
         }
 
         let needle = term.to_ascii_lowercase();
@@ -135,18 +142,7 @@ impl SearchProvider for FileProvider {
 
         scored
             .into_iter()
-            .map(|(score, i)| {
-                let entry = &index.entries[i];
-                SearchResult {
-                    title: entry.name.clone(),
-                    subtitle: entry.path.parent().map(|dir| dir.display().to_string()),
-                    icon: Some(icon_for_ext(&entry.ext).to_string()),
-                    score,
-                    action: Action::Open {
-                        path: entry.path.clone(),
-                    },
-                }
-            })
+            .map(|(score, i)| file_row(&index.entries[i], score))
             .collect()
     }
 }
@@ -165,7 +161,11 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
             let (i, hb) = chars.next()?;
             if hb == nb {
                 first.get_or_insert(i);
-                score += if prev == Some(i.wrapping_sub(1)) { 4 } else { 1 };
+                score += if prev == Some(i.wrapping_sub(1)) {
+                    4
+                } else {
+                    1
+                };
                 prev = Some(i);
                 break;
             }

@@ -6,13 +6,9 @@ mod renderer;
 mod search;
 
 use smithay_client_toolkit::{
-    registry::RegistryState,
-    seat::SeatState,
-    shell::wlr_layer::LayerShell,
+    registry::RegistryState, seat::SeatState, shell::wlr_layer::LayerShell,
 };
-use wayland_client::{
-    Connection, globals::registry_queue_init, protocol::wl_compositor,
-};
+use wayland_client::{Connection, globals::registry_queue_init, protocol::wl_compositor};
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use std::io::Read;

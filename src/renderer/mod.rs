@@ -41,8 +41,11 @@ const MODE_MARGIN: f32 = 11.0; // gap from the row's right edge
 const MODE_ICON: f32 = 19.5; // mode icon size
 const MODE_CY: f32 = 27.5; // vertical center (search-row center)
 /// Bundled icon name per mode index (resolved via the "filetype:" bundle).
-const MODE_ICONS: [&str; MODE_COUNT] =
-    ["filetype:mode-apps", "filetype:mode-files", "filetype:mode-clip"];
+const MODE_ICONS: [&str; MODE_COUNT] = [
+    "filetype:mode-apps",
+    "filetype:mode-files",
+    "filetype:mode-clip",
+];
 
 /// Search-bar height, and per-result row height. `pub` so the app sizes the
 /// panel to fit the result count using the same layout numbers.
@@ -367,8 +370,12 @@ impl Renderer {
         let glyphon_cache = GlyphonCache::new(&device);
         let viewport = Viewport::new(&device, &glyphon_cache);
         let mut text_atlas = TextAtlas::new(&device, &queue, &glyphon_cache, format);
-        let text_renderer =
-            TextRenderer::new(&mut text_atlas, &device, wgpu::MultisampleState::default(), None);
+        let text_renderer = TextRenderer::new(
+            &mut text_atlas,
+            &device,
+            wgpu::MultisampleState::default(),
+            None,
+        );
         let mut text_buffer = Buffer::new(&mut font_system, Metrics::new(FONT_SIZE, LINE_HEIGHT));
         text_buffer.set_size(Some(width as f32), Some(height as f32));
         text_buffer.shape_until_scroll(&mut font_system, false);
@@ -382,8 +389,10 @@ impl Renderer {
         // positions are absolute (glyph coords are relative to the TextArea).
         let mut icon_anchor = Buffer::new(&mut font_system, Metrics::new(RESULT_FONT, ROW_H));
         icon_anchor.set_size(Some(width as f32), Some(height as f32));
-        let mut answer_buffer =
-            Buffer::new(&mut font_system, Metrics::new(ANSWER_FONT, ANSWER_FONT + 4.0));
+        let mut answer_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(ANSWER_FONT, ANSWER_FONT + 4.0),
+        );
         answer_buffer.set_size(Some(width as f32), Some(height as f32));
         let mut chip_buffer = Buffer::new(&mut font_system, Metrics::new(CHIP_FONT, LINE_HEIGHT));
         chip_buffer.set_size(Some(width as f32), Some(height as f32));
@@ -433,20 +442,19 @@ impl Renderer {
         });
         queue.write_buffer(&uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("glass bind group layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glass bind group layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("glass bind group"),
@@ -619,7 +627,9 @@ impl Renderer {
         self.icon_rows.clear();
         for (i, icon) in icons.iter().enumerate().filter(|_| !emphasize) {
             let Some(name) = icon else { continue };
-            let Some(base) = self.icon_id(name) else { continue };
+            let Some(base) = self.icon_id(name) else {
+                continue;
+            };
             // The selected row's icon grows with the lift (matches the tile).
             // Quantize to whole px so the animation reuses a small set of raster
             // sizes instead of bloating the glyph cache with every eased value.
@@ -908,9 +918,8 @@ impl Renderer {
 
     pub fn render(&mut self) {
         let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                t
-            }
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
                 return;
@@ -958,136 +967,136 @@ impl Renderer {
                         TextColor::rgba(c.r(), c.g(), c.b(), (c.a() as f32 * cf) as u8)
                     };
                     let mut areas: Vec<TextArea> = vec![
-                    // Soft drop shadow: same text, dark, offset down.
-                    TextArea {
-                        buffer: &self.text_buffer,
-                        left: self.input_left,
-                        top: TEXT_TOP + 1.5,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: 0,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
+                        // Soft drop shadow: same text, dark, offset down.
+                        TextArea {
+                            buffer: &self.text_buffer,
+                            left: self.input_left,
+                            top: TEXT_TOP + 1.5,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: 0,
+                                right: self.config.width as i32,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: fade(TextColor::rgba(0, 0, 0, 90)),
+                            custom_glyphs: &[],
                         },
-                        default_color: fade(TextColor::rgba(0, 0, 0, 90)),
-                        custom_glyphs: &[],
-                    },
-                    // Main text on top.
-                    TextArea {
-                        buffer: &self.text_buffer,
-                        left: self.input_left,
-                        top: TEXT_TOP,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: 0,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
+                        // Main text on top.
+                        TextArea {
+                            buffer: &self.text_buffer,
+                            left: self.input_left,
+                            top: TEXT_TOP,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: 0,
+                                right: self.config.width as i32,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: fade(self.text_color),
+                            custom_glyphs: &[],
                         },
-                        default_color: fade(self.text_color),
-                        custom_glyphs: &[],
-                    },
-                    // Mode chip label (centered). Rendered twice with a small
-                    // horizontal offset to fake a heavier weight (only Inter-Bold
-                    // is bundled).
-                    TextArea {
-                        buffer: &self.chip_buffer,
-                        left: self.chip_text_left + 0.7,
-                        top: CHIP_TOP,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: 0,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
+                        // Mode chip label (centered). Rendered twice with a small
+                        // horizontal offset to fake a heavier weight (only Inter-Bold
+                        // is bundled).
+                        TextArea {
+                            buffer: &self.chip_buffer,
+                            left: self.chip_text_left + 0.7,
+                            top: CHIP_TOP,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: 0,
+                                right: self.config.width as i32,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            custom_glyphs: &[],
                         },
-                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                        custom_glyphs: &[],
-                    },
-                    TextArea {
-                        buffer: &self.chip_buffer,
-                        left: self.chip_text_left,
-                        top: CHIP_TOP,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: 0,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
+                        TextArea {
+                            buffer: &self.chip_buffer,
+                            left: self.chip_text_left,
+                            top: CHIP_TOP,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: 0,
+                                right: self.config.width as i32,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            custom_glyphs: &[],
                         },
-                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                        custom_glyphs: &[],
-                    },
-                    // Selected row's "↵ open": brightens (140→225) and slides up
-                    // to 2px right as the selection lift ramps in.
-                    TextArea {
-                        buffer: &self.sel_hint_buffer,
-                        left: (-25.0 + 2.0 * self.sel_grow) * RENDER_SCALE,
-                        top: RESULTS_TOP + NAME_DY - scroll_shift,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: clip_top,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
+                        // Selected row's "↵ open": brightens (140→225) and slides up
+                        // to 2px right as the selection lift ramps in.
+                        TextArea {
+                            buffer: &self.sel_hint_buffer,
+                            left: (-25.0 + 2.0 * self.sel_grow) * RENDER_SCALE,
+                            top: RESULTS_TOP + NAME_DY - scroll_shift,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: clip_top,
+                                right: self.config.width as i32,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: TextColor::rgba(
+                                255,
+                                255,
+                                255,
+                                ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
+                                    * reveal_alpha(self.reveal_t, self.selected))
+                                    as u8,
+                            ),
+                            custom_glyphs: &[],
                         },
-                        default_color: TextColor::rgba(
-                            255,
-                            255,
-                            255,
-                            ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
-                                * reveal_alpha(self.reveal_t, self.selected))
-                                as u8,
-                        ),
-                        custom_glyphs: &[],
-                    },
-                    // Mode-selector icons (Apps/Files/Clipboard) on the right.
-                    TextArea {
-                        buffer: &self.icon_anchor,
-                        left: 0.0,
-                        top: 0.0,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: 0,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
+                        // Mode-selector icons (Apps/Files/Clipboard) on the right.
+                        TextArea {
+                            buffer: &self.icon_anchor,
+                            left: 0.0,
+                            top: 0.0,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: 0,
+                                right: self.config.width as i32,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            custom_glyphs: &self.mode_glyphs,
                         },
-                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                        custom_glyphs: &self.mode_glyphs,
-                    },
-                    // Big calculator answer over the first row (empty otherwise).
-                    TextArea {
-                        buffer: &self.answer_buffer,
-                        left: RESULT_LEFT,
-                        top: RESULTS_TOP + 24.0,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: 0,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
+                        // Big calculator answer over the first row (empty otherwise).
+                        TextArea {
+                            buffer: &self.answer_buffer,
+                            left: RESULT_LEFT,
+                            top: RESULTS_TOP + 24.0,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: 0,
+                                right: self.config.width as i32,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            custom_glyphs: &[],
                         },
-                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                        custom_glyphs: &[],
-                    },
-                    // Row icons (custom glyphs), anchored at (0,0) so the glyph
-                    // positions set in set_results() are absolute; top-clipped.
-                    TextArea {
-                        buffer: &self.icon_anchor,
-                        left: 0.0,
-                        top: 0.0,
-                        scale: RENDER_SCALE,
-                        bounds: TextBounds {
-                            left: 0,
-                            top: clip_top,
-                            right: self.config.width as i32,
-                            bottom: self.config.height as i32,
+                        // Row icons (custom glyphs), anchored at (0,0) so the glyph
+                        // positions set in set_results() are absolute; top-clipped.
+                        TextArea {
+                            buffer: &self.icon_anchor,
+                            left: 0.0,
+                            top: 0.0,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: clip_top,
+                                right: self.config.width as i32,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            custom_glyphs: &self.icon_glyphs,
                         },
-                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                        custom_glyphs: &self.icon_glyphs,
-                    },
                     ];
                     // Per-row title + hint areas, each faded by its own reveal
                     // alpha so the list appears one row at a time. (Icons fade

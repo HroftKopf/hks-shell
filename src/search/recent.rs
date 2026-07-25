@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::files::icon_for_ext;
-use super::{Action, SearchResult};
+use super::{Action, ResultSource, SearchResult};
 
 const MAX_RECENT: usize = 20;
 
@@ -63,6 +63,8 @@ pub fn recent_apps() -> Vec<SearchResult> {
         let subtitle = f.next().unwrap_or("");
         let args: Vec<String> = f.map(str::to_string).collect();
         out.push(SearchResult {
+            id: Some(format!("app:{program}")),
+            source: ResultSource::App,
             title: title.to_string(),
             subtitle: (!subtitle.is_empty()).then(|| subtitle.to_string()),
             icon: (!icon.is_empty()).then(|| icon.to_string()),
@@ -121,6 +123,8 @@ pub fn recent_files() -> Vec<SearchResult> {
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         out.push(SearchResult {
+            id: Some(format!("file:{}", path.display())),
+            source: ResultSource::FileName,
             title: name,
             subtitle: path.parent().map(|d| d.display().to_string()),
             icon: Some(icon_for_ext(&ext).to_string()),
@@ -139,13 +143,7 @@ pub fn recent_files() -> Vec<SearchResult> {
 
 /// A single informational row when there's nothing to show.
 fn none(message: &str) -> Vec<SearchResult> {
-    vec![SearchResult {
-        title: message.to_string(),
-        subtitle: None,
-        icon: Some("filetype:document".to_string()),
-        score: 0,
-        action: Action::None,
-    }]
+    vec![SearchResult::info(message, Some("filetype:document"))]
 }
 
 fn apps_history_path() -> Option<PathBuf> {

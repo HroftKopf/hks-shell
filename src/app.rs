@@ -305,7 +305,9 @@ impl App {
         // first query — some SVGs take 70-450 ms each to render.
         let icon_cache = Rc::new(RefCell::new(IconCache::default()));
         icon_cache.borrow_mut().prewarm(search.icon_names());
-        icon_cache.borrow().prewarm_raster(&crate::renderer::RESULT_ICON_SIZES);
+        icon_cache
+            .borrow()
+            .prewarm_raster(&crate::renderer::RESULT_ICON_SIZES);
         Self {
             registry_state,
             seat_state,
@@ -444,9 +446,9 @@ impl App {
             None,
         );
         let width = self.surface_width; // design space
-        let viewport =
-            self.viewporter
-                .get_viewport(layer_surface.wl_surface(), queue_handle, ());
+        let viewport = self
+            .viewporter
+            .get_viewport(layer_surface.wl_surface(), queue_handle, ());
         // On-screen size is design / UI_SCALE; the renderer still uses design.
         // The intro offset stretches this first frame (buffer stays design-size).
         let (dw, dh) = self.intro_offset();
@@ -894,8 +896,7 @@ impl App {
         self.cursor = self.cursor.min(self.query.len());
         // Typing a bare `/command` shows the command palette (all modes); once an
         // argument/full command is present it falls through to the mode's source.
-        let mut new_results = if let Some(hints) =
-            crate::search::command_palette(self.query.trim())
+        let mut new_results = if let Some(hints) = crate::search::command_palette(self.query.trim())
         {
             hints
         } else {
@@ -906,13 +907,7 @@ impl App {
         };
         // Empty state: a non-blank query with no matches shows a message row.
         if new_results.is_empty() && !self.query.trim().is_empty() {
-            new_results.push(SearchResult {
-                title: "No results".to_string(),
-                subtitle: None,
-                icon: None,
-                score: 0,
-                action: Action::None,
-            });
+            new_results.push(SearchResult::info("No results", None));
         }
 
         if new_results.is_empty() {
@@ -1014,7 +1009,9 @@ impl App {
     /// >= the exact float target; the sub-pixel remainder is applied in-buffer
     /// (`intro_content_scale`), which needs content to sit inside the surface.
     fn intro_offset(&self) -> (i32, i32) {
-        let Some((wf, hf)) = self.intro_target() else { return (0, 0) };
+        let Some((wf, hf)) = self.intro_target() else {
+            return (0, 0);
+        };
         let ui = self.ui.as_ref().unwrap();
         let (bw, bh) = (on_screen(ui.surface_width), on_screen(ui.surface_height));
         (wf.ceil() as i32 - bw, hf.ceil() as i32 - bh)
@@ -1026,7 +1023,9 @@ impl App {
     /// edges land at the exact float size — smoothing motion between integer
     /// steps. `(1.0, 1.0)` when not animating.
     fn intro_content_scale(&self) -> (f32, f32) {
-        let Some((wf, hf)) = self.intro_target() else { return (1.0, 1.0) };
+        let Some((wf, hf)) = self.intro_target() else {
+            return (1.0, 1.0);
+        };
         let csx = if wf.ceil() > 0.5 { wf / wf.ceil() } else { 1.0 };
         let csy = if hf.ceil() > 0.5 { hf / hf.ceil() } else { 1.0 };
         (csx.clamp(0.5, 1.0), csy.clamp(0.5, 1.0))
@@ -1070,7 +1069,8 @@ impl App {
         // (was causing a vertical stretch of all content as the list grew). The
         // destination is set in `configure`, paired with the buffer resize; the
         // open stretch's smoothness comes from the sub-pixel `content_scale_x`.
-        ui.layer_surface.set_size(on_w.max(1) as u32, on_h.max(1) as u32);
+        ui.layer_surface
+            .set_size(on_w.max(1) as u32, on_h.max(1) as u32);
         ui.layer_surface.set_margin(top.max(0), 0, 0, left);
         ui.layer_surface.commit();
         true
@@ -1522,8 +1522,8 @@ impl PointerHandler for App {
 
         if scroll_delta != 0 && self.results.len() > MAX_ROWS {
             // Nudge the target; tick_scroll eases scroll_px toward it.
-            self.scroll_target = (self.scroll_target + scroll_delta as f32 * ROW_H)
-                .clamp(0.0, self.max_scroll_px());
+            self.scroll_target =
+                (self.scroll_target + scroll_delta as f32 * ROW_H).clamp(0.0, self.max_scroll_px());
         }
     }
 }

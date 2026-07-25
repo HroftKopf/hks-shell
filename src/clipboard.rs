@@ -7,7 +7,7 @@ use std::io::Read;
 use wl_clipboard_rs::copy::{self, MimeType as CopyMime, Options, Source};
 use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 
-use crate::search::{Action, SearchResult};
+use crate::search::{Action, ResultSource, SearchResult};
 
 /// Current clipboard text, or `None` if empty / not text / unavailable.
 pub fn current() -> Option<String> {
@@ -43,11 +43,16 @@ pub fn results(history: &[String], query: &str) -> Vec<SearchResult> {
         .iter()
         .filter(|entry| needle.is_empty() || entry.to_ascii_lowercase().contains(&needle))
         .map(|entry| SearchResult {
+            // Clipboard rows are ephemeral — never persisted to usage history.
+            id: None,
+            source: ResultSource::Clipboard,
             title: preview(entry),
             subtitle: None,
             icon: Some("filetype:clip".to_string()),
             score: 0,
-            action: Action::Copy { text: entry.clone() },
+            action: Action::Copy {
+                text: entry.clone(),
+            },
         })
         .collect();
 
@@ -57,13 +62,7 @@ pub fn results(history: &[String], query: &str) -> Vec<SearchResult> {
         } else {
             "No matches"
         };
-        out.push(SearchResult {
-            title: msg.to_string(),
-            subtitle: None,
-            icon: Some("filetype:clip".to_string()),
-            score: 0,
-            action: Action::None,
-        });
+        out.push(SearchResult::info(msg, Some("filetype:clip")));
     }
     out
 }
