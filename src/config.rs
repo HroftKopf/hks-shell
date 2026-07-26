@@ -40,6 +40,12 @@ pub struct Glass {
     pub edge_alpha_scale: f32,
     pub border_width: f32,
     pub highlight_strength: f32,
+    /// Continuous-corner smoothing per element (0 = plain circular arc, ~0.6–0.8
+    /// = soft oval "squircle" corners like macOS Spotlight). Size-independent.
+    pub corner_smoothing: f32,
+    pub corner_smoothing_row: f32,
+    pub corner_smoothing_card: f32,
+    pub corner_smoothing_small: f32,
 }
 
 impl Default for Config {
@@ -72,6 +78,10 @@ impl Default for Glass {
             edge_alpha_scale: 1.0,
             border_width: 1.0,
             highlight_strength: 0.14, // subtle top inner highlight (spec)
+            corner_smoothing: 0.6,
+            corner_smoothing_row: 0.7,
+            corner_smoothing_card: 0.8,
+            corner_smoothing_small: 0.4,
         }
     }
 }
@@ -107,6 +117,10 @@ impl Config {
             border_width: self.glass.border_width,
             highlight_strength: self.glass.highlight_strength,
             tint_rgb: parse_hex(&self.glass.tint).unwrap_or([0.02, 0.02, 0.04]),
+            corner_smoothing_panel: self.glass.corner_smoothing,
+            corner_smoothing_row: self.glass.corner_smoothing_row,
+            corner_smoothing_card: self.glass.corner_smoothing_card,
+            corner_smoothing_small: self.glass.corner_smoothing_small,
         }
     }
 }

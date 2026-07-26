@@ -13,6 +13,7 @@ pub use files::FileProvider;
 pub use recent::record;
 
 use crate::clipboard;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// The active search scope. The user switches it explicitly (Tab), Spotlight
@@ -153,12 +154,12 @@ pub enum ResultSource {
     Clipboard,
     Calculator,
     DirectorySuggestion,
-    /// A bare `/command` palette suggestion (autocompletes via `Action::Fill`).
-    Command,
     /// Reserved for a future `SettingsProvider` (see docs / TODO). Already routed
     /// through ranking + the renderer so registering the provider needs no core
     /// changes.
     Settings,
+    /// A non-selectable divider between the "recent" and "all" browse sections.
+    Separator,
     /// A non-activatable informational row ("No results", "Indexing…").
     Informational,
 }
@@ -205,6 +206,25 @@ impl SearchResult {
             action: Action::None,
         }
     }
+
+    /// A non-selectable divider row between browse sections (recent | all).
+    pub fn separator() -> Self {
+        SearchResult {
+            id: None,
+            source: ResultSource::Separator,
+            title: String::new(),
+            subtitle: None,
+            icon: None,
+            score: 0,
+            action: Action::None,
+        }
+    }
+
+    /// Whether this row can be selected/activated (separators and info rows
+    /// can't). Navigation and initial selection skip non-selectable rows.
+    pub fn is_selectable(&self) -> bool {
+        !matches!(self.action, Action::None)
+    }
 }
 
 /// What happens when a result is activated (Enter).
@@ -216,9 +236,6 @@ pub enum Action {
     Open { path: PathBuf },
     /// Copy text to the Wayland clipboard (`wl-copy`).
     Copy { text: String },
-    /// Replace the query with `text` instead of launching — used by the command
-    /// palette so a suggestion autocompletes into the input (handled in `App`).
-    Fill { text: String },
     /// No-op: an informational row (e.g. "Indexing…") that can't be activated.
     None,
 }
@@ -238,8 +255,6 @@ impl Action {
                 }
             }
             Action::Copy { text } => crate::clipboard::set(text),
-            // Handled by the launcher before `run` (fills the query); no-op here.
-            Action::Fill { .. } => {}
             Action::None => {}
         }
     }
@@ -321,35 +336,6 @@ impl Search {
     /// the All scope the clipboard snapshot joins the fan-out so its matches
     /// participate in the combined ranking.
     pub fn query(&self, mode: Mode, raw: &str, clipboard: &[String]) -> Vec<SearchResult> {
-        let trimmed = raw.trim();
-
-        // `/c <expr>`: calculator, works in any mode.
-        if let Some(rest) = trimmed.strip_prefix("/c") {
-            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-                return calc::evaluate(rest.trim());
-            }
-        }
-
-        // `/r` (or `/recent`): recent items for the active mode. Pre-ordered
-        // (most recent first), so no re-sort.
-        if trimmed == "/r" || trimmed == "/recent" {
-            return match mode {
-                Mode::Apps => recent::recent_apps(),
-                Mode::Files => recent::recent_files(),
-                Mode::All => {
-                    let mut v = recent::recent_apps_capped(8);
-                    v.extend(recent::recent_files_capped(8));
-                    v
-                }
-                Mode::Clipboard => Vec::new(),
-            };
-        }
-
-        // `/all`: everything in the active scope (Clipboard is handled in `App`).
-        if trimmed == "/all" {
-            return self.all(mode, clipboard);
-        }
-
         let request = SearchRequest::build(mode, raw);
         if !request.wants_results() {
             return Vec::new();
@@ -369,92 +355,80 @@ impl Search {
         ranking::combine(results, &request)
     }
 
-    /// Empty-query browse listing: a compact, useful set shown the moment the
-    /// launcher opens (not the same as `/all`). Clipboard is owned by `App` and
-    /// passed in. `Mode::Clipboard` browses via `App` directly, not here.
+    /// Empty-query browse listing for `mode`: the mode's recent items, then a
+    /// separator, then everything else in the mode (deduped against recent).
+    /// Shown the moment the launcher opens — distinct from `/all`.
     pub fn browse(&self, mode: Mode, clipboard: &[String]) -> Vec<SearchResult> {
-        match mode {
-            Mode::Apps => recent::recent_apps(),
-            Mode::Files => recent::recent_files(),
-            Mode::All => {
-                // A personal mix: recent apps + recent files + a few clips.
-                let mut out = recent::recent_apps_capped(6);
-                out.extend(recent::recent_files_capped(6));
-                out.extend(clipboard::matches(clipboard, "", 3));
-                out.retain(|r| r.source != ResultSource::Informational);
-                if out.is_empty() {
-                    out.push(SearchResult::info("Start typing to search", None));
-                }
-                out.truncate(15);
-                out
-            }
-            // Clipboard browse is produced by `App` (owns the history).
-            Mode::Clipboard => Vec::new(),
+        let (recent, rest) = self.browse_sections(mode, clipboard);
+        let mut out = recent;
+        if !out.is_empty() && !rest.is_empty() {
+            out.push(SearchResult::separator());
         }
+        out.extend(rest);
+        if out.iter().all(|r| !r.is_selectable()) {
+            return vec![SearchResult::info("Start typing to search", None)];
+        }
+        out
     }
-}
 
-/// A slash-command shown in the palette. `trigger` includes the leading slash;
-/// `zero_arg` = runs on its own (so typing it exactly executes rather than
-/// showing the palette), otherwise it expects an argument (e.g. `/c 2+2`).
-struct Command {
-    trigger: &'static str,
-    desc: &'static str,
-    zero_arg: bool,
-}
-
-const COMMANDS: &[Command] = &[
-    Command {
-        trigger: "/all",
-        desc: "Show everything in this scope",
-        zero_arg: true,
-    },
-    Command {
-        trigger: "/r",
-        desc: "Recently used",
-        zero_arg: true,
-    },
-    Command {
-        trigger: "/c",
-        desc: "Calculator, e.g. /c 2*(3+4)",
-        zero_arg: false,
-    },
-];
-
-/// While the user is typing a bare `/command` (no argument yet), list the
-/// matching commands as suggestion rows (Enter/click autocompletes via
-/// [`Action::Fill`]). Returns `None` once an argument is added or the input is a
-/// complete self-sufficient command (so it executes instead of showing hints).
-pub fn command_palette(raw: &str) -> Option<Vec<SearchResult>> {
-    let body = raw.trim().strip_prefix('/')?;
-    // Only a bare command word (letters) — once a space/arg appears, let the
-    // executor handle it (e.g. `/c 2+2`).
-    if !body.chars().all(|c| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    // An exact, self-sufficient command should run, not re-show the palette.
-    let exact_zero_arg = COMMANDS
-        .iter()
-        .any(|c| c.zero_arg && &c.trigger[1..] == body)
-        || body == "recent"; // alias of /r
-    if exact_zero_arg {
-        return None;
-    }
-    let rows: Vec<SearchResult> = COMMANDS
-        .iter()
-        .filter(|c| c.trigger[1..].starts_with(body))
-        .map(|c| SearchResult {
-            id: None,
-            source: ResultSource::Command,
-            // Subtitles aren't drawn, so the description rides inline in the title.
-            title: format!("{}  ·  {}", c.trigger, c.desc),
-            subtitle: None,
-            icon: Some("filetype:command".to_string()),
-            score: 0,
-            action: Action::Fill {
-                text: format!("{} ", c.trigger),
-            },
-        })
+    /// The two browse sections for `mode`: `(recent, rest)`. `rest` is the mode's
+    /// full catalogue with the recent items removed, so nothing repeats.
+    fn browse_sections(
+        &self,
+        mode: Mode,
+        clipboard: &[String],
+    ) -> (Vec<SearchResult>, Vec<SearchResult>) {
+        // Recent section (selectable rows only — drop any "No recent…" filler).
+        let recent: Vec<SearchResult> = match mode {
+            Mode::Apps => recent::recent_apps_capped(6),
+            Mode::Files => recent::recent_files_capped(8),
+            Mode::Clipboard => clipboard::matches(clipboard, "", 5),
+            Mode::All => {
+                // Keep the recent block compact so the separator and the "all"
+                // section are visible without scrolling past a wall of recents.
+                let mut r = recent::recent_apps_capped(3);
+                r.extend(recent::recent_files_capped(2));
+                r.extend(clipboard::matches(clipboard, "", 1));
+                r
+            }
+        }
+        .into_iter()
+        .filter(|r| r.is_selectable())
         .collect();
-    if rows.is_empty() { None } else { Some(rows) }
+
+        // Everything else in the mode, minus what's already in `recent`. Dedup
+        // apps/files by id; clipboard rows (id-less) by their preview title.
+        let have_ids: HashSet<&str> = recent.iter().filter_map(|r| r.id.as_deref()).collect();
+        let have_clips: HashSet<&str> = recent
+            .iter()
+            .filter(|r| r.source == ResultSource::Clipboard)
+            .map(|r| r.title.as_str())
+            .collect();
+
+        let full = match mode {
+            // No provider serves Clipboard; browse straight from the snapshot.
+            Mode::Clipboard => clipboard::matches(clipboard, "", 200),
+            _ => self.all(mode, clipboard),
+        };
+        let rest: Vec<SearchResult> = full
+            .into_iter()
+            .filter(|r| r.is_selectable())
+            .filter(|r| match &r.id {
+                Some(id) => !have_ids.contains(id.as_str()),
+                None if r.source == ResultSource::Clipboard => {
+                    !have_clips.contains(r.title.as_str())
+                }
+                None => true,
+            })
+            .take(80)
+            .collect();
+
+        (recent, rest)
+    }
+}
+
+/// Automatic-calculator answer row for `input` (no `/c`), or `None` when the
+/// input isn't unambiguously a math expression. See [`calc::detect_math_expression`].
+pub fn calc_auto(input: &str) -> Option<SearchResult> {
+    calc::auto(input)
 }

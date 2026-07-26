@@ -84,7 +84,7 @@ impl SearchProvider for FileProvider {
     }
 
     fn supports(&self, mode: Mode) -> bool {
-        matches!(mode, Mode::Files)
+        matches!(mode, Mode::Files | Mode::All)
     }
 
     fn all(&self) -> Vec<SearchResult> {

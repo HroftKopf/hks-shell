@@ -25,13 +25,17 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
     protocol::{wl_compositor, wl_keyboard, wl_pointer, wl_seat, wl_surface},
 };
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
 use crate::config::Config;
 use crate::renderer::{BAR_H, GlassParams, IconCache, RESULTS_TOP, ROW_H, Renderer};
-use crate::search::{Action, Mode, Search, SearchResult};
+use crate::search::{Action, Mode, ResultSource, Search, SearchResult};
 
 /// Max result rows shown (scroll comes later).
 const MAX_ROWS: usize = 10;
@@ -124,13 +128,18 @@ fn intro_opacity(p: f32) -> f32 {
     keyframe(p, &[(0.0, 0.0), (0.52, 1.0), (1.0, 1.0)])
 }
 
-/// Short kind label for a non-selected result row: "app" / "clipboard", or a
-/// file type derived from the `filetype:<key>` icon (fallback "file").
-fn kind_hint(action: &Action, icon: Option<&str>) -> String {
-    match action {
-        Action::Launch { .. } => "app".to_string(),
-        Action::Copy { .. } => "clipboard".to_string(),
-        Action::Open { .. } => {
+/// Short kind label for the right of a result row, keyed off the result's
+/// source (never off the action). File rows further refine to the file type
+/// derived from the `filetype:<key>` icon.
+fn kind_hint(source: ResultSource, icon: Option<&str>) -> String {
+    match source {
+        ResultSource::App => "app".to_string(),
+        ResultSource::Clipboard => "clipboard".to_string(),
+        ResultSource::Calculator => "calc".to_string(),
+        ResultSource::FileContent => "content".to_string(),
+        ResultSource::DirectorySuggestion => "folder".to_string(),
+        ResultSource::Settings => "setting".to_string(),
+        ResultSource::FileName => {
             let key = icon.and_then(|s| s.strip_prefix("filetype:")).unwrap_or("");
             match key {
                 "image" => "image",
@@ -143,8 +152,7 @@ fn kind_hint(action: &Action, icon: Option<&str>) -> String {
             }
             .to_string()
         }
-        Action::Fill { .. } => "command".to_string(),
-        Action::None => String::new(),
+        ResultSource::Separator | ResultSource::Informational => String::new(),
     }
 }
 
@@ -198,6 +206,14 @@ pub struct App {
 
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// Cursor-shape protocol: switches the pointer to a "hand" over clickable
+    /// elements. `manager` is `None` if the compositor lacks the protocol.
+    cursor_shape_manager: Option<WpCursorShapeManagerV1>,
+    cursor_shape_device: Option<WpCursorShapeDeviceV1>,
+    /// Latest pointer enter/press serial (needed to set the cursor shape).
+    pointer_serial: u32,
+    /// Whether the pointer currently shows the "hand" (avoids redundant sets).
+    cursor_is_pointer: bool,
 
     /// Current search query text.
     query: String,
@@ -220,6 +236,10 @@ pub struct App {
     render_rows: Vec<SearchResult>,
     collapsing: bool,
     selected: usize,
+    /// Row index the browse "recent | all" divider line is drawn before, or
+    /// `None` when there's no separator (the marker row is stripped from the
+    /// list so it takes no space; the line sits on the row boundary instead).
+    separator_before: Option<usize>,
     /// Selection "lift" animation (icon+tile grow, hint slide-in): a 0→1 factor
     /// that ramps in on every selection change, from `sel_anim`.
     sel_grow: f32,
@@ -253,6 +273,13 @@ pub struct App {
     /// single vsync-paced present (overlapping presents otherwise divide the
     /// effective framerate and look janky).
     dirty: bool,
+
+    /// Pointer is currently over the calculator card's copy button (drives its
+    /// hover highlight in the shader).
+    copy_hover: bool,
+    /// Result row the mouse is currently hovering (subtle highlight + "↵ open"),
+    /// independent of the keyboard selection. `None` = not over a hoverable row.
+    hovered_row: Option<usize>,
 
     /// List stagger-reveal: rows fade in one after another, but ONLY for the
     /// first list shown after the launcher opens. `revealing` gates the running
@@ -296,6 +323,7 @@ impl App {
         compositor: wl_compositor::WlCompositor,
         layer_shell: LayerShell,
         viewporter: WpViewporter,
+        cursor_shape_manager: Option<WpCursorShapeManagerV1>,
         search: Search,
         config: Config,
     ) -> Self {
@@ -322,6 +350,10 @@ impl App {
             config_mtime: config_path.and_then(file_mtime),
             pointer: None,
             keyboard: None,
+            cursor_shape_manager,
+            cursor_shape_device: None,
+            pointer_serial: 0,
+            cursor_is_pointer: false,
             query: String::new(),
             cursor: 0,
             mode: Mode::All,
@@ -332,6 +364,7 @@ impl App {
             render_rows: Vec::new(),
             collapsing: false,
             selected: 0,
+            separator_before: None,
             sel_grow: 1.0,
             sel_anim: Instant::now() - Duration::from_secs(1),
             scroll_px: 0.0,
@@ -344,6 +377,8 @@ impl App {
             intro_anim: Instant::now(),
             last_commit_wh: (-1, -1),
             dirty: false,
+            copy_hover: false,
+            hovered_row: None,
             panel_anim: Instant::now(),
             revealing: false,
             reveal_anim: Instant::now(),
@@ -424,14 +459,14 @@ impl App {
         self.selected = 0;
         self.scroll_px = 0.0;
         self.scroll_target = 0.0;
+        self.results.clear();
+        self.separator_before = None;
         self.revealing = false;
         self.reveal_armed = true; // reveal the first list shown this open
         self.caret_clock = Instant::now();
-        // Prefill the empty-query browse so the launcher opens already useful,
-        // and size the panel to it up front so the open flourish scales the
-        // populated panel (no separate grow tween). Empty browse → the bare bar.
-        self.results = self.compute_results();
-        let open_h = self.target_height();
+        // Open as just the search bar — results (incl. the empty-query browse)
+        // appear only once the user interacts, growing the panel from the bar.
+        let open_h = SURFACE_HEIGHT;
         self.panel_h = open_h as f32;
         self.panel_from = self.panel_h;
         self.panel_to = self.panel_h;
@@ -525,21 +560,22 @@ impl App {
             }
             Keysym::Return | Keysym::KP_Enter => {
                 if let Some(result) = self.results.get(self.selected).cloned() {
-                    // A palette suggestion autocompletes into the query, keeping
-                    // the launcher open; everything else runs and closes.
-                    if let Action::Fill { text } = result.action {
-                        self.query = text;
-                        self.cursor = self.query.len();
-                        self.on_query_changed();
-                        return;
-                    }
                     crate::search::record(&result);
                     result.action.run();
                 }
                 self.hide();
             }
             Keysym::Up => self.move_selection(-1),
-            Keysym::Down => self.move_selection(1),
+            Keysym::Down => {
+                // In the collapsed "bar only" state (empty query, nothing shown),
+                // Down expands the launcher into its browse listing; otherwise it
+                // moves the selection down the results.
+                if self.results.is_empty() && self.query.trim().is_empty() {
+                    self.on_query_changed();
+                } else {
+                    self.move_selection(1);
+                }
+            }
             Keysym::Left => self.move_cursor(-1),
             Keysym::Right => self.move_cursor(1),
             Keysym::Home => self.set_cursor(0),
@@ -620,16 +656,29 @@ impl App {
 
     /// Move the selection by `delta` (up = -1, down = +1). Keyboard nav snaps
     /// the scroll immediately (no easing) so it stays responsive.
+    /// First selectable row (skips separators / info rows), or 0 if none.
+    fn first_selectable(&self) -> usize {
+        self.results
+            .iter()
+            .position(|r| r.is_selectable())
+            .unwrap_or(0)
+    }
+
     fn move_selection(&mut self, delta: i32) {
-        if delta < 0 {
-            if self.selected == 0 {
+        let n = self.results.len() as i32;
+        let step = if delta < 0 { -1 } else { 1 };
+        // Step in the requested direction, skipping non-selectable rows
+        // (separators/info). Bail if there's no selectable row that way.
+        let mut i = self.selected as i32;
+        loop {
+            i += step;
+            if i < 0 || i >= n {
                 return;
             }
-            self.selected -= 1;
-        } else if self.selected + 1 < self.results.len() {
-            self.selected += 1;
-        } else {
-            return;
+            if self.results[i as usize].is_selectable() {
+                self.selected = i as usize;
+                break;
+            }
         }
         // Restart the selection lift (icon/tile grow + hint slide) from zero.
         self.sel_grow = 0.0;
@@ -875,35 +924,130 @@ impl App {
         if matches!(result.action, Action::None) {
             return;
         }
-        self.selected = idx;
-        // A palette suggestion autocompletes into the query and stays open.
-        if let Action::Fill { text } = &result.action {
-            self.query = text.clone();
-            self.cursor = self.query.len();
-            self.on_query_changed();
+        // The calculator card copies only via its copy button — a click anywhere
+        // else on the card does nothing.
+        if result.source == ResultSource::Calculator && !self.over_copy_button(dx, dy) {
             return;
         }
+        self.selected = idx;
         crate::search::record(&result);
         result.action.run();
         self.hide();
+    }
+
+    /// Whether design-space point `(dx, dy)` is over the calculator card's copy
+    /// button (the only place a click copies the answer).
+    fn over_copy_button(&self, dx: f32, dy: f32) -> bool {
+        self.results
+            .first()
+            .is_some_and(|r| r.source == ResultSource::Calculator)
+            && {
+                let bx = self.surface_width as f32 - 34.0;
+                let by = RESULTS_TOP + 28.5;
+                ((dx - bx).powi(2) + (dy - by).powi(2)).sqrt() <= 15.0
+            }
+    }
+
+    /// Update the calculator copy-button hover from a pointer position in design
+    /// space (`None` = pointer left the surface). Redraws only when it changes.
+    fn update_copy_hover(&mut self, pos: Option<(f32, f32)>) {
+        let over = pos.is_some_and(|(dx, dy)| self.over_copy_button(dx, dy));
+        if over != self.copy_hover {
+            self.copy_hover = over;
+            if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
+                r.set_copy_hover(over);
+            }
+            self.render_now();
+        }
+    }
+
+    /// Whether design-space point `(dx, dy)` is over something clickable (a mode
+    /// button or a selectable result row) — mirrors `handle_click`'s hit-testing.
+    fn point_is_clickable(&self, dx: f32, dy: f32) -> bool {
+        if dy < BAR_H {
+            // Mode buttons (must match the shader/MODE_* geometry).
+            let seg_w = 42.0;
+            let margin = 11.0;
+            let modes = crate::search::MODES;
+            let cont_left = self.surface_width as f32 - margin - modes.len() as f32 * seg_w;
+            return (0..modes.len()).any(|k| {
+                let cx = cont_left + (k as f32 + 0.5) * seg_w;
+                ((dx - cx).powi(2) + (dy - 27.5).powi(2)).sqrt() <= 19.5
+            });
+        }
+        let row = ((dy - RESULTS_TOP + self.scroll_px) / ROW_H).floor();
+        if row < 0.0 {
+            return false;
+        }
+        match self.results.get(row as usize) {
+            // The calculator card is clickable only on its copy button.
+            Some(r) if r.source == ResultSource::Calculator => self.over_copy_button(dx, dy),
+            Some(r) => !matches!(r.action, Action::None),
+            None => false,
+        }
+    }
+
+    /// Switch the pointer between the "hand" (over clickable elements) and the
+    /// default arrow, based on a design-space position. No-op without the
+    /// cursor-shape protocol, or when the cursor is already right.
+    fn update_cursor(&mut self, dx: f32, dy: f32) {
+        let want_pointer = self.point_is_clickable(dx, dy);
+        if want_pointer == self.cursor_is_pointer {
+            return;
+        }
+        self.cursor_is_pointer = want_pointer;
+        if let Some(device) = &self.cursor_shape_device {
+            let shape = if want_pointer {
+                Shape::Pointer
+            } else {
+                Shape::Default
+            };
+            device.set_shape(self.pointer_serial, shape);
+        }
+    }
+
+    /// Update the mouse-hover row from a design-space position (`None` = pointer
+    /// left the surface). A hoverable row is a selectable, openable result that
+    /// isn't the calculator card. Refreshes only when the hovered row changes.
+    fn update_hovered_row(&mut self, pos: Option<(f32, f32)>) {
+        let new_hover = pos.and_then(|(_, dy)| {
+            if dy < BAR_H {
+                return None;
+            }
+            let row = ((dy - RESULTS_TOP + self.scroll_px) / ROW_H).floor();
+            if row < 0.0 {
+                return None;
+            }
+            let idx = row as usize;
+            match self.results.get(idx) {
+                // Any selectable result except the calculator card (copy button).
+                Some(r) if r.is_selectable() && r.source != ResultSource::Calculator => Some(idx),
+                _ => None,
+            }
+        });
+        if new_hover != self.hovered_row {
+            self.hovered_row = new_hover;
+            self.refresh();
+        }
     }
 
     /// Compute the result list for the current query + mode (no side effects):
     /// the command palette, clipboard history, the empty-query browse listing, or
     /// a normal ranked search.
     fn compute_results(&self) -> Vec<SearchResult> {
-        // Typing a bare `/command` shows the command palette (all modes); once an
-        // argument/full command is present it falls through to the mode's source.
         let q = self.query.trim();
-        let mut results = if let Some(hints) = crate::search::command_palette(q) {
-            hints
-        } else if self.mode == Mode::Clipboard {
-            // Clipboard owns its history; empty query browses the whole list.
-            crate::clipboard::results(&self.clipboard_history, &self.query)
-        } else if q.is_empty() {
-            // Useful empty state: a compact browse listing (recent/frequent),
-            // not the same as `/all`.
+        // Auto-calculator: an obvious math expression stands on its own — just the
+        // answer card, with no file/app/clipboard matches below it.
+        if let Some(calc_row) = crate::search::calc_auto(q) {
+            return vec![calc_row];
+        }
+        let mut results = if q.is_empty() {
+            // Useful empty state (all modes): recent items, a separator, then
+            // everything else in the mode. Not the same as `/all`.
             self.search.browse(self.mode, &self.clipboard_history)
+        } else if self.mode == Mode::Clipboard {
+            // Clipboard owns its history; a typed query filters it.
+            crate::clipboard::results(&self.clipboard_history, &self.query)
         } else {
             self.search
                 .query(self.mode, &self.query, &self.clipboard_history)
@@ -922,7 +1066,25 @@ impl App {
         // fight — otherwise the list stretches horizontally as it expands.
         self.end_intro();
         self.cursor = self.cursor.min(self.query.len());
-        let new_results = self.compute_results();
+        let mut new_results = self.compute_results();
+        // The browse separator is a marker, not a real row: record where it sits
+        // (the divider draws on that row boundary) and drop it so it takes no
+        // vertical space. Removing it leaves the boundary index pointing at the
+        // first "all" row.
+        self.separator_before = new_results
+            .iter()
+            .position(|r| r.source == ResultSource::Separator);
+        new_results.retain(|r| r.source != ResultSource::Separator);
+        // A divider sits just below the calculator field when other results
+        // follow it (so the answer reads as its own block under the search bar).
+        if self.separator_before.is_none()
+            && new_results
+                .first()
+                .is_some_and(|r| r.source == ResultSource::Calculator)
+            && new_results.len() > 1
+        {
+            self.separator_before = Some(1);
+        }
 
         if new_results.is_empty() {
             // Nothing to show → collapse. Keep the current rows mounted for
@@ -942,7 +1104,10 @@ impl App {
         self.collapsing = false;
         self.render_rows.clear();
         self.results = new_results;
-        self.selected = 0;
+        self.selected = self.first_selectable();
+        // The results changed under the pointer; drop any stale hover (a real
+        // mouse move re-establishes it).
+        self.hovered_row = None;
         // Re-filter keeps the lift at full (no per-keystroke pop).
         self.sel_grow = 1.0;
         self.sel_anim = Instant::now() - Duration::from_secs(1);
@@ -958,7 +1123,26 @@ impl App {
         } else {
             self.revealing = false;
         }
+        // Push the calculator answer to the renderer first so its wrapped height
+        // is measured before `sync_panel` sizes the panel to fit it.
+        self.push_calc_answer();
         self.sync_panel();
+    }
+
+    /// Push the current calculator answer/expression (if any) to the renderer so
+    /// its wrapped line count — and thus the card's downward growth — is known
+    /// before the panel height is computed. A no-op for non-calc results.
+    fn push_calc_answer(&mut self) {
+        let calc = self
+            .results
+            .first()
+            .filter(|r| r.source == ResultSource::Calculator);
+        let answer = calc.map(|r| r.title.clone());
+        let expr = calc.and_then(|r| r.subtitle.clone());
+        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
+            r.set_answer(answer.as_deref());
+            r.set_calc_expr(expr.as_deref());
+        }
     }
 
     /// Update the caret opacity from the blink phase (called each frame tick).
@@ -984,7 +1168,25 @@ impl App {
         if rows == 0 {
             BAR_H as i32
         } else {
-            (BAR_H + rows as f32 * ROW_H + 16.0) as i32
+            // A little extra breathing room below a calculator answer card.
+            let calc_pad = if self
+                .results
+                .first()
+                .is_some_and(|r| r.source == ResultSource::Calculator)
+            {
+                5.0
+            } else {
+                0.0
+            };
+            // A tall/wrapped calculator answer grows the card downward; grow the
+            // panel by the same amount (0 for a normal answer or non-calc rows).
+            let calc_grow = self
+                .ui
+                .as_ref()
+                .and_then(|u| u.renderer.as_ref())
+                .map(|r| r.calc_grow())
+                .unwrap_or(0.0);
+            (BAR_H + rows as f32 * ROW_H + 16.0 + calc_pad + calc_grow) as i32
         }
     }
 
@@ -1256,13 +1458,19 @@ impl App {
             icons.push(result.icon.clone());
         }
 
-        // Calculator answer: render the first row's number large. Blank the
-        // normal title/subtitle so only the big glyph shows (the expression is
+        // Calculator answer: render the first row's number large. Keyed off the
+        // Calculator source (not the Copy action — clipboard rows are Copy too).
+        // Blank the normal title so only the big glyph shows (the expression is
         // already visible in the search bar).
-        let big_answer = rows.first().and_then(|r| match &r.action {
-            Action::Copy { .. } => Some(r.title.clone()),
-            _ => None,
-        });
+        let big_answer = rows
+            .first()
+            .filter(|r| r.source == ResultSource::Calculator)
+            .map(|r| r.title.clone());
+        // Small "expr =" line shown above the big answer (the row's subtitle).
+        let calc_expr = rows
+            .first()
+            .filter(|r| r.source == ResultSource::Calculator)
+            .and_then(|r| r.subtitle.clone());
         if big_answer.is_some() && !titles.is_empty() {
             titles[0].clear();
             subtitles[0].clear();
@@ -1271,14 +1479,25 @@ impl App {
         // Per-row hints. The non-selected rows show their own kind ("app" /
         // "clipboard" / a file type) in the dim buffer; the selected row's
         // brighter "↵ open" lives in a separate buffer, nudged 1px right.
+        // Mouse-hovered row (ignored while collapsing, and when it is the keyboard
+        // selection — that row is already highlighted).
+        let hovered = if self.collapsing {
+            None
+        } else {
+            self.hovered_row
+                .filter(|&i| i != self.selected && i < rows.len())
+        };
+        let hovered = if rows.len() > 2 { Some(2) } else { hovered }; // TEMP screenshot
         let hints: Vec<String> = rows
             .iter()
             .enumerate()
             .map(|(i, r)| {
                 if matches!(r.action, Action::None) || i == self.selected {
                     String::new()
+                } else if Some(i) == hovered {
+                    "↵ open".to_string()
                 } else {
-                    kind_hint(&r.action, r.icon.as_deref())
+                    kind_hint(r.source, r.icon.as_deref())
                 }
             })
             .collect();
@@ -1291,7 +1510,9 @@ impl App {
                 } else {
                     match r.action {
                         Action::None => String::new(),
-                        Action::Fill { .. } => "↵ use".to_string(),
+                        // The calculator card shows a copy button (drawn in the
+                        // shader) instead of a text hint.
+                        _ if r.source == ResultSource::Calculator => String::new(),
                         _ => "↵ open".to_string(),
                     }
                 }
@@ -1305,12 +1526,33 @@ impl App {
         } else {
             Some(RESULTS_TOP + self.selected as f32 * ROW_H - self.scroll_px)
         };
+        // Mouse-hover plate top (scroll-adjusted); shader clips it to the results.
+        let hover_top = hovered.map(|i| RESULTS_TOP + i as f32 * ROW_H - self.scroll_px);
         let emphasize = rows.len() == 1 && matches!(rows[0].action, Action::None);
 
+        // Browse-section separator line (unscrolled y of the row boundary the
+        // divider sits on; the shader offsets it by scroll_offset like the rows).
+        // Nudged down a little under the calculator field so it clears the plate.
+        let separator_y = self.separator_before.map(|idx| {
+            let base = RESULTS_TOP + idx as f32 * ROW_H;
+            if big_answer.is_some() {
+                base + 12.0
+            } else {
+                base
+            }
+        });
+
+        // Scrollbar track starts below the calculator field (which the list is
+        // pushed down by), so the scrollbar drops down with everything else.
+        let sb_track_top = if big_answer.is_some() {
+            RESULTS_TOP + ROW_H + 12.0
+        } else {
+            RESULTS_TOP
+        };
         // Scrollbar thumb geometry (logical px); hidden when everything fits.
         let total = rows.len();
         let (sb_top, sb_h) = if total > MAX_ROWS {
-            let track_top = RESULTS_TOP;
+            let track_top = sb_track_top;
             let track_h = ((surface_height as f32 - 8.0) - track_top).max(1.0);
             let thumb_h = (MAX_ROWS as f32 / total as f32 * track_h).max(24.0);
             let frac = if max_scroll > 0.0 {
@@ -1341,6 +1583,10 @@ impl App {
                 renderer.set_chip(mode_chip_label, mode_chip_width);
                 renderer.set_hints(&hints, &sel_hints);
                 renderer.set_answer(big_answer.as_deref());
+                renderer.set_calc_expr(calc_expr.as_deref());
+                // With a calc field the search-row divider drops to below it
+                // (drawn as the separator), so hide the one under the bar.
+                renderer.set_separator(separator_y, big_answer.is_some());
                 renderer.set_scroll_offset(self.scroll_px);
                 renderer.set_results(
                     &titles,
@@ -1351,8 +1597,9 @@ impl App {
                     self.selected,
                 );
                 renderer.set_selection(selection);
+                renderer.set_hover(hover_top);
                 renderer.set_caret_alpha(caret);
-                renderer.set_scrollbar(sb_top, sb_h);
+                renderer.set_scrollbar(sb_top, sb_h, sb_track_top);
             }
         }
         self.dirty = true;
@@ -1445,6 +1692,11 @@ impl SeatHandler for App {
                 .seat_state
                 .get_pointer(queue_handle, &seat)
                 .expect("failed to obtain Wayland pointer");
+            // Cursor-shape device for this pointer (if the protocol exists).
+            self.cursor_shape_device = self
+                .cursor_shape_manager
+                .as_ref()
+                .map(|mgr| mgr.get_pointer(&pointer, queue_handle, ()));
             self.pointer = Some(pointer);
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
@@ -1523,12 +1775,35 @@ impl PointerHandler for App {
                     };
                     scroll_delta += step * 3; // rows per notch
                 }
+                // Pointer entered the surface: remember the serial (needed to set
+                // the cursor shape) and pick the right cursor for where it is.
+                PointerEventKind::Enter { serial } => {
+                    self.pointer_serial = *serial;
+                    let dx = event.position.0 as f32 * UI_SCALE;
+                    let dy = event.position.1 as f32 * UI_SCALE;
+                    self.cursor_is_pointer = !self.point_is_clickable(dx, dy);
+                    self.update_cursor(dx, dy);
+                }
                 // Left click: coords are on-screen logical → design space ×UI_SCALE.
-                PointerEventKind::Press { button, .. } if *button == 0x110 => {
+                PointerEventKind::Press { button, serial, .. } if *button == 0x110 => {
+                    self.pointer_serial = *serial;
                     let dx = event.position.0 as f32 * UI_SCALE;
                     let dy = event.position.1 as f32 * UI_SCALE;
                     self.handle_click(dx, dy);
                     return;
+                }
+                // Track the pointer for the copy-button hover + cursor + row hover.
+                PointerEventKind::Motion { .. } => {
+                    let dx = event.position.0 as f32 * UI_SCALE;
+                    let dy = event.position.1 as f32 * UI_SCALE;
+                    self.update_copy_hover(Some((dx, dy)));
+                    self.update_cursor(dx, dy);
+                    self.update_hovered_row(Some((dx, dy)));
+                }
+                PointerEventKind::Leave { .. } => {
+                    self.update_copy_hover(None);
+                    self.cursor_is_pointer = false;
+                    self.update_hovered_row(None);
                 }
                 _ => {}
             }
@@ -1645,6 +1920,31 @@ impl Dispatch<WpViewport, ()> for App {
         _state: &mut Self,
         _proxy: &WpViewport,
         _event: <WpViewport as Proxy>::Event,
+        _data: &(),
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+// Cursor-shape protocol objects carry no events.
+impl Dispatch<WpCursorShapeManagerV1, ()> for App {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WpCursorShapeManagerV1,
+        _event: <WpCursorShapeManagerV1 as Proxy>::Event,
+        _data: &(),
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpCursorShapeDeviceV1, ()> for App {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WpCursorShapeDeviceV1,
+        _event: <WpCursorShapeDeviceV1 as Proxy>::Event,
         _data: &(),
         _connection: &Connection,
         _queue_handle: &QueueHandle<Self>,

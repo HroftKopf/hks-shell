@@ -24,6 +24,12 @@ struct Uniforms {
     scroll_offset: f32, // results scrolled up by this many logical px
     mode_sel: vec4<f32>, // x = active mode index
     anim: vec4<f32>, // x = list stagger-reveal time (s; large = fully revealed)
+    misc: vec4<f32>, // x = browse separator y (unscrolled logical px; <=0 none)
+    // Per-element corner smoothing (0 = circular arc, higher = squircle/oval):
+    // x = outer panel, y = selected row, z = calculator card, w = small bits.
+    corners: vec4<f32>,
+    // x = calculator card downward growth (logical px) for tall/wrapped answers.
+    extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -50,10 +56,59 @@ fn reveal_a(row: f32) -> f32 {
     return smootherstep(0.0, 0.08, u.anim.x - row * 0.0225);
 }
 
-// Signed distance to a rounded rectangle with circular corners.
-fn sd_round_rect(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
-    let q = abs(p) - half + vec2<f32>(r, r);
-    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0, 0.0))) - r;
+// Signed distance to a continuous ("squircle") rounded rectangle. The corner is
+// a p-norm superellipse instead of a quarter circle: `smoothing = 0` reproduces
+// the plain circular rounded rect exactly (n = 2, circular arc); higher values
+// raise the exponent so the curve leaves the straight edge earlier and curvature
+// ramps up smoothly toward the corner (G2-continuous, no visible arc junction),
+// giving the inflated/oval look of the macOS Spotlight panel.
+//
+// The bounding box is unchanged, so smoothing does not alter the element's size.
+// Because a superellipse corner hugs the box corner, at a fixed `r` it reads as a
+// *smaller* radius than the circle; to keep the visible corner the SAME size the
+// effective radius is compensated upward with the exponent (`k = 1` at n = 2, so
+// smoothing = 0 is untouched), then clamped to `min(half)` so it never self-
+// intersects on small elements. A first-order gradient normalisation keeps |grad|
+// ~ 1 everywhere, so distance-based borders/rings stay a constant width around the
+// whole perimeter (they don't thicken at the corners). On near-capsule elements
+// (little flat edge left) the smoothing is attenuated back toward circular so the
+// caps don't deform.
+fn sd_squircle(p: vec2<f32>, half: vec2<f32>, r: f32, smoothing: f32) -> f32 {
+    // Fade smoothing out as the remaining flat edge shrinks (capsule-safe).
+    let flat0 = min(half.x, half.y) - r;
+    let atten = smootherstep(0.0, 0.35, flat0 / max(r, 0.001));
+    let n = 2.0 + 3.0 * clamp(smoothing, 0.0, 1.0) * atten;
+    // Radius compensation: keep the corner's apex the same distance from the box
+    // corner as the plain circle of radius r would sit. k(2) = 1 (no change).
+    let k = (1.0 - 0.70710678) / (1.0 - pow(2.0, -1.0 / n));
+    let rc = clamp(r * k, r, min(half.x, half.y) - 0.5);
+    let q = abs(p) - half + vec2<f32>(rc, rc);
+    let inner = min(max(q.x, q.y), 0.0);
+    let m = max(q, vec2<f32>(0.0, 0.0));
+    // Straight-edge / interior region: identical to the circular case.
+    let sum = pow(m.x, n) + pow(m.y, n);
+    if (sum <= 0.0) {
+        return inner - rc;
+    }
+    let norm = pow(sum, 1.0 / n);
+    // |grad(norm)| = sqrt((mx/norm)^(2(n-1)) + (my/norm)^(2(n-1))); == 1 at n = 2.
+    let gx = pow(m.x / norm, n - 1.0);
+    let gy = pow(m.y / norm, n - 1.0);
+    let gmag = max(sqrt(gx * gx + gy * gy), 1.0e-4);
+    return inner + (norm - rc) / gmag;
+}
+
+// Approximate signed distance to a rounded rectangle with ELLIPTICAL corners
+// (radii `rx` horizontal, `ry` vertical). When rx == ry this is a circular
+// rounded rect; rx > ry gives oval / egg-shaped ends (used to keep the collapsed
+// search bar a pill while making its end caps read as ovals, not plain circles).
+fn sd_oval_rect(p: vec2<f32>, half: vec2<f32>, rx: f32, ry: f32) -> f32 {
+    let q = abs(p) - half + vec2<f32>(rx, ry);
+    let inner = min(max(q.x, q.y), 0.0);
+    let s = max(q, vec2<f32>(0.0, 0.0));
+    // Distance in the ellipse's normalised space, scaled back to ~pixels.
+    let e = length(s / vec2<f32>(rx, ry));
+    return inner + (e - 1.0) * min(rx, ry);
 }
 
 // Signed distance to a line segment a-b.
@@ -84,7 +139,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let half = res * 0.5;
     let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);
 
-    let dist = sd_round_rect(p - half, half, r);
+    // Panel outline. When expanded, a squircle (continuous, oval corners). When
+    // collapsed to just the search bar it is a pill (r == half height), where a
+    // squircle would square off the caps — so there we blend to an ELLIPTICAL
+    // pill instead, giving oval (not plain-circular) end caps.
+    let squircle_d = sd_squircle(p - half, half, r, u.corners.x);
+    let oval_d = sd_oval_rect(p - half, half, r * 1.1, r);
+    let collapse = 1.0 - smootherstep(58.0, 100.0, res.y);
+    let dist = mix(squircle_d, oval_d, collapse);
 
     let feather = max(u.edge_feather, 0.5);
     let coverage = 1.0 - smootherstep(-feather, feather, dist);
@@ -109,7 +171,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Client-side edge line: a luminous rim around the perimeter, with a soft
     // C2 (smootherstep) inner falloff so the rim edge reads smooth, not crisp.
-    let glow = coverage * (1.0 - smootherstep(0.5, 2.5, inside));
+    // Half-width rim (falloff 0.25..1.25 vs 0.5..2.5) → ~2x thinner glow.
+    let glow = coverage * (1.0 - smootherstep(0.25, 1.25, inside));
     rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), glow * 0.85);
     a = clamp(a + glow * 0.65, 0.0, 0.95);
 
@@ -129,7 +192,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let chip_w = u.mode_sel.z;
         let cc = vec2<f32>(chip_left + chip_w * 0.5, 27.5);
         let ch = vec2<f32>(chip_w * 0.5, 14.5); // 29 tall
-        let cd = sd_round_rect(p - cc, ch, 10.0);
+        let cd = sd_squircle(p - cc, ch, 10.0, u.corners.w);
         // Fill.
         let fill = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), fill * 0.40);
@@ -165,10 +228,24 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.
     if (u.caret_x > 0.5) {
-        let cd = sd_round_rect(p - vec2<f32>(u.caret_x, 27.5), vec2<f32>(0.9, 11.3), 0.9);
+        let cd = sd_squircle(p - vec2<f32>(u.caret_x, 27.5), vec2<f32>(0.9, 11.3), 0.9, u.corners.w);
         let ccov = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage * u.caret_alpha;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), ccov);
         a = max(a, ccov);
+    }
+
+    // Mouse-hover highlight: a subtler plate under the row the pointer is over
+    // (extra.y = its top edge in logical px; <= 0 => none). Same shape as the
+    // selection plate, lower opacity.
+    if (u.extra.y > 0.5) {
+        let inset = 12.0;
+        let hv_center = vec2<f32>(res.x * 0.5, u.extra.y + 53.0 * 0.5);
+        let hv_half = vec2<f32>(res.x * 0.5 - inset, 53.0 * 0.5 - 2.5);
+        let hv_d = sd_squircle(p - hv_center, hv_half, 22.0, u.corners.y);
+        let clip = step(61.0, p.y);
+        let hv_cov = (1.0 - smootherstep(-0.75, 0.75, hv_d)) * coverage * clip;
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), hv_cov * 0.22);
+        a = max(a, hv_cov * 0.22);
     }
 
     // Selected-row highlight: bright in the middle, fading to transparent
@@ -180,28 +257,76 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let inset = 12.0;
         let hl_center = vec2<f32>(res.x * 0.5, u.sel_top + u.sel_height * 0.5);
         let hl_half = vec2<f32>(res.x * 0.5 - inset, u.sel_height * 0.5 - 2.5);
-        let hl_d = sd_round_rect(p - hl_center, hl_half, 18.0);
+        let hl_d = sd_squircle(p - hl_center, hl_half, 22.0, u.corners.y);
         // Clip a partially-scrolled selection 6px below the divider (top only).
         let clip = step(61.0, p.y);
         // Fade the plate in with its row during the stagger-reveal.
         let sel_row = round((u.sel_top - 62.0 + u.scroll_offset) / 53.0);
         let hl_cov = (1.0 - smootherstep(-0.75, 0.75, hl_d)) * coverage * clip * reveal_a(sel_row);
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), hl_cov * 0.40);
-        a = max(a, hl_cov * 0.40);
+        // Suppress the normal highlight on the calculator field row (it gets its
+        // own bordered plate below).
+        let sel_ok = select(1.0, 0.0, u.misc.y > 0.5 && sel_row < 0.5);
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), hl_cov * 0.40 * sel_ok);
+        a = max(a, hl_cov * 0.40 * sel_ok);
+    }
+
+    // Calculator field: a distinct plate for row 0 (darker fill + 2px border),
+    // shown when a calc answer is present (u.misc.y > 0.5).
+    if (u.misc.y > 0.5 && res.y > 65.0) {
+        let inset = 12.0;
+        let top = 62.0 - u.scroll_offset;
+        // The card grows downward (top edge fixed) to fit a tall/wrapped answer.
+        let grow = max(u.extra.x, 0.0);
+        let c = vec2<f32>(res.x * 0.5, top + 28.5 + grow * 0.5);
+        let half = vec2<f32>(res.x * 0.5 - inset, 27.0 + grow * 0.5);
+        let d = sd_squircle(p - c, half, 23.5, u.corners.z);
+        let clip = step(61.0, p.y);
+        // Same fill as the mode chip ("All" pill): a light translucent plate.
+        let fill = (1.0 - smootherstep(-0.75, 0.75, d)) * coverage * clip;
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), fill * 0.40);
+        a = max(a, fill * 0.40);
+        // 2px border (ring on the plate edge).
+        let border = (1.0 - smootherstep(0.5, 1.5, abs(d))) * coverage * clip;
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), border * 0.35);
+        a = max(a, border * 0.35);
+
+        // Copy button on the right (replaces the "↵ open" hint). A subtle rounded
+        // square with the classic two-offset-sheets copy glyph. The whole calc row
+        // already copies on click, so this is just its visible affordance — the
+        // existing row hit-test handles the click, no separate region needed.
+        let bc = vec2<f32>(res.x - 34.0, top + 28.5); // stays by the first line
+        let bd = length(p - bc) - 13.0; // circular button
+        // Brighten on hover (misc.w = copy-button hover, 0 or 1).
+        let bg_str = 0.26 + step(0.5, u.misc.w) * 0.24;
+        let bbg = (1.0 - smootherstep(-0.75, 0.75, bd)) * coverage * clip;
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), bbg * bg_str);
+        a = max(a, bbg * (bg_str + 0.06));
+        let sq = vec2<f32>(4.0, 5.0);
+        let back_d = sd_squircle(p - bc - vec2<f32>(2.3, -2.3), sq, 1.6, 0.0);
+        let front_d = sd_squircle(p - bc - vec2<f32>(-2.3, 2.3), sq, 1.6, 0.0);
+        let back_ring = abs(back_d) - 1.0;
+        let front_ring = abs(front_d) - 1.0;
+        // The front sheet occludes the back one where they overlap.
+        let back_vis = (1.0 - smootherstep(-0.6, 0.6, back_ring)) * step(0.0, front_d);
+        let front_vis = 1.0 - smootherstep(-0.6, 0.6, front_ring);
+        let glyph = max(back_vis, front_vis) * coverage * clip;
+        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), glyph * 0.9);
+        a = max(a, glyph * 0.95);
     }
 
     // Rounded tile behind each result icon (34px, radius 10; column center 37).
     // RESULTS_TOP=62, ROW_H=53. Rows scroll by scroll_offset; clipped at divider.
     if (u.row_count > 0.5 && p.y > 61.0) {
         let row = floor((p.y - 62.0 + u.scroll_offset) / 53.0);
-        if (row >= 0.0 && row < u.row_count) {
+        // No icon tile on the calculator field row.
+        if (row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
             let row_top = 62.0 + row * 53.0 - u.scroll_offset;
             let tile_center = vec2<f32>(37.0, row_top + 26.5);
             // Selected row's tile grows with the lift (mode_sel.w = sel_grow).
             let sel_row = round((u.sel_top - 62.0 + u.scroll_offset) / 53.0);
             let is_sel = u.sel_height > 0.5 && abs(row - sel_row) < 0.5;
             let grow = select(0.0, 2.5 * u.mode_sel.w, is_sel);
-            let td = sd_round_rect(p - tile_center, vec2<f32>(17.0 + grow, 17.0 + grow), 12.0 + grow * 0.5);
+            let td = sd_squircle(p - tile_center, vec2<f32>(17.0 + grow, 17.0 + grow), 12.0 + grow * 0.5, u.corners.w);
             // Fade the tile in with its row during the stagger-reveal.
             let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage * reveal_a(row);
             rgb = mix(rgb, vec3<f32>(0.78, 0.78, 0.81), tcov * 0.85);
@@ -212,7 +337,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Divider under the search row (y=55): inset 12px from each side (matching
     // the selection plate), with a soft 2px fade at the ends so it reads as a
     // short separator, not a solid edge-to-edge rule. Brightness matches the glow.
-    if (res.y > 65.0) {
+    if (res.y > 65.0 && u.misc.y < 0.5) {
         let dy = abs(p.y - 55.0);
         let inset = 12.0;
         let x_fade = smootherstep(0.0, 2.0, p.x - inset)
@@ -224,20 +349,42 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
+    // Browse-section separator: the same thin rule at u.misc.x, scrolled with
+    // the rows (subtract scroll_offset) and clipped to the results area.
+    if (u.misc.x > 0.5) {
+        let sy = u.misc.x - u.scroll_offset;
+        if (sy > 62.0 && sy < res.y - 2.0) {
+            // Identical to the search-row rule: 0.8px soft half-width, same
+            // 12px inset with a 2px end-fade, same brightness.
+            let inset = 12.0;
+            let x_fade2 = smootherstep(0.0, 2.0, p.x - inset)
+                * smootherstep(0.0, 2.0, (res.x - inset) - p.x);
+            let dyl = abs(p.y - sy);
+            if (dyl < 1.7) {
+                // Dim to match the search-row rule's *look* on the darker results
+                // area (a white line reads brighter there than the same values on
+                // the lit bar glass, so the multipliers are much lower).
+                let dcov = (1.0 - smootherstep(0.0, 1.7, dyl)) * coverage * x_fade2;
+                rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), dcov * 0.28);
+                a = max(a, dcov * 0.22);
+            }
+        }
+    }
+
     // Scrollbar on the right edge: a faint full-height track plus a brighter
     // rounded thumb (hidden when the list fits). RESULTS_TOP = 58.
     if (u.scrollbar_height > 0.5) {
         let sb_x = res.x - 8.0;
-        let track_top = 63.0;
+        let track_top = u.misc.z;
         let track_bot = res.y - 8.0;
         let track_c = vec2<f32>(sb_x, (track_top + track_bot) * 0.5);
-        let track_d = sd_round_rect(p - track_c, vec2<f32>(1.5, (track_bot - track_top) * 0.5), 1.5);
+        let track_d = sd_squircle(p - track_c, vec2<f32>(1.5, (track_bot - track_top) * 0.5), 1.5, u.corners.w);
         let track_cov = (1.0 - smootherstep(-0.75, 0.75, track_d)) * coverage;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), track_cov * 0.07);
         a = max(a, track_cov * 0.07);
 
         let thumb_c = vec2<f32>(sb_x, u.scrollbar_top + u.scrollbar_height * 0.5);
-        let thumb_d = sd_round_rect(p - thumb_c, vec2<f32>(2.5, u.scrollbar_height * 0.5 - 1.0), 2.5);
+        let thumb_d = sd_squircle(p - thumb_c, vec2<f32>(2.5, u.scrollbar_height * 0.5 - 1.0), 2.5, u.corners.w);
         let thumb_cov = (1.0 - smootherstep(-0.75, 0.75, thumb_d)) * coverage;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), thumb_cov * 0.5);
         a = max(a, thumb_cov * 0.5);

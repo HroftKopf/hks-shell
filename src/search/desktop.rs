@@ -90,7 +90,7 @@ impl SearchProvider for DesktopAppProvider {
     }
 
     fn supports(&self, mode: Mode) -> bool {
-        matches!(mode, Mode::Apps)
+        matches!(mode, Mode::Apps | Mode::All)
     }
 
     fn icon_names(&self) -> Vec<String> {

@@ -66,7 +66,9 @@ pub const ROW_H: f32 = 53.0; // result-row height
 const RESULT_FONT: f32 = 14.0; // app name
 const COMPACT_FONT: f32 = 11.0; // clipboard rows (entries can be long)
 const SUB_FONT: f32 = 11.0;
-const ANSWER_FONT: f32 = 19.5; // big calculator result
+const ANSWER_FONT: f32 = 22.0; // big calculator result
+const CALC_EXPR_FONT: f32 = 11.5; // small "expr =" line above the answer
+const CALC_LEFT: f32 = 34.0; // calc field text left pad (no row icon)
 const RESULT_LEFT: f32 = 69.6; // name start (tile-left + tile + gap), +3px right
 pub const RESULTS_TOP: f32 = 62.0; // BAR_H 55 + 7 results top padding
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
@@ -101,6 +103,15 @@ pub struct GlassParams {
     pub border_width: f32,
     pub highlight_strength: f32,
     pub tint_rgb: [f32; 3],
+    /// Corner smoothing per element (0 = plain circular arc, ~0.6–0.8 = soft
+    /// oval continuous corners). Size-independent, so the same values hold at
+    /// any width/height/scale. `_panel` is the outer launcher silhouette;
+    /// `_row` the selected-result plate; `_card` the calculator plate; `_small`
+    /// the chips, mode segments, icon tiles, caret and scrollbar.
+    pub corner_smoothing_panel: f32,
+    pub corner_smoothing_row: f32,
+    pub corner_smoothing_card: f32,
+    pub corner_smoothing_small: f32,
 }
 
 impl Default for GlassParams {
@@ -115,6 +126,12 @@ impl Default for GlassParams {
             border_width: 1.0,
             highlight_strength: 0.14, // subtle top inner highlight (spec)
             tint_rgb: [0.0196, 0.0196, 0.0196], // rgb(5,5,5), near-black neutral
+            // Continuous (squircle) corners: moderate on the panel so it stays
+            // rectangular, softer/oval on the selected row and calculator card.
+            corner_smoothing_panel: 0.6,
+            corner_smoothing_row: 0.7,
+            corner_smoothing_card: 0.8,
+            corner_smoothing_small: 0.4,
         }
     }
 }
@@ -144,6 +161,13 @@ struct Uniforms {
     mode_sel: [f32; 4],
     /// x = list stagger-reveal time (s since the list appeared; large = idle).
     anim: [f32; 4],
+    /// x = browse-section separator line y (logical px; <= 0 => none); yzw pad.
+    misc: [f32; 4],
+    /// Per-element corner smoothing: x = panel, y = selected row, z = calculator
+    /// card, w = small bits (chips/segments/tiles/caret/scrollbar).
+    corners: [f32; 4],
+    /// x = calculator card downward growth (logical px); yzw padding.
+    extra: [f32; 4],
 }
 
 impl Uniforms {
@@ -168,6 +192,12 @@ impl Uniforms {
         content_scale_x: f32,
         content_scale_y: f32,
         content_fade: f32,
+        separator_top: f32,
+        hide_bar_divider: f32,
+        sb_track_top: f32,
+        copy_hover: f32,
+        calc_grow: f32,
+        hover_top: f32,
     ) -> Self {
         Self {
             resolution: [width as f32, height as f32],
@@ -191,6 +221,14 @@ impl Uniforms {
             // Open-flourish channels: y = sub-pixel horizontal content scale,
             // z = sub-pixel vertical content scale, w = opacity fade (1 = solid).
             anim: [reveal_t, content_scale_x, content_scale_y, content_fade],
+            misc: [separator_top, hide_bar_divider, sb_track_top, copy_hover],
+            corners: [
+                params.corner_smoothing_panel,
+                params.corner_smoothing_row,
+                params.corner_smoothing_card,
+                params.corner_smoothing_small,
+            ],
+            extra: [calc_grow, hover_top, 0.0, 0.0],
         }
     }
 }
@@ -210,6 +248,10 @@ pub struct Renderer {
     caret_base_x: f32,
     /// Caret x relative to the input's left edge (so it tracks chip-width anim).
     caret_offset: f32,
+    /// Horizontal scroll of the input text (logical px shifted left) so a long
+    /// query keeps its caret/tail visible instead of running under the mode
+    /// buttons. 0 until the text overflows the input area.
+    input_scroll: f32,
     /// Left edge for result titles (physical px): smaller for the icon-less
     /// empty-state message so it isn't indented under a missing tile.
     results_left: f32,
@@ -226,6 +268,29 @@ pub struct Renderer {
     content_scale_x: f32,
     content_scale_y: f32,
     content_fade: f32,
+    /// Browse-section separator line y (logical px; `<= 0` => no line).
+    separator_top: f32,
+    /// When set, the search-row divider (under the bar) is hidden — used so the
+    /// calculator field sits flush under the bar with its divider below it
+    /// instead (the divider "moves down").
+    hide_bar_divider: f32,
+    /// Scrollbar track top (logical px). Drops below the calculator field so the
+    /// scrollbar covers only the scrollable list, not the pinned calc field.
+    sb_track_top: f32,
+    /// Calculator copy-button hover (0 = idle, 1 = pointer over it): brightens
+    /// the round copy button on the calc card.
+    copy_hover: f32,
+    /// Calculator card downward growth (logical px): how much taller the card is
+    /// drawn to fit a tall/wrapped answer. 0 for a normal one-line answer's slack.
+    calc_grow: f32,
+    /// Mouse-hover highlight: top edge (logical px, scroll-adjusted) of the row
+    /// the pointer is over, or `<= 0` for none. Drawn as a subtle plate.
+    hover_top: f32,
+    /// Number of wrapped lines in the current answer (1 = fits on one line).
+    answer_lines: usize,
+    /// Number of wrapped lines in the current "expr =" line (1 = one line). Extra
+    /// lines push the answer down and grow the card.
+    expr_lines: usize,
     /// Currently selected row index (for the reveal-fade of its "↵ open" hint).
     selected: usize,
     /// Number of result rows currently laid out (title lines), for the per-row
@@ -262,6 +327,9 @@ pub struct Renderer {
     /// Big calculator answer drawn over the first result row (empty = none).
     answer_buffer: Buffer,
     has_answer: bool,
+    /// Small "expr =" line drawn above the big answer (empty = none).
+    calc_expr_buffer: Buffer,
+    has_calc_expr: bool,
     /// Mode chip (scope label before the input) + derived input position.
     chip_buffer: Buffer,
     chip_width: f32,
@@ -380,6 +448,9 @@ impl Renderer {
         );
         let mut text_buffer = Buffer::new(&mut font_system, Metrics::new(FONT_SIZE, LINE_HEIGHT));
         text_buffer.set_size(Some(width as f32), Some(height as f32));
+        // The search input stays on a single line — long queries scroll
+        // horizontally (see set_text) instead of wrapping onto a second line.
+        text_buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
         text_buffer.shape_until_scroll(&mut font_system, false);
         let mut results_buffer = Buffer::new(&mut font_system, Metrics::new(RESULT_FONT, ROW_H));
         results_buffer.set_size(Some(width as f32), Some(height as f32));
@@ -396,6 +467,15 @@ impl Renderer {
             Metrics::new(ANSWER_FONT, ANSWER_FONT + 4.0),
         );
         answer_buffer.set_size(Some(width as f32), Some(height as f32));
+        let mut calc_expr_buffer = Buffer::new(
+            &mut font_system,
+            Metrics::new(CALC_EXPR_FONT, CALC_EXPR_FONT + 3.0),
+        );
+        calc_expr_buffer.set_size(Some(width as f32), Some(height as f32));
+        // A long expression wraps onto more lines; the answer below it moves down
+        // and the card grows to fit (see set_calc_expr / recompute_calc_grow).
+        calc_expr_buffer.set_wrap(glyphon::cosmic_text::Wrap::WordOrGlyph);
+        calc_expr_buffer.shape_until_scroll(&mut font_system, false);
         let mut chip_buffer = Buffer::new(&mut font_system, Metrics::new(CHIP_FONT, LINE_HEIGHT));
         chip_buffer.set_size(Some(width as f32), Some(height as f32));
         chip_buffer.shape_until_scroll(&mut font_system, false);
@@ -432,9 +512,15 @@ impl Renderer {
             62.0,
             1.0,
             REVEAL_IDLE,
-            1.0, // content_scale_x
-            1.0, // content_scale_y
-            1.0, // content_fade (solid)
+            1.0,  // content_scale_x
+            1.0,  // content_scale_y
+            1.0,  // content_fade (solid)
+            0.0,  // separator_top (none)
+            0.0,  // hide_bar_divider
+            63.0, // sb_track_top
+            0.0,  // copy_hover
+            0.0,  // calc_grow
+            0.0,  // hover_top
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -513,12 +599,21 @@ impl Renderer {
             row_count: 0.0,
             caret_base_x: CHIP_LEFT + 62.0 + CHIP_GAP,
             caret_offset: -2.0,
+            input_scroll: 0.0,
             results_left: RESULT_LEFT,
             sel_grow: 1.0,
             reveal_t: REVEAL_IDLE,
             content_scale_x: 1.0,
             content_scale_y: 1.0,
             content_fade: 1.0,
+            separator_top: 0.0,
+            hide_bar_divider: 0.0,
+            sb_track_top: 63.0,
+            copy_hover: 0.0,
+            calc_grow: 0.0,
+            hover_top: 0.0,
+            answer_lines: 1,
+            expr_lines: 1,
             selected: 0,
             n_rows: 0,
             icon_bases: Vec::new(),
@@ -543,6 +638,8 @@ impl Renderer {
             mode_stretch: 0.0,
             answer_buffer,
             has_answer: false,
+            calc_expr_buffer,
+            has_calc_expr: false,
             chip_buffer,
             chip_width: 62.0,
             chip_text_left: CHIP_LEFT * RENDER_SCALE,
@@ -706,7 +803,7 @@ impl Renderer {
                 .map(|run| run.line_w)
                 .fold(0.0_f32, f32::max)
         };
-        self.caret_base_x = if placeholder {
+        let raw_caret = if placeholder {
             left - 2.0
         } else if cursor >= text.len() {
             left + line_w() - 1.0 // caret at the very end of the text
@@ -720,9 +817,15 @@ impl Renderer {
                 .map_or_else(&line_w, |g| g.x);
             left + x
         };
-        // Remember the caret offset from the input's left edge so it can follow
-        // the input as the mode chip animates its width.
-        self.caret_offset = self.caret_base_x - left;
+        // Horizontal scroll: when the caret would run under the mode buttons on
+        // the right, shift the whole input left so the caret/tail stays visible.
+        let bar_w = self.config.width as f32 / RENDER_SCALE;
+        let avail_right = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 8.0;
+        self.input_scroll = (raw_caret - avail_right).max(0.0);
+        // Caret offset is measured unshifted (so set_chip can re-derive it as the
+        // chip animates); the scroll is applied on top.
+        self.caret_offset = raw_caret - left;
+        self.caret_base_x = raw_caret - self.input_scroll;
     }
 
     /// Set the mode chip: `label` (scope name) + its fixed `width` (logical px).
@@ -746,8 +849,8 @@ impl Renderer {
         // positions here are `logical * RENDER_SCALE`.
         self.chip_text_left = (CHIP_LEFT + (width - text_w) * 0.5) * RENDER_SCALE;
         self.input_left = (CHIP_LEFT + width + CHIP_GAP) * RENDER_SCALE;
-        // Keep the caret glued to the (moving) input left edge.
-        self.caret_base_x = self.input_left / RENDER_SCALE + self.caret_offset;
+        // Keep the caret glued to the (moving) input left edge, minus any scroll.
+        self.caret_base_x = self.input_left / RENDER_SCALE + self.caret_offset - self.input_scroll;
         self.write_uniforms();
     }
 
@@ -784,6 +887,13 @@ impl Renderer {
     /// clears it, restoring the normal row title).
     pub fn set_answer(&mut self, text: Option<&str>) {
         self.has_answer = text.is_some();
+        // Wrap a very long number so the card grows downward instead of clipping
+        // it. Wrap width = the answer area (left pad → before the copy button),
+        // in buffer units (rendered at RENDER_SCALE); matches the render clip.
+        let wrap_w = ((self.config.width as f32 - 98.0) / RENDER_SCALE).max(1.0);
+        self.answer_buffer.set_size(Some(wrap_w), Some(160.0));
+        self.answer_buffer
+            .set_wrap(glyphon::cosmic_text::Wrap::Glyph);
         self.answer_buffer.set_text(
             text.unwrap_or(""),
             &Attrs::new().family(Family::Name("Inter")),
@@ -792,6 +902,44 @@ impl Renderer {
         );
         self.answer_buffer
             .shape_until_scroll(&mut self.font_system, false);
+        // Measure the wrapped line count → how much taller the card must be.
+        self.answer_lines = self.answer_buffer.layout_runs().count().max(1);
+        self.recompute_calc_grow();
+    }
+
+    /// Recompute the calculator card's downward growth from the wrapped line
+    /// counts of the expression and the answer, and push it to the shader.
+    /// Extra expression lines and extra answer lines each add their line height,
+    /// plus a little bottom slack so the answer isn't clipped.
+    fn recompute_calc_grow(&mut self) {
+        self.calc_grow = if self.has_answer {
+            (self.expr_lines.saturating_sub(1)) as f32 * (CALC_EXPR_FONT + 3.0)
+                + (self.answer_lines.saturating_sub(1)) as f32 * (ANSWER_FONT + 4.0)
+                + 1.0
+        } else {
+            0.0
+        };
+        self.write_uniforms();
+    }
+
+    /// Set the small "expr =" line drawn above the big calculator answer
+    /// (`None` clears it).
+    pub fn set_calc_expr(&mut self, text: Option<&str>) {
+        self.has_calc_expr = text.is_some();
+        // Wrap at the same width as the answer (left pad → before the copy
+        // button) so a long expression flows onto more lines instead of clipping.
+        let wrap_w = ((self.config.width as f32 - 98.0) / RENDER_SCALE).max(1.0);
+        self.calc_expr_buffer.set_size(Some(wrap_w), Some(160.0));
+        self.calc_expr_buffer.set_text(
+            text.unwrap_or(""),
+            &Attrs::new().family(Family::Name("Inter")),
+            Shaping::Advanced,
+            None,
+        );
+        self.calc_expr_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+        self.expr_lines = self.calc_expr_buffer.layout_runs().count().max(1);
+        self.recompute_calc_grow();
     }
 
     /// Set the mode highlight: `pos` is the fractional segment index (animated),
@@ -858,9 +1006,42 @@ impl Renderer {
             self.content_scale_x,
             self.content_scale_y,
             self.content_fade,
+            self.separator_top,
+            self.hide_bar_divider,
+            self.sb_track_top,
+            self.copy_hover,
+            self.calc_grow,
+            self.hover_top,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+    }
+
+    /// Set the mouse-hover row highlight top (logical px, scroll-adjusted), or
+    /// `None` to clear it.
+    pub fn set_hover(&mut self, top: Option<f32>) {
+        self.hover_top = top.unwrap_or(0.0);
+        self.write_uniforms();
+    }
+
+    /// Calculator card downward growth (logical px) needed for the current
+    /// answer, so the caller can size the panel to match.
+    pub fn calc_grow(&self) -> f32 {
+        self.calc_grow
+    }
+
+    /// Set whether the calculator copy button is hovered (brightens it).
+    pub fn set_copy_hover(&mut self, hover: bool) {
+        self.copy_hover = if hover { 1.0 } else { 0.0 };
+        self.write_uniforms();
+    }
+
+    /// Set the browse-section separator line position (logical px), or `None`
+    /// to hide it. Drawn as a thin rule like the search-row divider.
+    pub fn set_separator(&mut self, top: Option<f32>, hide_bar_divider: bool) {
+        self.separator_top = top.unwrap_or(0.0);
+        self.hide_bar_divider = if hide_bar_divider { 1.0 } else { 0.0 };
+        self.write_uniforms();
     }
 
     /// Set the open-flourish uniforms: sub-pixel content scale per axis and the
@@ -899,9 +1080,10 @@ impl Renderer {
     }
 
     /// Set the scrollbar thumb geometry (logical px); height <= 0 hides it.
-    pub fn set_scrollbar(&mut self, top: f32, height: f32) {
+    pub fn set_scrollbar(&mut self, top: f32, height: f32, track_top: f32) {
         self.scrollbar_top = top;
         self.scrollbar_height = height;
+        self.sb_track_top = track_top;
         self.write_uniforms();
     }
 
@@ -962,6 +1144,25 @@ impl Renderer {
                     let row_top = RESULTS_TOP + NAME_DY - scroll_shift;
                     let row_adv = ROW_H * RENDER_SCALE; // physical per-row advance
                     let title_right = (self.config.width as f32 - 92.0 * RENDER_SCALE) as i32;
+                    // Input scroll + clip: the query text shifts left by
+                    // `input_scroll` when long and is clipped to the input area
+                    // (between the chip and the mode buttons) so it never runs
+                    // under the buttons. The caret follows via `caret_base_x`.
+                    let q_left = self.input_left - self.input_scroll * RENDER_SCALE;
+                    let q_bounds_left = self.input_left as i32;
+                    let bar_w = self.config.width as f32 / RENDER_SCALE;
+                    let input_right = ((bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 6.0)
+                        * RENDER_SCALE) as i32;
+                    // Calculator answer/expression clip: stop before the copy
+                    // button on the card's right so big numbers don't overlap it,
+                    // and at the card's bottom edge so a low-sitting answer can't
+                    // poke out under the plate.
+                    let calc_right = self.config.width as i32 - 64;
+                    let calc_bottom = ((RESULTS_TOP + 55.5 + self.calc_grow) * RENDER_SCALE) as i32;
+                    // The answer sits below the (possibly wrapped) expression line.
+                    let calc_answer_top = RESULTS_TOP
+                        + 40.0
+                        + (self.expr_lines.saturating_sub(1)) as f32 * (CALC_EXPR_FONT + 3.0);
                     // Spawn fade: scale every text alpha by the open-flourish
                     // opacity (1.0 = solid). Colored icons fade via `compose`.
                     let cf = self.content_fade.clamp(0.0, 1.0);
@@ -972,13 +1173,13 @@ impl Renderer {
                         // Soft drop shadow: same text, dark, offset down.
                         TextArea {
                             buffer: &self.text_buffer,
-                            left: self.input_left,
+                            left: q_left,
                             top: TEXT_TOP + 1.5,
                             scale: RENDER_SCALE,
                             bounds: TextBounds {
-                                left: 0,
+                                left: q_bounds_left,
                                 top: 0,
-                                right: self.config.width as i32,
+                                right: input_right,
                                 bottom: self.config.height as i32,
                             },
                             default_color: fade(TextColor::rgba(0, 0, 0, 90)),
@@ -987,13 +1188,13 @@ impl Renderer {
                         // Main text on top.
                         TextArea {
                             buffer: &self.text_buffer,
-                            left: self.input_left,
+                            left: q_left,
                             top: TEXT_TOP,
                             scale: RENDER_SCALE,
                             bounds: TextBounds {
-                                left: 0,
+                                left: q_bounds_left,
                                 top: 0,
-                                right: self.config.width as i32,
+                                right: input_right,
                                 bottom: self.config.height as i32,
                             },
                             default_color: fade(self.text_color),
@@ -1068,17 +1269,32 @@ impl Renderer {
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             custom_glyphs: &self.mode_glyphs,
                         },
-                        // Big calculator answer over the first row (empty otherwise).
+                        // Small "expr =" line above the answer (empty otherwise).
                         TextArea {
-                            buffer: &self.answer_buffer,
-                            left: RESULT_LEFT,
-                            top: RESULTS_TOP + 24.0,
+                            buffer: &self.calc_expr_buffer,
+                            left: CALC_LEFT,
+                            top: RESULTS_TOP + 22.0,
                             scale: RENDER_SCALE,
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
-                                right: self.config.width as i32,
-                                bottom: self.config.height as i32,
+                                right: calc_right,
+                                bottom: calc_bottom,
+                            },
+                            default_color: fade(TextColor::rgba(255, 255, 255, 225)),
+                            custom_glyphs: &[],
+                        },
+                        // Big calculator answer over the first row (empty otherwise).
+                        TextArea {
+                            buffer: &self.answer_buffer,
+                            left: CALC_LEFT,
+                            top: calc_answer_top,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: 0,
+                                top: 0,
+                                right: calc_right,
+                                bottom: calc_bottom,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             custom_glyphs: &[],

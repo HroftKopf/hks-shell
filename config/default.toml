@@ -35,3 +35,11 @@ edge_alpha_scale = 0.7
 border_width = 10.0
 # Top-left highlight strength (0 = none).
 highlight_strength = 0.03
+# Continuous ("squircle") corner smoothing. 0 = the classic circular arc; higher
+# values make the corner leave the straight edge earlier and curve continuously
+# (the inflated/oval Spotlight look) without changing the element's size. Set all
+# to 0 to restore the old plain rounded rectangles. Values are size-independent.
+corner_smoothing = 0.6         # outer launcher panel (stays fairly rectangular)
+corner_smoothing_row = 0.7     # selected-result plate (softer, more elongated)
+corner_smoothing_card = 0.8    # calculator card (most pronounced oval corners)
+corner_smoothing_small = 0.4   # chips, mode segments, icon tiles, caret, scrollbar
