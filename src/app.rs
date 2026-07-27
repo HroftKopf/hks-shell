@@ -560,6 +560,13 @@ impl App {
             }
             Keysym::Return | Keysym::KP_Enter => {
                 if let Some(result) = self.results.get(self.selected).cloned() {
+                    // A directory-completion row fills the query and keeps the
+                    // launcher open instead of activating/closing.
+                    if let Action::Fill { text } = &result.action {
+                        let text = text.clone();
+                        self.fill_query(text);
+                        return;
+                    }
                     crate::search::record(&result);
                     result.action.run();
                 }
@@ -929,10 +936,24 @@ impl App {
         if result.source == ResultSource::Calculator && !self.over_copy_button(dx, dy) {
             return;
         }
+        // A directory-completion row fills the query and keeps the launcher open.
+        if let Action::Fill { text } = &result.action {
+            let text = text.clone();
+            self.fill_query(text);
+            return;
+        }
         self.selected = idx;
         crate::search::record(&result);
         result.action.run();
         self.hide();
+    }
+
+    /// Replace the query with `text`, move the cursor to the end, and re-run the
+    /// search — used by directory-completion (`Action::Fill`) rows.
+    fn fill_query(&mut self, text: String) {
+        self.query = text;
+        self.cursor = self.query.len();
+        self.on_query_changed();
     }
 
     /// Whether design-space point `(dx, dy)` is over the calculator card's copy

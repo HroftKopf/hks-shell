@@ -1,12 +1,16 @@
-//! File provider: indexes files under `$HOME` on a background thread at
-//! startup, then matches file-mode queries by name (fuzzy) and an optional
-//! extension filter. The walk skips hidden dirs and known noise dirs and is
-//! capped, so it stays fast and bounded.
+//! File provider: indexes files (and their directories) under `$HOME` on a
+//! background thread at startup, then matches file-mode queries by name (fuzzy)
+//! with an optional `.ext` filter and an optional `in:<dir>` directory scope.
+//! The walk skips hidden dirs and known noise dirs and is capped, so it stays
+//! fast and bounded.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::{Action, Mode, ProviderId, ResultSource, SearchProvider, SearchRequest, SearchResult};
+use super::{
+    Action, Mode, ProviderId, ResultSource, Scope, SearchProvider, SearchRequest, SearchResult,
+};
 
 /// Directory names never descended into (relative to any parent).
 const SKIP_DIRS: &[&str] = &["node_modules", "target", "__pycache__", "venv", ".venv"];
@@ -18,6 +22,9 @@ const MAX_FILES: usize = 100_000;
 /// Keeping this small avoids cloning thousands of paths on every keystroke.
 const MAX_RESULTS: usize = 25;
 
+/// Most directory completions offered for an `in:<partial>` query.
+const MAX_DIR_SUGGESTIONS: usize = 8;
+
 struct FileEntry {
     /// Original file name (shown in the result row).
     name: String,
@@ -28,11 +35,65 @@ struct FileEntry {
     path: PathBuf,
 }
 
+/// An indexed directory — used to resolve/validate `in:` scopes and to offer
+/// completions while the user types one. Existence checks go through
+/// [`Index::dir_set`]; this only needs the home-relative path for matching.
+struct DirEntry {
+    /// Path relative to `$HOME` for display + matching (e.g. `Projects/hks-shell`).
+    rel: String,
+    rel_lower: String,
+}
+
 /// Shared, background-filled index.
 #[derive(Default)]
 struct Index {
     ready: bool,
     entries: Vec<FileEntry>,
+    dirs: Vec<DirEntry>,
+    /// Exact directory paths, for O(1) `in:` existence checks without touching
+    /// the filesystem on every keystroke.
+    dir_set: HashSet<PathBuf>,
+}
+
+impl Index {
+    /// Whether `dir` is a known (indexed) directory.
+    fn has_dir(&self, dir: &Path) -> bool {
+        self.dir_set.contains(dir)
+    }
+
+    /// Directory completions for a partial `in:<partial>` path, best first.
+    fn suggest_dirs(&self, partial: &str) -> Vec<SearchResult> {
+        // Match against the home-relative path; tolerate a typed `~/` / `~`.
+        let needle = partial
+            .strip_prefix("~/")
+            .or_else(|| partial.strip_prefix('~'))
+            .unwrap_or(partial)
+            .to_ascii_lowercase();
+
+        let mut scored: Vec<(i64, &DirEntry)> = self
+            .dirs
+            .iter()
+            .filter_map(|d| {
+                if needle.is_empty() {
+                    // Offer shallow top-level directories first.
+                    return Some((-(d.rel.matches('/').count() as i64) * 100, d));
+                }
+                let pos = d.rel_lower.find(&needle)?;
+                let last = d.rel_lower.rsplit('/').next().unwrap_or(&d.rel_lower);
+                // Prefer a match in the last component, matches that start early,
+                // and shallower directories; break ties alphabetically (via idx).
+                let mut score = 1000 - pos as i64 - d.rel.matches('/').count() as i64 * 30;
+                if last.starts_with(&needle) {
+                    score += 500;
+                }
+                Some((score, d))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.rel_lower.cmp(&b.1.rel_lower)));
+        scored.truncate(MAX_DIR_SUGGESTIONS);
+
+        scored.into_iter().map(|(_, d)| dir_suggestion(d)).collect()
+    }
 }
 
 pub struct FileProvider {
@@ -60,6 +121,32 @@ fn indexing_row() -> SearchResult {
         icon: Some("filetype:document".to_string()),
         score: i64::MAX,
         action: Action::None,
+    }
+}
+
+/// A single non-selectable row shown when an `in:<dir>` scope names a directory
+/// that isn't in the index — so we never silently fall back to a full search.
+fn dir_not_found_row() -> SearchResult {
+    SearchResult::info("Directory not found", Some("filetype:mode-files"))
+}
+
+/// A directory-completion row: activating it fills the query with the finished
+/// `in:<dir>` scope (quoted when it contains spaces) plus a trailing space.
+fn dir_suggestion(dir: &DirEntry) -> SearchResult {
+    let display = format!("~/{}", dir.rel);
+    let fill = if dir.rel.contains(' ') {
+        format!("in:\"{display}\" ")
+    } else {
+        format!("in:{display} ")
+    };
+    SearchResult {
+        id: None,
+        source: ResultSource::DirectorySuggestion,
+        title: display,
+        subtitle: None,
+        icon: Some("filetype:mode-files".to_string()),
+        score: 0,
+        action: Action::Fill { text: fill },
     }
 }
 
@@ -100,15 +187,29 @@ impl SearchProvider for FileProvider {
     }
 
     fn search(&self, request: &SearchRequest) -> Vec<SearchResult> {
-        let extension = request.extension.as_ref();
-        let term = &request.term;
-
         let index = self.index.lock().unwrap();
         if !index.ready {
             return vec![indexing_row()];
         }
 
-        let needle = term.to_ascii_lowercase();
+        // Directory-scope handling.
+        let scope_dir: Option<&Path> = match &request.scope {
+            // Still typing `in:<partial>` → offer directory completions instead
+            // of file matches.
+            Scope::Suggest(partial) => return index.suggest_dirs(partial),
+            // A committed scope must name a known directory, else a single info
+            // row — never a full $HOME search.
+            Scope::In(dir) => {
+                if !index.has_dir(dir) {
+                    return vec![dir_not_found_row()];
+                }
+                Some(dir.as_path())
+            }
+            Scope::None => None,
+        };
+
+        let extension = request.extension.as_ref();
+        let needle = request.term.to_ascii_lowercase();
 
         // Score cheaply first, keeping only indices — then build SearchResults
         // (which clone paths/strings) for the top handful, not every match.
@@ -117,13 +218,19 @@ impl SearchProvider for FileProvider {
             .iter()
             .enumerate()
             .filter_map(|(i, entry)| {
+                // `starts_with` is component-wise and purely in-memory (no fs).
+                if let Some(dir) = scope_dir {
+                    if !entry.path.starts_with(dir) {
+                        return None;
+                    }
+                }
                 if let Some(ext) = extension {
                     if &entry.ext != ext {
                         return None;
                     }
                 }
                 let score = if needle.is_empty() {
-                    // Extension-only query: rank shorter names first.
+                    // Extension-only / bare-scope query: rank shorter names first.
                     -(entry.name_lower.len() as i64)
                 } else {
                     subsequence_score(&entry.name_lower, &needle)?
@@ -172,13 +279,17 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
     Some(score * 100 - first.unwrap_or(0) as i64 * 2 - haystack.len() as i64)
 }
 
-/// Walk `$HOME` depth-first (explicit stack), collecting regular files. Skips
-/// hidden entries, symlinks (not followed → no loops), and `SKIP_DIRS`.
+/// Walk `$HOME` depth-first (explicit stack), collecting regular files and the
+/// directories they live in. Skips hidden entries, symlinks (not followed → no
+/// loops), and `SKIP_DIRS`.
 fn build_index(index: &Arc<Mutex<Index>>) {
     let mut entries = Vec::new();
+    let mut dirs = Vec::new();
+    let mut dir_set = HashSet::new();
 
     if let Ok(home) = std::env::var("HOME") {
-        let mut stack = vec![PathBuf::from(home)];
+        let home = PathBuf::from(home);
+        let mut stack = vec![home.clone()];
         'walk: while let Some(dir) = stack.pop() {
             let Ok(read_dir) = std::fs::read_dir(&dir) else {
                 continue;
@@ -196,6 +307,14 @@ fn build_index(index: &Arc<Mutex<Index>>) {
                 let path = dir_entry.path();
                 if file_type.is_dir() {
                     if !SKIP_DIRS.contains(&name.as_str()) {
+                        // Record the directory (for `in:` scope + completions),
+                        // then descend into it.
+                        if let Ok(rel) = path.strip_prefix(&home) {
+                            let rel = rel.to_string_lossy().into_owned();
+                            let rel_lower = rel.to_ascii_lowercase();
+                            dirs.push(DirEntry { rel, rel_lower });
+                            dir_set.insert(path.clone());
+                        }
                         stack.push(path);
                     }
                 } else if file_type.is_file() {
@@ -216,10 +335,14 @@ fn build_index(index: &Arc<Mutex<Index>>) {
                 }
             }
         }
+        // The home directory itself is a valid `in:~` scope.
+        dir_set.insert(home);
     }
 
     let mut guard = index.lock().unwrap();
     guard.entries = entries;
+    guard.dirs = dirs;
+    guard.dir_set = dir_set;
     guard.ready = true;
 }
 

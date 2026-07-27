@@ -5,11 +5,13 @@
 mod calc;
 mod desktop;
 mod files;
+mod query;
 mod ranking;
 mod recent;
 
 pub use desktop::DesktopAppProvider;
 pub use files::FileProvider;
+pub use query::{Scope, SearchRequest};
 pub use recent::record;
 
 use crate::clipboard;
@@ -79,68 +81,6 @@ impl Mode {
     pub fn placeholder(self) -> &'static str {
         "Search"
     }
-}
-
-/// A parsed query handed to every provider. Providers key off `mode`/`term`
-/// (and, from Stage 4, `directory_scope`) and ignore what they don't serve.
-/// Replaces the old per-mode `Query` enum so a single request can fan out to
-/// several providers at once (the All mode).
-pub struct SearchRequest {
-    pub mode: Mode,
-    /// The raw input, untrimmed (kept for context; most providers use `term`).
-    pub raw: String,
-    /// The cleaned search term: the `.ext` filter (and, later, the `in:` scope)
-    /// stripped out.
-    pub term: String,
-    /// `.ext` extension filter for file matching (lowercase, no dot).
-    pub extension: Option<String>,
-    /// Directory scope from `in:…` (Stage 4); `None` = the whole index.
-    pub directory_scope: Option<PathBuf>,
-    /// True when the input is empty — providers may return a browse listing.
-    pub browse: bool,
-}
-
-impl SearchRequest {
-    /// Build a request from the active mode and the raw text.
-    pub fn build(mode: Mode, raw: &str) -> SearchRequest {
-        let text = raw.trim();
-        // Only file-serving scopes interpret a leading `.ext` as a filter; an
-        // app query starting with a dot is just a literal term.
-        let (extension, term) = match mode {
-            Mode::Files | Mode::All => split_extension(text),
-            _ => (None, text.to_string()),
-        };
-        SearchRequest {
-            mode,
-            raw: raw.to_string(),
-            term,
-            extension,
-            directory_scope: None,
-            browse: text.is_empty(),
-        }
-    }
-
-    /// Whether this request is specific enough to run a normal search —
-    /// otherwise the caller shows a browse listing or an empty list (an empty
-    /// term with no extension filter would match everything).
-    fn wants_results(&self) -> bool {
-        !self.term.is_empty() || self.extension.is_some()
-    }
-}
-
-/// If `body` starts with a `.ext` token, split it into `(extension, rest)`;
-/// otherwise `(None, body)`. The extension is lowercased and dot-stripped.
-fn split_extension(body: &str) -> (Option<String>, String) {
-    let body = body.trim();
-    if let Some(rest) = body.strip_prefix('.') {
-        let mut parts = rest.splitn(2, char::is_whitespace);
-        let ext = parts.next().unwrap_or("");
-        let term = parts.next().unwrap_or("").trim().to_string();
-        if !ext.is_empty() {
-            return (Some(ext.to_ascii_lowercase()), term);
-        }
-    }
-    (None, body.to_string())
 }
 
 /// Which provider/source produced a result. Drives the kind label on the right
@@ -236,6 +176,9 @@ pub enum Action {
     Open { path: PathBuf },
     /// Copy text to the Wayland clipboard (`wl-copy`).
     Copy { text: String },
+    /// Replace the query text with `text` (e.g. completing an `in:<dir>` scope)
+    /// and keep the launcher open. Handled in `App`, never via [`Action::run`].
+    Fill { text: String },
     /// No-op: an informational row (e.g. "Indexing…") that can't be activated.
     None,
 }
@@ -255,7 +198,9 @@ impl Action {
                 }
             }
             Action::Copy { text } => crate::clipboard::set(text),
-            Action::None => {}
+            // Fill mutates launcher state (query/cursor); App intercepts it
+            // before ever calling `run`, so this arm is unreachable in practice.
+            Action::Fill { .. } | Action::None => {}
         }
     }
 }
@@ -340,16 +285,21 @@ impl Search {
         if !request.wants_results() {
             return Vec::new();
         }
+        // A directory scope (`in:<dir>`) is inherently a file search — restrict
+        // the fan-out to the file provider and drop clipboard, so apps/clips
+        // don't clutter a directory-scoped query.
+        let scoped = !matches!(request.scope, Scope::None);
         // Fan out to every provider that serves this mode (one provider for a
         // scoped mode; all of them for All), then rank the combined list.
         let mut results: Vec<SearchResult> = self
             .providers
             .iter()
             .filter(|provider| provider.supports(mode))
+            .filter(|provider| !scoped || provider.id() == ProviderId::Files)
             .flat_map(|provider| provider.search(&request))
             .collect();
         // In the All scope, clipboard matches join the same ranked list.
-        if matches!(mode, Mode::All) {
+        if matches!(mode, Mode::All) && !scoped {
             results.extend(clipboard::matches(clipboard, &request.term, 5));
         }
         ranking::combine(results, &request)
