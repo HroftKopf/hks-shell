@@ -568,7 +568,7 @@ impl App {
             }
             Keysym::Return | Keysym::KP_Enter => {
                 if let Some(result) = self.results.get(self.selected).cloned() {
-                    crate::search::record(&result);
+                    self.record_activation(&result);
                     result.action.run();
                 }
                 self.hide();
@@ -951,9 +951,23 @@ impl App {
             return;
         }
         self.selected = idx;
-        crate::search::record(&result);
+        self.record_activation(&result);
         result.action.run();
         self.hide();
+    }
+
+    /// Record an activation into both the recent-apps history (browse) and the
+    /// personal usage store (query-affinity + frecency ranking). Only App/File
+    /// results persist usage; clipboard/calculator have no stable id.
+    fn record_activation(&mut self, result: &SearchResult) {
+        crate::search::record(result);
+        if result.source.persists_usage() {
+            if let Some(id) = &result.id {
+                let term = SearchRequest::build(self.mode, &self.query).term;
+                let id = id.clone();
+                self.search.record_usage(&id, &term);
+            }
+        }
     }
 
     /// Replace the query with `text`, move the cursor to the end, and re-run the

@@ -8,6 +8,7 @@ mod files;
 mod query;
 mod ranking;
 mod recent;
+mod usage;
 
 pub use desktop::DesktopAppProvider;
 pub use files::FileProvider;
@@ -87,7 +88,7 @@ impl Mode {
 /// Which provider/source produced a result. Drives the kind label on the right
 /// and (later) how ranking and the usage store treat the row. Renderer/behaviour
 /// keys off this, never off the `icon`/`title` strings.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ResultSource {
     App,
     FileName,
@@ -238,6 +239,8 @@ pub trait SearchProvider {
 /// Aggregates providers and ranks their combined results.
 pub struct Search {
     providers: Vec<Box<dyn SearchProvider>>,
+    /// Personal usage stats (frecency + query affinity) folded into ranking.
+    usage: usage::UsageStore,
 }
 
 impl Search {
@@ -247,6 +250,7 @@ impl Search {
                 Box::new(DesktopAppProvider::load()),
                 Box::new(FileProvider::new()),
             ],
+            usage: usage::UsageStore::load(),
         }
     }
 
@@ -298,7 +302,13 @@ impl Search {
         if matches!(mode, Mode::All) && !scoped {
             results.extend(clipboard::matches(clipboard, &request.term, 5));
         }
-        ranking::combine(results, &request)
+        ranking::combine(results, &request, &self.usage)
+    }
+
+    /// Record that the user activated `id` after typing `query` (personal usage
+    /// ranking). Clipboard/calculator rows have no id and aren't persisted.
+    pub fn record_usage(&mut self, id: &str, query: &str) {
+        self.usage.record(id, query);
     }
 
     /// Empty-query browse listing for `mode`: the mode's recent items, then a
