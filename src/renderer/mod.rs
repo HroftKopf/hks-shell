@@ -313,6 +313,10 @@ pub struct Renderer {
     text_atlas: TextAtlas,
     text_renderer: TextRenderer,
     text_buffer: Buffer,
+    /// Inline `in:<dir>` completion drawn dim, right after the query text.
+    ghost_buffer: Buffer,
+    /// Logical width of the current query text, so the ghost starts at its end.
+    query_line_w: f32,
     results_buffer: Buffer,
     subs_buffer: Buffer,
     icon_anchor: Buffer,
@@ -452,6 +456,10 @@ impl Renderer {
         // horizontally (see set_text) instead of wrapping onto a second line.
         text_buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
         text_buffer.shape_until_scroll(&mut font_system, false);
+        let mut ghost_buffer = Buffer::new(&mut font_system, Metrics::new(FONT_SIZE, LINE_HEIGHT));
+        ghost_buffer.set_size(Some(width as f32), Some(height as f32));
+        ghost_buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
+        ghost_buffer.shape_until_scroll(&mut font_system, false);
         let mut results_buffer = Buffer::new(&mut font_system, Metrics::new(RESULT_FONT, ROW_H));
         results_buffer.set_size(Some(width as f32), Some(height as f32));
         results_buffer.shape_until_scroll(&mut font_system, false);
@@ -629,6 +637,8 @@ impl Renderer {
             text_atlas,
             text_renderer,
             text_buffer,
+            ghost_buffer,
+            query_line_w: 0.0,
             results_buffer,
             subs_buffer,
             icon_anchor,
@@ -826,6 +836,21 @@ impl Renderer {
         // chip animates); the scroll is applied on top.
         self.caret_offset = raw_caret - left;
         self.caret_base_x = raw_caret - self.input_scroll;
+        // Where the inline ghost completion begins (end of the query text).
+        self.query_line_w = if placeholder { 0.0 } else { line_w() };
+    }
+
+    /// Set the inline `in:<dir>` completion shown dim after the query (empty
+    /// string clears it). Positioned in `render` at the end of the query text.
+    pub fn set_ghost(&mut self, tail: &str) {
+        self.ghost_buffer.set_text(
+            tail,
+            &Attrs::new().family(Family::Name("Inter")),
+            Shaping::Advanced,
+            None,
+        );
+        self.ghost_buffer
+            .shape_until_scroll(&mut self.font_system, false);
     }
 
     /// Set the mode chip: `label` (scope name) + its fixed `width` (logical px).
@@ -1198,6 +1223,21 @@ impl Renderer {
                                 bottom: self.config.height as i32,
                             },
                             default_color: fade(self.text_color),
+                            custom_glyphs: &[],
+                        },
+                        // Inline `in:<dir>` completion, dim, right after the query.
+                        TextArea {
+                            buffer: &self.ghost_buffer,
+                            left: q_left + self.query_line_w * RENDER_SCALE,
+                            top: TEXT_TOP,
+                            scale: RENDER_SCALE,
+                            bounds: TextBounds {
+                                left: q_bounds_left,
+                                top: 0,
+                                right: input_right,
+                                bottom: self.config.height as i32,
+                            },
+                            default_color: fade(TextColor::rgba(255, 255, 255, 90)),
                             custom_glyphs: &[],
                         },
                         // Mode chip label (centered). Rendered twice with a small

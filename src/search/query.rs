@@ -123,7 +123,8 @@ fn parse_scope(text: &str) -> (Scope, String) {
 /// `~`/`~/x` → `$HOME`; a relative path → under `$HOME`; an absolute path is
 /// kept as-is. No filesystem access and no symlink resolution (`canonicalize`
 /// would touch disk and fail on paths that don't exist or aren't reachable).
-fn resolve_scope(raw: &str) -> PathBuf {
+/// Shared with the file provider's directory completion.
+pub(super) fn resolve_scope(raw: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let expanded: PathBuf = if raw == "~" {
         home.clone().unwrap_or_default()

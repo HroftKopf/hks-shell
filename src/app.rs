@@ -35,7 +35,7 @@ use wayland_protocols::wp::viewporter::client::{
 
 use crate::config::Config;
 use crate::renderer::{BAR_H, GlassParams, IconCache, RESULTS_TOP, ROW_H, Renderer};
-use crate::search::{Action, Mode, ResultSource, Search, SearchResult};
+use crate::search::{Action, Mode, ResultSource, Scope, Search, SearchRequest, SearchResult};
 
 /// Max result rows shown (scroll comes later).
 const MAX_ROWS: usize = 10;
@@ -281,6 +281,12 @@ pub struct App {
     /// independent of the keyboard selection. `None` = not over a hoverable row.
     hovered_row: Option<usize>,
 
+    /// Inline `in:<dir>` completion. `ghost_tail` is the dim suffix drawn after
+    /// the query; `ghost_accept` is the full query text `→` (at line end) fills
+    /// in. Both cleared when no completion applies.
+    ghost_tail: String,
+    ghost_accept: Option<String>,
+
     /// List stagger-reveal: rows fade in one after another, but ONLY for the
     /// first list shown after the launcher opens. `revealing` gates the running
     /// animation; `reveal_armed` (set on show, consumed on the first list) makes
@@ -379,6 +385,8 @@ impl App {
             dirty: false,
             copy_hover: false,
             hovered_row: None,
+            ghost_tail: String::new(),
+            ghost_accept: None,
             panel_anim: Instant::now(),
             revealing: false,
             reveal_anim: Instant::now(),
@@ -560,13 +568,6 @@ impl App {
             }
             Keysym::Return | Keysym::KP_Enter => {
                 if let Some(result) = self.results.get(self.selected).cloned() {
-                    // A directory-completion row fills the query and keeps the
-                    // launcher open instead of activating/closing.
-                    if let Action::Fill { text } = &result.action {
-                        let text = text.clone();
-                        self.fill_query(text);
-                        return;
-                    }
                     crate::search::record(&result);
                     result.action.run();
                 }
@@ -584,7 +585,17 @@ impl App {
                 }
             }
             Keysym::Left => self.move_cursor(-1),
-            Keysym::Right => self.move_cursor(1),
+            Keysym::Right => {
+                // At the end of the line, → accepts the inline `in:` completion
+                // (fish-style); otherwise it just moves the cursor.
+                if self.cursor == self.query.len() {
+                    if let Some(accept) = self.ghost_accept.take() {
+                        self.fill_query(accept);
+                        return;
+                    }
+                }
+                self.move_cursor(1);
+            }
             Keysym::Home => self.set_cursor(0),
             Keysym::End => self.set_cursor(self.query.len()),
             // Cycle the search scope, Spotlight style; keep the typed query.
@@ -631,6 +642,9 @@ impl App {
         }
         self.cursor = pos;
         self.caret_clock = Instant::now();
+        // The inline `in:` ghost only shows with the caret at the end of the
+        // line, so recompute it whenever the caret moves.
+        self.update_ghost();
         self.refresh();
     }
 
@@ -936,12 +950,6 @@ impl App {
         if result.source == ResultSource::Calculator && !self.over_copy_button(dx, dy) {
             return;
         }
-        // A directory-completion row fills the query and keeps the launcher open.
-        if let Action::Fill { text } = &result.action {
-            let text = text.clone();
-            self.fill_query(text);
-            return;
-        }
         self.selected = idx;
         crate::search::record(&result);
         result.action.run();
@@ -949,11 +957,46 @@ impl App {
     }
 
     /// Replace the query with `text`, move the cursor to the end, and re-run the
-    /// search — used by directory-completion (`Action::Fill`) rows.
+    /// search — used to accept an inline `in:` completion.
     fn fill_query(&mut self, text: String) {
         self.query = text;
         self.cursor = self.query.len();
         self.on_query_changed();
+    }
+
+    /// Recompute the inline `in:<dir>` completion for the current query. Sets
+    /// `ghost_tail` (dim suffix shown after the query) and `ghost_accept` (the
+    /// full text `→` fills in), or clears both when no completion applies. Only
+    /// active in file-searching modes with the caret at the end of the line.
+    fn update_ghost(&mut self) {
+        self.ghost_tail = String::new();
+        self.ghost_accept = None;
+        if !matches!(self.mode, Mode::All | Mode::Files) || self.cursor != self.query.len() {
+            return;
+        }
+        let Scope::Suggest(partial) = SearchRequest::build(self.mode, &self.query).scope else {
+            return;
+        };
+        let Some(full) = crate::search::complete_dir(&partial) else {
+            return;
+        };
+        // `complete_dir` extends `partial`; the ghost is the added suffix. (A
+        // case-insensitive match may not extend it verbatim → no ghost then.)
+        let Some(tail) = full.strip_prefix(partial.as_str()) else {
+            return;
+        };
+        if tail.is_empty() {
+            return;
+        }
+        self.ghost_tail = tail.to_string();
+        // Accept drills one level: keep it a still-typing scope (trailing "/")
+        // so → can be pressed again; a space then commits the scope. Quote paths
+        // with spaces (reopen the quote so it stays in the "typing" state).
+        self.ghost_accept = Some(if full.contains(' ') {
+            format!("in:\"{full}/")
+        } else {
+            format!("in:{full}/")
+        });
     }
 
     /// Whether design-space point `(dx, dy)` is over the calculator card's copy
@@ -1062,6 +1105,13 @@ impl App {
         if let Some(calc_row) = crate::search::calc_auto(q) {
             return vec![calc_row];
         }
+        // While typing an `in:<dir>` scope, the inline ghost handles completion —
+        // no result rows (and no "No results"); the panel stays a bar.
+        if matches!(self.mode, Mode::All | Mode::Files)
+            && matches!(SearchRequest::build(self.mode, q).scope, Scope::Suggest(_))
+        {
+            return Vec::new();
+        }
         let mut results = if q.is_empty() {
             // Useful empty state (all modes): recent items, a separator, then
             // everything else in the mode. Not the same as `/all`.
@@ -1087,6 +1137,7 @@ impl App {
         // fight — otherwise the list stretches horizontally as it expands.
         self.end_intro();
         self.cursor = self.cursor.min(self.query.len());
+        self.update_ghost();
         let mut new_results = self.compute_results();
         // The browse separator is a marker, not a real row: record where it sits
         // (the divider draws on that row boundary) and drop it so it takes no
@@ -1592,6 +1643,7 @@ impl App {
         let sel_grow = self.sel_grow;
         let reveal_t = self.reveal_t();
         let cursor = self.cursor.min(text.len());
+        let ghost_tail = self.ghost_tail.clone();
         if let Some(ui) = self.ui.as_mut() {
             if let Some(renderer) = ui.renderer.as_mut() {
                 // Set the reveal time first so set_results composes row icons at
@@ -1599,6 +1651,7 @@ impl App {
                 renderer.apply_reveal(reveal_t);
                 renderer.set_sel_grow(sel_grow);
                 renderer.set_text(&text, placeholder, cursor);
+                renderer.set_ghost(&ghost_tail);
                 renderer.set_mode_highlight(mode_pos, 0.0);
                 renderer.set_chip(mode_chip_label, mode_chip_width);
                 renderer.set_hints(&hints, &sel_hints);

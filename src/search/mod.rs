@@ -11,6 +11,7 @@ mod recent;
 
 pub use desktop::DesktopAppProvider;
 pub use files::FileProvider;
+pub(crate) use files::complete_dir;
 pub use query::{Scope, SearchRequest};
 pub use recent::record;
 
@@ -176,9 +177,6 @@ pub enum Action {
     Open { path: PathBuf },
     /// Copy text to the Wayland clipboard (`wl-copy`).
     Copy { text: String },
-    /// Replace the query text with `text` (e.g. completing an `in:<dir>` scope)
-    /// and keep the launcher open. Handled in `App`, never via [`Action::run`].
-    Fill { text: String },
     /// No-op: an informational row (e.g. "Indexing…") that can't be activated.
     None,
 }
@@ -198,9 +196,7 @@ impl Action {
                 }
             }
             Action::Copy { text } => crate::clipboard::set(text),
-            // Fill mutates launcher state (query/cursor); App intercepts it
-            // before ever calling `run`, so this arm is unreachable in practice.
-            Action::Fill { .. } | Action::None => {}
+            Action::None => {}
         }
     }
 }
