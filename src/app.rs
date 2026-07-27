@@ -1487,7 +1487,6 @@ impl App {
             self.hovered_row
                 .filter(|&i| i != self.selected && i < rows.len())
         };
-        let hovered = if rows.len() > 2 { Some(2) } else { hovered }; // TEMP screenshot
         let hints: Vec<String> = rows
             .iter()
             .enumerate()
