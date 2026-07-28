@@ -5,31 +5,41 @@ rendered as frosted glass. Runs as a persistent daemon and toggles on a hotkey
 (`Mod+R`).
 
 <p align="center">
-  <img src="docs/launcher-search.png" width="720" alt="hks-shell launcher — search bar">
+  <img src="docs/launcher-idle.png" width="760" alt="hks-shell launcher — frosted-glass search bar over the desktop">
 </p>
 
 ## Features
 
 - **App launcher** — fuzzy search over `.desktop` entries with per-type icons.
-- **Files mode** — Tab-switch to search files instead of apps.
+- **Files mode** — search files instead of apps; scope a search to a directory
+  with `in:` (e.g. `in:~/.config/`).
 - **Clipboard history** — recent clipboard entries (`wlr-data-control`).
-- **Slash commands** — `/all` (everything in scope), `/r` (recently used),
-  `/c` (calculator, e.g. `/c 2*(3+4)`).
-- **GPU-rendered glass UI** — wgpu/Vulkan, segmented mode selector, smooth
-  open/scroll animations.
+- **Inline calculator** — type an expression (e.g. `2-2`) to get the result,
+  `Enter` copies it.
+- **Personal ranking** — frequently used results float to the top.
+- **Mode selector** — the segmented control switches scope: everything, apps,
+  files, or clipboard.
+- **GPU-rendered glass UI** — wgpu/Vulkan, smooth open/scroll animations.
 
 ## Screenshots
 
-**App search** — results with icons, `Enter` to open:
+**Unified results** — apps and files together, ranked by relevance and personal
+usage; `↵` opens the selection:
 
 <p align="center">
-  <img src="docs/launcher-apps.png" width="720" alt="hks-shell — app search results">
+  <img src="docs/launcher-results.png" width="760" alt="hks-shell — mixed app and file results with type labels">
 </p>
 
-**Command palette** — type `/` to see available commands:
+**Inline calculator** — type an expression and press `Enter` to copy the answer:
 
 <p align="center">
-  <img src="docs/launcher-commands.png" width="720" alt="hks-shell — slash command palette">
+  <img src="docs/calculator.png" width="760" alt="hks-shell — inline calculator showing 2-2 = 0">
+</p>
+
+**Scoped file search** — narrow a query to a directory with `in:`:
+
+<p align="center">
+  <img src="docs/files-scope.png" width="760" alt="hks-shell — file search scoped to ~/.config/ with in:">
 </p>
 
 ## Build & run
