@@ -1,111 +1,57 @@
 // hks-shell — required Niri configuration fragment
 // ============================================================================
-// The liquid-glass optics (blur / refraction / chromatic aberration / shadow)
-// are rendered by the COMPOSITOR, not by the hks-shell client. The client only
-// draws a translucent alpha-mask (shape + tint + rim) into an SHM/GPU buffer;
-// everything below is what turns that mask into liquid glass.
+// The frosted-glass backdrop behind the launcher (blur + corner clip + drop
+// shadow) is rendered by the COMPOSITOR, not by the hks-shell client. The
+// client only draws a translucent alpha-mask (shape + tint + rim); everything
+// below is what turns that mask into frosted glass.
 //
-// This requires the niri-glass compositor fork (see README):
-//   https://github.com/zaroutt/Niri-glass
+// These are all STOCK niri features (validated against niri 26.04) — no
+// compositor fork required. This fragment holds only the path-independent
+// visual config; it is meant to be `include`d from your personal Niri config.
+// `install.sh` adds that `include` line for you, along with the path-dependent
+// launcher wiring (spawn-at-startup + the Mod+R bind), which it writes directly
+// into your config.kdl since those carry your checkout path.
 //
-// USAGE: include this file from your personal Niri config, e.g.:
+// If you wire it up by hand instead:
 //   include "/absolute/path/to/hks-shell/config/niri/hks-shell.kdl"
 // and REMOVE any inline `blur { }` / `layer-rule { match namespace="^hks-shell$" }`
 // blocks from your personal config so they don't conflict/duplicate.
 //
-// Values here mirror the current tuned prototype. Most are hot-reloaded by Niri
-// on save; only shader-source changes in the fork need a rebuild.
+// Every value here hot-reloads when Niri reloads its config — tune freely.
 // ============================================================================
 
-// ── Launcher: hidden daemon at login + hotkey to toggle ─────────────────────
-// (Replace /home/hks/hks-shell with your checkout path.)
-//
-// The DAEMON creates the GPU surface, so on NixOS it needs the dev-shell's
-// runtime libs (libwayland, Vulkan) — start it through nix-shell (slow only
-// once, at login). `--daemon` keeps it hidden so it doesn't grab the keyboard
-// until you toggle it. The single process keeps the app/file index warm, so
-// opening is instant after the first launch.
-spawn-at-startup "sh" "-c" "cd /home/hks/hks-shell && exec nix-shell --run './target/debug/hks-shell --daemon'"
-
-// The HOTKEY calls the raw binary directly — its toggle path returns before it
-// touches Wayland, so it needs no special env and stays instant. Add this line
-// to your EXISTING `binds { }` block (Niri won't accept a second binds block):
-//
-//   Mod+R hotkey-overlay-title="Launcher" { spawn "/home/hks/hks-shell/target/debug/hks-shell"; }
-//
-// (Mod+R = Win+R. Niri's default config may bind Mod+R to
-// switch-preset-column-width — remove/replace that line so it doesn't clash.)
-//
-// Once the Nix package wraps the binary this simplifies to
-//   spawn-at-startup "hks-shell" "--daemon"
-//   Mod+R { spawn "hks-shell"; }
-
 // Global blur strength — shared by every background-effect (the layer-rule
-// below sets `blur true`, which uses these passes).
+// below sets `blur true`, which uses these passes). Higher passes/offset =
+// stronger, softer blur.
 blur {
-    passes 3
-    offset 2
-    noise 0.053
-    saturation 1.0
+    passes 4
+    offset 3
 }
 
 layer-rule {
     match namespace="^hks-shell$"
 
-    // MUST match the client's drawn corner radius (GlassStyle.radius in the
-    // client). Niri clips the surface geometry to this rounded rect; anything
-    // the client draws outside it is cut before the effect is applied.
-    geometry-corner-radius 40
+    // MUST match the client's drawn corner radius (glass.corner_radius in
+    // config/default.toml — shipped as 25). Niri clips the surface geometry to
+    // this rounded rect; anything the client draws outside it is cut before the
+    // effect is applied.
+    geometry-corner-radius 25
 
-    // Soft drop shadow under the object (ref: Apple liquid glass control center).
+    // Soft drop shadow under the panel (ref: Apple control-center glass).
     // Compositor-drawn outside the silhouette — it cannot live in the client
-    // SHM buffer because the plate's straight sides touch the buffer edge.
-    // draw-behind-window intentionally OFF: the glass is translucent, so
-    // drawing behind it would darken the background through the surface.
+    // buffer because the plate's straight sides touch the buffer edge.
     shadow {
         on
-        softness 26
-        spread 0
-        offset x=0 y=10
-        color "#00000055"
+        softness 34
+        spread 1
+        offset x=0 y=9
+        color "#00000066"
     }
 
     background-effect {
+        // Frosted background blur (uses the global `blur { }` passes above).
         blur true
+        // xray = sample the wallpaper-only backdrop instead of live windows.
         xray false
-        noise 0.009
-        saturation 1.0
-
-        liquid-glass {
-            // Refraction magnitude near the edge (~px of background displacement).
-            refraction-strength 10
-            // Lower = wider refraction zone.
-            power-factor 1
-            refraction-power 20
-            physical-refraction 0.5
-
-            // Convex-lens dome. 0 = flat (edge-only), higher = magnifier bulge.
-            lens-distortion 0
-
-            // Width of the refraction band (live knob). ~0.15 ≈ 93px.
-            edge-thickness 0.015
-            edge-padding 0
-            edge-lighting 0.5
-
-            // Edge rim/glow brightness.
-            glow-weight 1.3
-
-            brightness 1
-            contrast 1.0
-            saturation 0.8
-            vibrancy 0.01
-
-            adaptive-dim 0.1
-            adaptive-boost 0
-
-            // Chromatic aberration at the edge. 0.15 ≈ thin glassy fringe,
-            // higher approaches a prismatic rainbow.
-            fringing 0.5
-        }
     }
 }

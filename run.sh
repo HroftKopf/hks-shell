@@ -13,8 +13,10 @@
 # Usage:  run.sh [--daemon]      (any args are forwarded to the binary)
 set -euo pipefail
 
-REPO="/home/hks/hks-shell"
-BIN="$REPO/target/debug/hks-shell"
+# Resolve the repo from this script's own location, so the wrapper is portable
+# (install.sh, the niri spawn line, and the Mod+R bind all just call run.sh).
+REPO="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+BIN="$REPO/target/release/hks-shell"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/hks-shell"
 CACHE="$CACHE_DIR/ld_library_path"
 
