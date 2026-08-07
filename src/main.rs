@@ -12,7 +12,6 @@ use wayland_client::{Connection, globals::registry_queue_init, protocol::wl_comp
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
-use std::io::Read;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
@@ -25,15 +24,22 @@ fn main() {
     // (the hotkey) toggles a running daemon, or becomes one and shows.
     let start_hidden = std::env::args().any(|arg| arg == "--daemon");
 
-    if start_hidden {
-        if ipc::daemon_alive() {
-            return; // already running
+    // Claim the daemon role atomically (bind-first; see ipc::try_become_daemon).
+    // If a live daemon already owns the socket, a bare launch (the hotkey) tells
+    // it to toggle, while `--daemon` (spawn-at-startup) just exits.
+    let listener = match ipc::try_become_daemon() {
+        Ok(Some(listener)) => listener,
+        Ok(None) => {
+            if !start_hidden {
+                ipc::send_toggle();
+            }
+            return;
         }
-    } else if ipc::send_toggle() {
-        return; // told the running daemon to toggle
-    }
-
-    let listener = ipc::bind_listener().expect("failed to bind the hks-shell socket");
+        Err(err) => {
+            eprintln!("hks-shell: failed to bind the IPC socket: {err}");
+            return;
+        }
+    };
 
     let connection =
         Connection::connect_to_env().expect("failed to connect to the Wayland compositor");
@@ -137,11 +143,13 @@ fn main() {
         app.tick_reveal();
         app.tick_intro();
 
-        // Drain toggle requests (each connection = one hotkey press).
+        // Drain toggle requests (each connection = one hotkey press). We never
+        // read from the stream: `accept()` does NOT inherit the listener's
+        // O_NONBLOCK, so a blocking `read` here would let any client that
+        // connects without writing freeze the whole UI thread. One connection
+        // simply *is* one toggle; the stream is dropped immediately.
         if sock_ready {
-            while let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 16];
-                let _ = stream.read(&mut buf);
+            while let Ok((_stream, _)) = listener.accept() {
                 app.toggle(&queue_handle);
             }
         }
