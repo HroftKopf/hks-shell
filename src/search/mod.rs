@@ -323,9 +323,15 @@ impl Search {
     }
 
     /// Record that the user activated `id` after typing `query` (personal usage
-    /// ranking). Clipboard/calculator rows have no id and aren't persisted.
+    /// ranking). Clipboard/calculator rows have no id and aren't persisted. Only
+    /// updates memory; call [`flush_usage`](Self::flush_usage) to persist.
     pub fn record_usage(&mut self, id: &str, query: &str) {
         self.usage.record(id, query);
+    }
+
+    /// Persist any pending usage changes (called from the idle event-loop tick).
+    pub fn flush_usage(&mut self) {
+        self.usage.flush();
     }
 
     /// Empty-query browse listing for `mode`: the mode's recent items, then a

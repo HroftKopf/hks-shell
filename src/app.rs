@@ -574,8 +574,10 @@ impl App {
                     if !result.is_selectable() {
                         return;
                     }
-                    self.record_activation(&result);
+                    // Launch first, then bookkeep: recording (usage + recent)
+                    // must never sit between the keypress and the app starting.
                     result.action.run();
+                    self.record_activation(&result);
                     self.hide();
                 }
             }
@@ -885,6 +887,13 @@ impl App {
 
     /// Poll the system clipboard (throttled) and prepend new text to the
     /// in-memory history. Refreshes live if the clipboard mode is showing.
+    /// Persist any pending personal-usage changes. Driven from the idle tick so
+    /// disk I/O stays off the Enter → launch path (it's a no-op unless a recent
+    /// activation left the store dirty).
+    pub fn flush_usage(&mut self) {
+        self.search.flush_usage();
+    }
+
     pub fn tick_clipboard(&mut self) {
         if self.clipboard_poll_at.elapsed() < Duration::from_millis(1000) {
             return;
@@ -957,8 +966,9 @@ impl App {
             return;
         }
         self.selected = idx;
-        self.record_activation(&result);
+        // Launch first, then bookkeep (see the keyboard path).
         result.action.run();
+        self.record_activation(&result);
         self.hide();
     }
 

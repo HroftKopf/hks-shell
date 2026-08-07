@@ -47,6 +47,9 @@ struct ResultUsage {
 #[derive(Default)]
 pub struct UsageStore {
     results: HashMap<String, ResultUsage>,
+    /// Set when in-memory stats have changed but not yet been persisted; the
+    /// event loop calls [`flush`](Self::flush) off the activation hot path.
+    dirty: bool,
 }
 
 impl UsageStore {
@@ -97,14 +100,25 @@ impl UsageStore {
         store
     }
 
-    /// Record an activation of `id` for `query` (raw; normalised here), then
-    /// persist. No-op for an empty id.
+    /// Record an activation of `id` for `query` (raw; normalised here). Only the
+    /// in-memory stats are touched and a dirty flag is set — persistence happens
+    /// later via [`flush`](Self::flush), so pressing Enter never blocks on disk
+    /// I/O before the chosen app launches. No-op for an empty id.
     pub fn record(&mut self, id: &str, query: &str) {
         if id.is_empty() {
             return;
         }
         self.record_at(id, query, now());
-        self.save();
+        self.dirty = true;
+    }
+
+    /// Persist pending changes if any (temp file + rename). Called from the idle
+    /// event-loop tick, off the activation hot path.
+    pub fn flush(&mut self) {
+        if self.dirty {
+            self.save();
+            self.dirty = false;
+        }
     }
 
     /// Update the in-memory stats without persisting (timestamp injectable for
