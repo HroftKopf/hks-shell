@@ -26,6 +26,10 @@ pub enum Scope {
 /// A parsed query handed to every provider. Providers key off `mode`/`term`/
 /// `scope` and ignore what they don't serve. Replaces the old per-mode `Query`
 /// enum so a single request can fan out to several providers at once (All mode).
+// `mode`, `raw` and `browse` are part of the request model providers may key
+// off, but the current provider set only reads `term`/`extension`/`scope`; keep
+// them for context and future providers rather than dropping fields.
+#[allow(dead_code)]
 pub struct SearchRequest {
     pub mode: Mode,
     /// The raw input, untrimmed (kept for context; most providers use `term`).

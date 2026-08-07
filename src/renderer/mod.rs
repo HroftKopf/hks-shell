@@ -670,8 +670,8 @@ impl Renderer {
         let bar_w = self.config.width as f32 / RENDER_SCALE; // logical
         let control_left = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W;
         self.mode_glyphs.clear();
-        for i in 0..MODE_COUNT {
-            let Some(base) = self.icon_id(MODE_ICONS[i]) else {
+        for (i, &icon) in MODE_ICONS.iter().enumerate().take(MODE_COUNT) {
+            let Some(base) = self.icon_id(icon) else {
                 continue;
             };
             // Faded by the spawn opacity (1.0 = solid); the colored icon's alpha

@@ -204,15 +204,15 @@ fn score_entries(
         .enumerate()
         .filter_map(|(i, entry)| {
             // `starts_with` is component-wise and purely in-memory (no fs).
-            if let Some(dir) = scope {
-                if !entry.path.starts_with(dir) {
-                    return None;
-                }
+            if let Some(dir) = scope
+                && !entry.path.starts_with(dir)
+            {
+                return None;
             }
-            if let Some(ext) = extension {
-                if entry.ext != ext {
-                    return None;
-                }
+            if let Some(ext) = extension
+                && entry.ext != ext
+            {
+                return None;
             }
             let score = if needle.is_empty() {
                 -(entry.name_lower.len() as i64)
@@ -222,7 +222,7 @@ fn score_entries(
             Some((score, i))
         })
         .collect();
-    scored.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_unstable_by_key(|&(score, _)| std::cmp::Reverse(score));
     scored.truncate(MAX_RESULTS);
     scored
         .into_iter()

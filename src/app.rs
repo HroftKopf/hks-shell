@@ -323,6 +323,9 @@ pub struct App {
 }
 
 impl App {
+    // The launcher wires several Wayland globals plus search/config through the
+    // constructor; grouping them into a struct would only move the noise around.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         registry_state: RegistryState,
         seat_state: SeatState,
@@ -439,10 +442,10 @@ impl App {
         self.vertical_anchor = config.launcher.vertical_anchor.clamp(0.0, 1.0);
 
         let glass_params = self.glass_params;
-        if let Some(ui) = self.ui.as_mut() {
-            if let Some(renderer) = ui.renderer.as_mut() {
-                renderer.set_glass_params(glass_params);
-            }
+        if let Some(ui) = self.ui.as_mut()
+            && let Some(renderer) = ui.renderer.as_mut()
+        {
+            renderer.set_glass_params(glass_params);
         }
     }
 
@@ -596,11 +599,11 @@ impl App {
             Keysym::Right => {
                 // At the end of the line, → accepts the inline `in:` completion
                 // (fish-style); otherwise it just moves the cursor.
-                if self.cursor == self.query.len() {
-                    if let Some(accept) = self.ghost_accept.take() {
-                        self.fill_query(accept);
-                        return;
-                    }
+                if self.cursor == self.query.len()
+                    && let Some(accept) = self.ghost_accept.take()
+                {
+                    self.fill_query(accept);
+                    return;
                 }
                 self.move_cursor(1);
             }
@@ -613,12 +616,13 @@ impl App {
             Keysym::BackSpace => self.delete_back(),
             Keysym::Delete => self.delete_forward(),
             _ => {
-                if let Some(text) = &event.utf8 {
-                    if !text.is_empty() && !text.chars().any(char::is_control) {
-                        self.query.insert_str(self.cursor, text);
-                        self.cursor += text.len();
-                        self.on_query_changed();
-                    }
+                if let Some(text) = &event.utf8
+                    && !text.is_empty()
+                    && !text.chars().any(char::is_control)
+                {
+                    self.query.insert_str(self.cursor, text);
+                    self.cursor += text.len();
+                    self.on_query_changed();
                 }
             }
         }
@@ -768,10 +772,10 @@ impl App {
         } else {
             self.reveal_anim.elapsed().as_secs_f32()
         };
-        if let Some(ui) = self.ui.as_mut() {
-            if let Some(renderer) = ui.renderer.as_mut() {
-                renderer.apply_reveal(rt);
-            }
+        if let Some(ui) = self.ui.as_mut()
+            && let Some(renderer) = ui.renderer.as_mut()
+        {
+            renderer.apply_reveal(rt);
         }
         self.dirty = true;
         if done {
@@ -876,11 +880,11 @@ impl App {
         let pos = self.mode_pos;
         let chip_w = self.chip_pos;
         let label = self.mode.label();
-        if let Some(ui) = self.ui.as_mut() {
-            if let Some(renderer) = ui.renderer.as_mut() {
-                renderer.set_mode_highlight(pos, stretch);
-                renderer.set_chip(label, chip_w);
-            }
+        if let Some(ui) = self.ui.as_mut()
+            && let Some(renderer) = ui.renderer.as_mut()
+        {
+            renderer.set_mode_highlight(pos, stretch);
+            renderer.set_chip(label, chip_w);
         }
         self.dirty = true;
     }
@@ -977,12 +981,12 @@ impl App {
     /// results persist usage; clipboard/calculator have no stable id.
     fn record_activation(&mut self, result: &SearchResult) {
         crate::search::record(result);
-        if result.source.persists_usage() {
-            if let Some(id) = &result.id {
-                let term = SearchRequest::build(self.mode, &self.query).term;
-                let id = id.clone();
-                self.search.record_usage(&id, &term);
-            }
+        if result.source.persists_usage()
+            && let Some(id) = &result.id
+        {
+            let term = SearchRequest::build(self.mode, &self.query).term;
+            let id = id.clone();
+            self.search.record_usage(&id, &term);
         }
     }
 
@@ -1256,10 +1260,10 @@ impl App {
             return;
         }
         self.last_caret_alpha = alpha;
-        if let Some(ui) = self.ui.as_mut() {
-            if let Some(renderer) = ui.renderer.as_mut() {
-                renderer.set_caret_alpha(alpha);
-            }
+        if let Some(ui) = self.ui.as_mut()
+            && let Some(renderer) = ui.renderer.as_mut()
+        {
+            renderer.set_caret_alpha(alpha);
         }
         self.dirty = true;
     }
@@ -1325,7 +1329,7 @@ impl App {
     /// On-screen size offset of the open flourish, in on-screen px:
     /// `(extra width, extra height)`. `ceil` so the integer surface is always
     /// >= the exact float target; the sub-pixel remainder is applied in-buffer
-    /// (`intro_content_scale`), which needs content to sit inside the surface.
+    /// > (`intro_content_scale`), which needs content to sit inside the surface.
     fn intro_offset(&self) -> (i32, i32) {
         let Some((wf, hf)) = self.intro_target() else {
             return (0, 0);
@@ -1674,36 +1678,36 @@ impl App {
         let reveal_t = self.reveal_t();
         let cursor = self.cursor.min(text.len());
         let ghost_tail = self.ghost_tail.clone();
-        if let Some(ui) = self.ui.as_mut() {
-            if let Some(renderer) = ui.renderer.as_mut() {
-                // Set the reveal time first so set_results composes row icons at
-                // the right opacity and render() fades the row text to match.
-                renderer.apply_reveal(reveal_t);
-                renderer.set_sel_grow(sel_grow);
-                renderer.set_text(&text, placeholder, cursor);
-                renderer.set_ghost(&ghost_tail);
-                renderer.set_mode_highlight(mode_pos, 0.0);
-                renderer.set_chip(mode_chip_label, mode_chip_width);
-                renderer.set_hints(&hints, &sel_hints);
-                renderer.set_answer(big_answer.as_deref());
-                renderer.set_calc_expr(calc_expr.as_deref());
-                // With a calc field the search-row divider drops to below it
-                // (drawn as the separator), so hide the one under the bar.
-                renderer.set_separator(separator_y, big_answer.is_some());
-                renderer.set_scroll_offset(self.scroll_px);
-                renderer.set_results(
-                    &titles,
-                    &subtitles,
-                    &icons,
-                    self.mode == Mode::Clipboard,
-                    emphasize,
-                    self.selected,
-                );
-                renderer.set_selection(selection);
-                renderer.set_hover(hover_top);
-                renderer.set_caret_alpha(caret);
-                renderer.set_scrollbar(sb_top, sb_h, sb_track_top);
-            }
+        if let Some(ui) = self.ui.as_mut()
+            && let Some(renderer) = ui.renderer.as_mut()
+        {
+            // Set the reveal time first so set_results composes row icons at
+            // the right opacity and render() fades the row text to match.
+            renderer.apply_reveal(reveal_t);
+            renderer.set_sel_grow(sel_grow);
+            renderer.set_text(&text, placeholder, cursor);
+            renderer.set_ghost(&ghost_tail);
+            renderer.set_mode_highlight(mode_pos, 0.0);
+            renderer.set_chip(mode_chip_label, mode_chip_width);
+            renderer.set_hints(&hints, &sel_hints);
+            renderer.set_answer(big_answer.as_deref());
+            renderer.set_calc_expr(calc_expr.as_deref());
+            // With a calc field the search-row divider drops to below it
+            // (drawn as the separator), so hide the one under the bar.
+            renderer.set_separator(separator_y, big_answer.is_some());
+            renderer.set_scroll_offset(self.scroll_px);
+            renderer.set_results(
+                &titles,
+                &subtitles,
+                &icons,
+                self.mode == Mode::Clipboard,
+                emphasize,
+                self.selected,
+            );
+            renderer.set_selection(selection);
+            renderer.set_hover(hover_top);
+            renderer.set_caret_alpha(caret);
+            renderer.set_scrollbar(sb_top, sb_h, sb_track_top);
         }
         self.dirty = true;
     }
@@ -1818,15 +1822,15 @@ impl SeatHandler for App {
         _seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Pointer {
-            if let Some(pointer) = self.pointer.take() {
-                pointer.release();
-            }
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
         }
-        if capability == Capability::Keyboard {
-            if let Some(keyboard) = self.keyboard.take() {
-                keyboard.release();
-            }
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
         }
     }
 

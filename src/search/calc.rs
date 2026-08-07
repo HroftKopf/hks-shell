@@ -169,7 +169,11 @@ mod tests {
     #[test]
     fn tiny_value_is_not_shown_or_copied_as_zero() {
         let v = 1e-12;
-        assert_ne!(super::display_number(v), "0", "display must not collapse to 0");
+        assert_ne!(
+            super::display_number(v),
+            "0",
+            "display must not collapse to 0"
+        );
         // The copied text must round-trip back to the exact value.
         assert_eq!(super::copy_number(v).parse::<f64>().unwrap(), v);
     }

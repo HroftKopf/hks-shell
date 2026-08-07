@@ -88,6 +88,9 @@ impl Mode {
 /// Which provider/source produced a result. Drives the kind label on the right
 /// and (later) how ranking and the usage store treat the row. Renderer/behaviour
 /// keys off this, never off the `icon`/`title` strings.
+// Several variants (FileContent, DirectorySuggestion, Settings) are reserved for
+// providers not yet wired up; they're already routed through ranking/rendering.
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ResultSource {
     App,
@@ -289,7 +292,7 @@ impl Search {
         if matches!(mode, Mode::All) {
             results.extend(clipboard::matches(clipboard, "", 20));
         }
-        results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        results.sort_by_key(|a| a.title.to_lowercase());
         results.truncate(150);
         results
     }

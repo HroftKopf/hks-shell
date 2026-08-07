@@ -162,7 +162,7 @@ impl UsageStore {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.last))
                 .collect();
-            by_last.sort_by(|a, b| b.1.cmp(&a.1));
+            by_last.sort_by_key(|&(_, last)| std::cmp::Reverse(last));
             by_last.truncate(MAX_TRACKED);
             let keep: std::collections::HashSet<String> =
                 by_last.into_iter().map(|(k, _)| k).collect();
@@ -181,11 +181,11 @@ impl UsageStore {
         // dominates; recency decays with age.
         let mut b = FREQ_WEIGHT * (1.0 + r.count as f64).ln()
             + RECENCY_WEIGHT * decay(now.saturating_sub(r.last));
-        if !query.is_empty() {
-            if let Some(q) = r.queries.get(query) {
-                b += QUERY_WEIGHT * (1.0 + q.count as f64).ln()
-                    + QUERY_RECENCY_WEIGHT * decay(now.saturating_sub(q.last));
-            }
+        if !query.is_empty()
+            && let Some(q) = r.queries.get(query)
+        {
+            b += QUERY_WEIGHT * (1.0 + q.count as f64).ln()
+                + QUERY_RECENCY_WEIGHT * decay(now.saturating_sub(q.last));
         }
         b
     }

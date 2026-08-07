@@ -14,6 +14,9 @@ use glyphon::{ContentType, RasterizeCustomGlyphRequest, RasterizedCustomGlyph};
 pub const RESULT_ICON_SIZES: [u32; 2] = [29, 32];
 
 /// A decoded icon source, rasterized on demand at the requested size.
+// The variants differ a lot in size (a parsed SVG tree vs an RGBA bitmap), but
+// there are only a handful of cached sources, so the enum is not boxed.
+#[allow(clippy::large_enum_variant)]
 pub enum IconSource {
     Svg(resvg::usvg::Tree),
     Raster(image::RgbaImage),
@@ -89,7 +92,7 @@ impl IconCache {
         if w == 0 || h == 0 {
             return None;
         }
-        let raw = req.id as u16;
+        let raw = req.id;
         let base = raw / ALPHA_BUCKETS;
         let bucket = raw % ALPHA_BUCKETS;
         let full = self.full_bitmap(base, w, h)?;

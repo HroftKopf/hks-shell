@@ -76,7 +76,11 @@ mod tests {
     /// A unique socket path in the test tempdir (avoids the fixed runtime path).
     fn temp_socket(tag: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("hks-shell-test-{}-{}.sock", tag, std::process::id()));
+        p.push(format!(
+            "hks-shell-test-{}-{}.sock",
+            tag,
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&p);
         p
     }

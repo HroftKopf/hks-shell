@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::renderer::GlassParams;
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub launcher: Launcher,
@@ -46,15 +46,6 @@ pub struct Glass {
     pub corner_smoothing_row: f32,
     pub corner_smoothing_card: f32,
     pub corner_smoothing_small: f32,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            launcher: Launcher::default(),
-            glass: Glass::default(),
-        }
-    }
 }
 
 // These built-in defaults are the single source of truth for the shipped
