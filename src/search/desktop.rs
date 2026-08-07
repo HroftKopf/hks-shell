@@ -10,6 +10,8 @@ use fuzzy_matcher::skim::SkimMatcherV2;
 use super::{Action, Mode, ProviderId, ResultSource, SearchProvider, SearchRequest, SearchResult};
 
 struct AppEntry {
+    /// Stable identity for usage/dedup — the desktop-entry id, not the program.
+    id: String,
     name: String,
     subtitle: Option<String>,
     icon: Option<String>,
@@ -49,6 +51,7 @@ impl DesktopAppProvider {
                 .map(|c| c.into_owned());
 
             apps.push(AppEntry {
+                id: app_id(&entry),
                 name: name.into_owned(),
                 subtitle,
                 icon: entry.icon().map(str::to_string),
@@ -67,6 +70,14 @@ impl DesktopAppProvider {
 /// The current desktop environments from `$XDG_CURRENT_DESKTOP` (a colon-
 /// separated list, e.g. `GNOME` or `niri`), used to evaluate `OnlyShowIn` /
 /// `NotShowIn`. Empty when the variable is unset.
+/// Stable identity for usage ranking / browse dedup: the desktop-entry id
+/// (e.g. `app:org.mozilla.firefox`), NOT the executable. Two entries that launch
+/// the same binary — Firefox vs Firefox Private Browsing, or two profiles —
+/// have distinct desktop ids and must stay distinct here.
+fn app_id(entry: &DesktopEntry) -> String {
+    format!("app:{}", entry.appid)
+}
+
 fn current_desktops() -> Vec<String> {
     std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
@@ -135,9 +146,7 @@ impl DesktopAppProvider {
     /// Build a result row for `app` with the given match score.
     fn row(&self, app: &AppEntry, score: i64) -> SearchResult {
         SearchResult {
-            // Stable identity for usage ranking: the launched program is stable
-            // across localisations of the display name.
-            id: Some(format!("app:{}", app.program)),
+            id: Some(app.id.clone()),
             source: ResultSource::App,
             title: app.name.clone(),
             subtitle: app.subtitle.clone(),
@@ -186,8 +195,22 @@ impl SearchProvider for DesktopAppProvider {
 
 #[cfg(test)]
 mod tests {
-    use super::{executable_exists, parse_program_args, should_list};
+    use super::{app_id, executable_exists, parse_program_args, should_list};
     use freedesktop_desktop_entry::DesktopEntry;
+
+    #[test]
+    fn id_is_desktop_id_not_executable() {
+        // Same binary, different desktop entries → distinct ids for usage/dedup.
+        let ff = entry_with(&["Type=Application", "Name=Firefox", "Exec=firefox"]);
+        assert_eq!(app_id(&ff), "app:org.test.App");
+        let private = DesktopEntry::from_str(
+            "/apps/org.test.AppPrivate.desktop",
+            "[Desktop Entry]\nType=Application\nName=Private\nExec=firefox\n",
+            None::<&[&str]>,
+        )
+        .unwrap();
+        assert_ne!(app_id(&ff), app_id(&private));
+    }
 
     /// Build a minimal in-memory desktop entry with the given `Exec=` line.
     fn entry(exec: &str) -> DesktopEntry {
