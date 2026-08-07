@@ -568,10 +568,16 @@ impl App {
             }
             Keysym::Return | Keysym::KP_Enter => {
                 if let Some(result) = self.results.get(self.selected).cloned() {
+                    // Match the pointer path: never activate (or dismiss on) a
+                    // non-selectable row — "Indexing…", "No results",
+                    // "Directory not found" and section separators do nothing.
+                    if !result.is_selectable() {
+                        return;
+                    }
                     self.record_activation(&result);
                     result.action.run();
+                    self.hide();
                 }
-                self.hide();
             }
             Keysym::Up => self.move_selection(-1),
             Keysym::Down => {
