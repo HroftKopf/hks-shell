@@ -186,14 +186,31 @@ impl Action {
     pub fn run(&self) {
         match self {
             Action::Launch { program, args } => {
-                // Detached: the launched app outlives the launcher process.
-                if let Err(err) = std::process::Command::new(program).args(args).spawn() {
-                    eprintln!("failed to launch {program}: {err}");
+                // Detached: the launched app outlives the launcher process. Its
+                // std streams are redirected to /dev/null (a GUI app has no use
+                // for our terminal), and the child is handed to the reaper so it
+                // never lingers as a zombie in the long-lived daemon.
+                match std::process::Command::new(program)
+                    .args(args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => crate::reap::reap(child),
+                    Err(err) => eprintln!("failed to launch {program}: {err}"),
                 }
             }
             Action::Open { path } => {
-                if let Err(err) = std::process::Command::new("xdg-open").arg(path).spawn() {
-                    eprintln!("failed to open {}: {err}", path.display());
+                match std::process::Command::new("xdg-open")
+                    .arg(path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => crate::reap::reap(child),
+                    Err(err) => eprintln!("failed to open {}: {err}", path.display()),
                 }
             }
             Action::Copy { text } => crate::clipboard::set(text),

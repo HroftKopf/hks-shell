@@ -2,6 +2,7 @@ mod app;
 mod clipboard;
 mod config;
 mod ipc;
+mod reap;
 mod renderer;
 mod search;
 
