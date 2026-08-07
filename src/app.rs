@@ -29,6 +29,10 @@ use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
     wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
@@ -171,6 +175,12 @@ fn on_screen(design: i32) -> i32 {
     (design as f32 / UI_SCALE).round() as i32
 }
 
+/// The single place a raw `wp_fractional_scale_v1` value (the protocol reports
+/// `scale = numerator / 120`) is converted into a render scale factor.
+fn render_scale_from_preferred(numerator: u32) -> f32 {
+    numerator as f32 / 120.0
+}
+
 /// Everything tied to a single on-screen showing of the launcher: recreated on
 /// show, destroyed on hide. Field order matters for drop: the wgpu renderer
 /// (its surface is bound to the wl_surface) must drop before `layer_surface`,
@@ -178,6 +188,10 @@ fn on_screen(design: i32) -> i32 {
 struct Ui {
     renderer: Option<Renderer>,
     viewport: WpViewport,
+    /// Per-surface fractional-scale object (reports the output's preferred scale).
+    /// `None` if the compositor lacks the protocol. Destroyed explicitly in
+    /// `hide()` before the wl_surface goes away.
+    fractional_scale: Option<WpFractionalScaleV1>,
     layer_surface: LayerSurface,
     surface_width: i32,
     surface_height: i32,
@@ -191,6 +205,15 @@ pub struct App {
     compositor: wl_compositor::WlCompositor,
     layer_shell: LayerShell,
     viewporter: WpViewporter,
+    /// Optional fractional-scale manager (absent → we can't learn the output
+    /// scale and fall back to 1.0). Used to create a per-surface scale object.
+    fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
+    /// Last output scale reported by the compositor (`None` until the first
+    /// `preferred_scale`). Diagnostic-only in step 2.2.1 — not yet fed to render.
+    preferred_scale: Option<f32>,
+    /// Diagnostic: whether the current show has seen its first configure yet, so
+    /// we can log the ordering of `preferred_scale` vs the first `configure`.
+    first_configure_seen: bool,
     /// Persistent icon cache: survives open/close so icons are resolved+decoded
     /// once (per daemon), not on the first query of every open. Pre-warmed.
     icon_cache: Rc<RefCell<IconCache>>,
@@ -333,6 +356,7 @@ impl App {
         layer_shell: LayerShell,
         viewporter: WpViewporter,
         cursor_shape_manager: Option<WpCursorShapeManagerV1>,
+        fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
         search: Search,
         config: Config,
     ) -> Self {
@@ -351,6 +375,9 @@ impl App {
             compositor,
             layer_shell,
             viewporter,
+            fractional_scale_manager,
+            preferred_scale: None,
+            first_configure_seen: false,
             icon_cache,
             glass_params: config.glass_params(),
             surface_width: config.launcher.width.max(120),
@@ -500,6 +527,14 @@ impl App {
         let viewport = self
             .viewporter
             .get_viewport(layer_surface.wl_surface(), queue_handle, ());
+        // Ask the compositor to report this surface's fractional scale. The
+        // preferred_scale event drives `self.preferred_scale`; step 2.2.1 only
+        // logs it — the renderer is untouched here.
+        self.first_configure_seen = false;
+        let fractional_scale = self
+            .fractional_scale_manager
+            .as_ref()
+            .map(|mgr| mgr.get_fractional_scale(layer_surface.wl_surface(), queue_handle, ()));
         // On-screen size is design / UI_SCALE; the renderer still uses design.
         // The intro offset stretches this first frame (buffer stays design-size).
         let (dw, dh) = self.intro_offset();
@@ -521,6 +556,7 @@ impl App {
         self.ui = Some(Ui {
             renderer: None,
             viewport,
+            fractional_scale,
             layer_surface,
             surface_width: width,
             surface_height: open_h,
@@ -536,6 +572,9 @@ impl App {
         self.intro_active = false;
         if let Some(ui) = self.ui.take() {
             ui.viewport.destroy();
+            if let Some(fs) = &ui.fractional_scale {
+                fs.destroy(); // release before the wl_surface goes away
+            }
             // Dropping `ui` destroys the renderer (wgpu surface) before the
             // layer surface (which destroys the wl_surface) — see Ui field order.
         }
@@ -1757,6 +1796,16 @@ impl LayerShellHandler for App {
         _configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        // Diagnostic (2.2.1): log the ordering of the first configure vs the
+        // first preferred_scale, so we know whether the scale is known by the
+        // time the renderer is created — without relying on it as an invariant.
+        if !self.first_configure_seen {
+            self.first_configure_seen = true;
+            eprintln!(
+                "[2.2.1] first configure; preferred_scale so far = {:?}",
+                self.preferred_scale
+            );
+        }
         self.ensure_renderer(connection);
         // Fold in the intro stretch so the destination matches the committed
         // surface size (buffer stays design-size → uniform scale).
@@ -2031,6 +2080,42 @@ impl Dispatch<WpViewport, ()> for App {
         _connection: &Connection,
         _queue_handle: &QueueHandle<Self>,
     ) {
+    }
+}
+
+// The fractional-scale manager carries no events.
+impl Dispatch<WpFractionalScaleManagerV1, ()> for App {
+    fn event(
+        _state: &mut Self,
+        _proxy: &WpFractionalScaleManagerV1,
+        _event: <WpFractionalScaleManagerV1 as Proxy>::Event,
+        _data: &(),
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for App {
+    fn event(
+        state: &mut Self,
+        _proxy: &WpFractionalScaleV1,
+        event: <WpFractionalScaleV1 as Proxy>::Event,
+        _data: &(),
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let render_scale = render_scale_from_preferred(scale);
+            state.preferred_scale = Some(render_scale);
+            // Diagnostic (2.2.1): raw numerator, computed f32, and whether this
+            // arrived before or after the first configure of the current show.
+            eprintln!(
+                "[2.2.1] preferred_scale raw={scale} -> render_scale={render_scale:.4} \
+                 (before_first_configure={})",
+                !state.first_configure_seen
+            );
+        }
     }
 }
 

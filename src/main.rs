@@ -11,6 +11,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{Connection, globals::registry_queue_init, protocol::wl_compositor};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
 use std::os::fd::AsFd;
@@ -63,6 +64,10 @@ fn main() {
     // Absent on compositors without the cursor-shape protocol (cursor unchanged).
     let cursor_shape_manager: Option<WpCursorShapeManagerV1> =
         globals.bind(&queue_handle, 1..=1, ()).ok();
+    // Optional: reports the output's fractional scale so we can render crisply at
+    // any scale. Absent on compositors without the protocol (we fall back to 1.0).
+    let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
+        globals.bind(&queue_handle, 1..=1, ()).ok();
 
     let mut app = App::new(
         registry_state,
@@ -71,6 +76,7 @@ fn main() {
         layer_shell,
         viewporter,
         cursor_shape_manager,
+        fractional_scale_manager,
         search::Search::new(),
         config::Config::load(),
     );
