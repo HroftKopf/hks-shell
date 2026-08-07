@@ -10,14 +10,14 @@ use serde::Deserialize;
 
 use crate::renderer::GlassParams;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub launcher: Launcher,
     pub glass: Glass,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Launcher {
     /// Search-panel width in logical px (height grows with results).
@@ -26,7 +26,7 @@ pub struct Launcher {
     pub vertical_anchor: f32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Glass {
     /// Backdrop tint as `#RRGGBB` (darkens the frost for contrast).
@@ -57,27 +57,30 @@ impl Default for Config {
     }
 }
 
+// These built-in defaults are the single source of truth for the shipped
+// appearance; `config/default.toml` mirrors them value-for-value (the installer
+// copies that file to the user's config). `shipped_config_matches_builtin_defaults`
+// enforces that the two never drift apart again.
 impl Default for Launcher {
     fn default() -> Self {
         Self {
-            width: 630,
-            vertical_anchor: 0.45, // collapsed bar centered vertically (grows down)
+            width: 580,
+            vertical_anchor: 0.45, // just above centre (Spotlight-style), grows down
         }
     }
 }
 
 impl Default for Glass {
     fn default() -> Self {
-        // Glass Launcher spec: dark translucent tint rgba(26,29,35,0.58).
         Self {
-            tint: "#050505".to_string(),
-            opacity: 0.35,
-            corner_radius: 27.5,
-            edge_feather: 2.5,
-            material_fade_width: 16.0,
-            edge_alpha_scale: 1.0,
-            border_width: 1.0,
-            highlight_strength: 0.14, // subtle top inner highlight (spec)
+            tint: "#05050A".to_string(),
+            opacity: 0.30,
+            corner_radius: 25.0, // keep in sync with geometry-corner-radius in the niri fragment
+            edge_feather: 3.5,
+            material_fade_width: 20.0,
+            edge_alpha_scale: 0.7, // <1 leaves a slightly brighter rim
+            border_width: 10.0,
+            highlight_strength: 0.03, // subtle top inner highlight
             corner_smoothing: 0.6,
             corner_smoothing_row: 0.7,
             corner_smoothing_card: 0.8,
@@ -153,7 +156,17 @@ fn parse_hex(hex: &str) -> Option<[f32; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_hex;
+    use super::{Config, parse_hex};
+
+    #[test]
+    fn shipped_config_matches_builtin_defaults() {
+        // The shipped `config/default.toml` must reproduce the built-in look
+        // exactly, so a fresh install (which copies that file) and a missing
+        // config (which falls back to `Config::default`) render identically.
+        let shipped: Config =
+            toml::from_str(include_str!("../config/default.toml")).expect("default.toml parses");
+        assert_eq!(shipped, Config::default());
+    }
 
     #[test]
     fn parses_valid_hex() {
