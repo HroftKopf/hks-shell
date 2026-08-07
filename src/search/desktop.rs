@@ -33,14 +33,11 @@ impl DesktopAppProvider {
             if entry.type_() != Some("Application") || entry.no_display() {
                 continue;
             }
-            let (Some(name), Some(exec)) = (entry.name(&locales), entry.exec()) else {
+            let Some(name) = entry.name(&locales) else {
                 continue;
             };
-
-            // Exec may contain field codes (%U, %f, …); drop them, keep the rest.
-            let mut tokens = exec.split_whitespace().filter(|t| !t.starts_with('%'));
-            let Some(program) = tokens.next() else {
-                continue;
+            let Some((program, args)) = parse_program_args(&entry) else {
+                continue; // missing/blank/invalid Exec
             };
 
             let subtitle = entry
@@ -52,8 +49,8 @@ impl DesktopAppProvider {
                 name: name.into_owned(),
                 subtitle,
                 icon: entry.icon().map(str::to_string),
-                program: program.to_string(),
-                args: tokens.map(str::to_string).collect(),
+                program,
+                args,
             });
         }
 
@@ -62,6 +59,23 @@ impl DesktopAppProvider {
             matcher: SkimMatcherV2::default(),
         }
     }
+}
+
+/// Split an entry's `Exec` into `(program, args)` using the desktop-entry
+/// crate's spec-aware parser rather than a naive whitespace split: it honours a
+/// quoted Exec string and the standard field codes (`%f %F %u %U %i %c %k`,
+/// plus deprecated ones) instead of the old `split_whitespace().filter(!%)`,
+/// which dropped every token merely starting with `%`. Launched without URIs,
+/// so file/URL placeholders expand to nothing. Returns `None` when `Exec` is
+/// missing, empty, or malformed (e.g. an unmatched quote).
+///
+/// (Per-argument quoting and `%%` escaping are a known TODO in the library, so
+/// an argument containing spaces can still be split — but this is strictly more
+/// correct than the hand-rolled version and defers the spec to the crate.)
+fn parse_program_args(entry: &DesktopEntry) -> Option<(String, Vec<String>)> {
+    let mut argv = entry.parse_exec().ok()?.into_iter();
+    let program = argv.next()?;
+    Some((program, argv.collect()))
 }
 
 impl DesktopAppProvider {
@@ -114,5 +128,36 @@ impl SearchProvider for DesktopAppProvider {
                     .map(|score| self.row(app, score))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_program_args;
+    use freedesktop_desktop_entry::DesktopEntry;
+
+    /// Build a minimal in-memory desktop entry with the given `Exec=` line.
+    fn entry(exec: &str) -> DesktopEntry {
+        let input = format!("[Desktop Entry]\nType=Application\nName=Test\nExec={exec}\n");
+        DesktopEntry::from_str("/apps/org.test.App.desktop", &input, None::<&[&str]>).unwrap()
+    }
+
+    #[test]
+    fn drops_url_field_code() {
+        let (program, args) = parse_program_args(&entry("firefox %U")).unwrap();
+        assert_eq!(program, "firefox");
+        assert!(args.is_empty(), "file/URL placeholders expand to nothing");
+    }
+
+    #[test]
+    fn keeps_real_flags_and_drops_file_list() {
+        let (program, args) = parse_program_args(&entry("nautilus --new-window %F")).unwrap();
+        assert_eq!(program, "nautilus");
+        assert_eq!(args, vec!["--new-window".to_string()]);
+    }
+
+    #[test]
+    fn empty_exec_yields_none() {
+        assert!(parse_program_args(&entry("")).is_none());
     }
 }
