@@ -1,6 +1,8 @@
 //! Installed-application provider: indexes `.desktop` files once at startup and
 //! fuzzy-matches the query against application names.
 
+use std::path::Path;
+
 use freedesktop_desktop_entry::{DesktopEntry, Iter, default_paths, get_languages_from_env};
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
@@ -24,13 +26,14 @@ impl DesktopAppProvider {
     /// Read and parse all `.desktop` files from the XDG data dirs once.
     pub fn load() -> Self {
         let locales = get_languages_from_env();
+        let desktops = current_desktops();
         let mut apps = Vec::new();
 
         for path in Iter::new(default_paths()) {
             let Ok(entry) = DesktopEntry::from_path(path, Some(locales.as_slice())) else {
                 continue;
             };
-            if entry.type_() != Some("Application") || entry.no_display() {
+            if !should_list(&entry, &desktops) {
                 continue;
             }
             let Some(name) = entry.name(&locales) else {
@@ -59,6 +62,56 @@ impl DesktopAppProvider {
             matcher: SkimMatcherV2::default(),
         }
     }
+}
+
+/// The current desktop environments from `$XDG_CURRENT_DESKTOP` (a colon-
+/// separated list, e.g. `GNOME` or `niri`), used to evaluate `OnlyShowIn` /
+/// `NotShowIn`. Empty when the variable is unset.
+fn current_desktops() -> Vec<String> {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether an executable named by `TryExec` can be found: an absolute/relative
+/// path must exist as a file, a bare name must resolve on `$PATH`.
+fn executable_exists(name: &str) -> bool {
+    if name.contains('/') {
+        return Path::new(name).is_file();
+    }
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+        .unwrap_or(false)
+}
+
+/// Whether an application entry should be listed, per the desktop-entry spec's
+/// visibility rules: it must be an `Application`, not `NoDisplay`, not `Hidden`
+/// ("deleted"), allowed in the current desktop (`OnlyShowIn` / `NotShowIn` vs
+/// `$XDG_CURRENT_DESKTOP`), and — when `TryExec` is set — have its probe binary
+/// resolvable. The old loader only checked Type and NoDisplay.
+fn should_list(entry: &DesktopEntry, current_desktops: &[String]) -> bool {
+    if entry.type_() != Some("Application") || entry.no_display() || entry.hidden() {
+        return false;
+    }
+    if let Some(only) = entry.only_show_in()
+        && !only.iter().any(|d| current_desktops.iter().any(|c| c == d))
+    {
+        return false; // restricted to desktops we're not running
+    }
+    if let Some(not) = entry.not_show_in()
+        && not.iter().any(|d| current_desktops.iter().any(|c| c == d))
+    {
+        return false; // explicitly excluded from the current desktop
+    }
+    if let Some(try_exec) = entry.try_exec()
+        && !executable_exists(try_exec)
+    {
+        return false; // probe binary not installed
+    }
+    true
 }
 
 /// Split an entry's `Exec` into `(program, args)` using the desktop-entry
@@ -133,13 +186,73 @@ impl SearchProvider for DesktopAppProvider {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_program_args;
+    use super::{executable_exists, parse_program_args, should_list};
     use freedesktop_desktop_entry::DesktopEntry;
 
     /// Build a minimal in-memory desktop entry with the given `Exec=` line.
     fn entry(exec: &str) -> DesktopEntry {
-        let input = format!("[Desktop Entry]\nType=Application\nName=Test\nExec={exec}\n");
+        entry_with(&["Type=Application", "Name=Test", &format!("Exec={exec}")])
+    }
+
+    /// Build an in-memory desktop entry from explicit `Key=Value` lines.
+    fn entry_with(lines: &[&str]) -> DesktopEntry {
+        let input = format!("[Desktop Entry]\n{}\n", lines.join("\n"));
         DesktopEntry::from_str("/apps/org.test.App.desktop", &input, None::<&[&str]>).unwrap()
+    }
+
+    #[test]
+    fn lists_a_plain_application() {
+        assert!(should_list(&entry("app"), &[]));
+    }
+
+    #[test]
+    fn hidden_or_nodisplay_is_not_listed() {
+        assert!(!should_list(
+            &entry_with(&["Type=Application", "Name=T", "Exec=app", "Hidden=true"]),
+            &[]
+        ));
+        assert!(!should_list(
+            &entry_with(&["Type=Application", "Name=T", "Exec=app", "NoDisplay=true"]),
+            &[]
+        ));
+    }
+
+    #[test]
+    fn only_show_in_gates_on_current_desktop() {
+        let e = entry_with(&["Type=Application", "Name=T", "Exec=app", "OnlyShowIn=GNOME"]);
+        assert!(should_list(&e, &["GNOME".to_string()]));
+        assert!(!should_list(&e, &["niri".to_string()]));
+        assert!(
+            !should_list(&e, &[]),
+            "OnlyShowIn hides when desktop unknown"
+        );
+    }
+
+    #[test]
+    fn not_show_in_excludes_current_desktop() {
+        let e = entry_with(&["Type=Application", "Name=T", "Exec=app", "NotShowIn=KDE"]);
+        assert!(!should_list(&e, &["KDE".to_string()]));
+        assert!(should_list(&e, &["niri".to_string()]));
+    }
+
+    #[test]
+    fn try_exec_missing_binary_hides_entry() {
+        let e = entry_with(&[
+            "Type=Application",
+            "Name=T",
+            "Exec=app",
+            "TryExec=this-binary-does-not-exist-zzz",
+        ]);
+        assert!(!should_list(&e, &[]));
+    }
+
+    #[test]
+    fn executable_exists_resolves_absolute_path() {
+        let f = std::env::temp_dir().join(format!("hks-exec-{}", std::process::id()));
+        std::fs::write(&f, b"x").unwrap();
+        assert!(executable_exists(f.to_str().unwrap()));
+        assert!(!executable_exists("/no/such/hks-binary-zzz"));
+        let _ = std::fs::remove_file(&f);
     }
 
     #[test]
