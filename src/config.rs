@@ -136,13 +136,42 @@ pub fn path() -> Option<std::path::PathBuf> {
 }
 
 /// Parse `#RRGGBB` into linear-ish 0..1 components (as the shader consumes them).
+/// Returns `None` on anything malformed — including non-ASCII input: parsing the
+/// whole 6-char string at once (rather than slicing `&hex[0..2]`) avoids
+/// panicking on a multi-byte char that straddles a byte-index boundary.
 fn parse_hex(hex: &str) -> Option<[f32; 3]> {
     let hex = hex.strip_prefix('#').unwrap_or(hex);
-    if hex.len() != 6 {
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    let packed = u32::from_str_radix(hex, 16).ok()?;
+    let r = (packed >> 16) & 0xFF;
+    let g = (packed >> 8) & 0xFF;
+    let b = packed & 0xFF;
     Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex;
+
+    #[test]
+    fn parses_valid_hex() {
+        assert_eq!(parse_hex("#000000"), Some([0.0, 0.0, 0.0]));
+        assert_eq!(parse_hex("ffffff"), Some([1.0, 1.0, 1.0]));
+        let [r, g, b] = parse_hex("#FF8000").unwrap();
+        assert!((r - 1.0).abs() < 1e-6 && (b - 0.0).abs() < 1e-6);
+        assert!((g - 128.0 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejects_malformed_without_panicking() {
+        // 6 bytes but not 6 hex digits, and — crucially — a multi-byte char
+        // ("€" is 3 bytes) so `&hex[0..2]` would have split a char boundary and
+        // panicked under the old slicing implementation.
+        assert_eq!(parse_hex("a€aa"), None); // 1+3+1+1 = 6 bytes
+        assert_eq!(parse_hex("привет"), None);
+        assert_eq!(parse_hex("#12"), None); // too short
+        assert_eq!(parse_hex("gggggg"), None); // non-hex ASCII
+    }
 }
