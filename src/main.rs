@@ -14,6 +14,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1:
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 
+use std::io::Read;
 use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
@@ -150,14 +151,20 @@ fn main() {
         app.tick_reveal();
         app.tick_intro();
 
-        // Drain toggle requests (each connection = one hotkey press). We never
-        // read from the stream: `accept()` does NOT inherit the listener's
-        // O_NONBLOCK, so a blocking `read` here would let any client that
-        // connects without writing freeze the whole UI thread. One connection
-        // simply *is* one toggle; the stream is dropped immediately.
+        // Drain toggle requests. Only a connection that actually sends the
+        // toggle message counts: `ipc::try_become_daemon` probes liveness with a
+        // bare connect + immediate close, which must NOT toggle (that would make
+        // every hotkey press toggle twice — probe + real — a net no-op). A probe
+        // reads as EOF (0 bytes); a real request delivers "toggle". A short read
+        // timeout bounds any client that connects and holds without writing, so
+        // the UI can never be frozen indefinitely (the reason we don't block).
         if sock_ready {
-            while let Ok((_stream, _)) = listener.accept() {
-                app.toggle(&queue_handle);
+            while let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+                let mut buf = [0u8; 16];
+                if matches!(stream.read(&mut buf), Ok(n) if n > 0) {
+                    app.toggle(&queue_handle);
+                }
             }
         }
 
