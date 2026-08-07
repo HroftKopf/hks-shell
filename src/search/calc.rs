@@ -74,26 +74,55 @@ pub fn auto(input: &str) -> Option<SearchResult> {
 
 /// A calculator answer row: big number as the title (the renderer shows it
 /// large), the expression as the subtitle; Enter copies just the number.
+///
+/// Display and clipboard text are deliberately different: the UI gets a compact,
+/// readable form, while the clipboard gets an exact round-trippable value — a
+/// fixed 10-decimal display would render e.g. `1e-12` as `0`, and copying that
+/// would silently lose the result.
 fn answer_row(expr: &str, value: f64) -> SearchResult {
-    let text = format_number(value);
     SearchResult {
         id: None,
         source: ResultSource::Calculator,
-        title: text.clone(),
+        title: display_number(value),
         subtitle: Some(format!("{} =", expr.trim())),
         icon: None,      // the calc field has its own plate, no row icon
         score: i64::MAX, // always first
-        action: Action::Copy { text },
+        action: Action::Copy {
+            text: copy_number(value),
+        },
     }
 }
 
-/// Format a result: integers without a decimal point, otherwise trimmed.
-fn format_number(value: f64) -> String {
+/// Readable representation for the UI: integers without a decimal point, normal
+/// magnitudes as trimmed fixed-point, and very small / very large magnitudes in
+/// compact scientific notation so a non-zero result is never shown as `0`.
+fn display_number(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
     if value.fract() == 0.0 && value.abs() < 1e15 {
         return format!("{}", value as i64);
     }
-    let s = format!("{value:.10}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
+    let abs = value.abs();
+    if (1e-4..1e15).contains(&abs) {
+        let s = format!("{value:.10}");
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        // Fixed-point can still collapse a tiny-but-in-range value to "0"; only
+        // use it when it actually preserves a non-zero result.
+        if trimmed != "0" && trimmed != "-0" {
+            return trimmed.to_string();
+        }
+    }
+    format!("{value:e}") // e.g. "1e-12", "1.5e300"
+}
+
+/// Exact, round-trippable representation for the clipboard: clean integers where
+/// possible, otherwise the shortest string that parses back to the same `f64`.
+fn copy_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        return format!("{}", value as i64);
+    }
+    value.to_string()
 }
 
 #[cfg(test)]
@@ -135,5 +164,33 @@ mod tests {
         assert_eq!(super::eval("2+2"), Some(4.0));
         assert_eq!(super::eval("5/2"), Some(2.5));
         assert!(super::eval("2//").is_none());
+    }
+
+    #[test]
+    fn tiny_value_is_not_shown_or_copied_as_zero() {
+        let v = 1e-12;
+        assert_ne!(super::display_number(v), "0", "display must not collapse to 0");
+        // The copied text must round-trip back to the exact value.
+        assert_eq!(super::copy_number(v).parse::<f64>().unwrap(), v);
+    }
+
+    #[test]
+    fn common_values_stay_readable_and_exact() {
+        assert_eq!(super::display_number(2.5), "2.5");
+        assert_eq!(super::copy_number(2.5), "2.5");
+        assert_eq!(super::display_number(4.0), "4");
+        assert_eq!(super::copy_number(4.0), "4");
+        assert_eq!(super::display_number(0.0), "0");
+        // Clipboard round-trips a messy float exactly; display stays compact.
+        let messy = 0.1 + 0.2;
+        assert_eq!(super::copy_number(messy).parse::<f64>().unwrap(), messy);
+        assert_eq!(super::display_number(messy), "0.3");
+    }
+
+    #[test]
+    fn large_value_round_trips() {
+        let v = 1.23456789e18;
+        assert_eq!(super::copy_number(v).parse::<f64>().unwrap(), v);
+        assert!(!super::display_number(v).is_empty());
     }
 }
