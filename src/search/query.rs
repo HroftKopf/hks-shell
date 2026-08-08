@@ -176,7 +176,7 @@ fn split_extension(body: &str) -> (Option<String>, String) {
         let ext = parts.next().unwrap_or("");
         let term = parts.next().unwrap_or("").trim().to_string();
         if !ext.is_empty() {
-            return (Some(ext.to_ascii_lowercase()), term);
+            return (Some(ext.to_lowercase()), term);
         }
     }
     (None, body.to_string())

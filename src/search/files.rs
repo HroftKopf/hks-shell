@@ -142,7 +142,7 @@ impl SearchProvider for FileProvider {
     }
 
     fn search(&self, request: &SearchRequest) -> Vec<SearchResult> {
-        let needle = request.term.to_ascii_lowercase();
+        let needle = request.term.to_lowercase();
         let extension = request.extension.as_deref();
 
         match &request.scope {
@@ -261,9 +261,9 @@ fn walk_scope_files(root: &Path) -> Vec<FileEntry> {
             } else if file_type.is_file() {
                 let ext = path
                     .extension()
-                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                    .map(|e| e.to_string_lossy().to_lowercase())
                     .unwrap_or_default();
-                let name_lower = name.to_ascii_lowercase();
+                let name_lower = name.to_lowercase();
                 files.push(FileEntry {
                     name,
                     name_lower,
@@ -300,7 +300,7 @@ pub(crate) fn complete_dir(partial: &str) -> Option<String> {
     // Collect matching sub-directory names (prefer a case-sensitive prefix, then
     // fall back to case-insensitive), then pick the shortest/alphabetically
     // first so the ghost is stable.
-    let prefix_lower = prefix.to_ascii_lowercase();
+    let prefix_lower = prefix.to_lowercase();
     let mut exact: Vec<String> = Vec::new();
     let mut ci: Vec<String> = Vec::new();
     for dir_entry in std::fs::read_dir(&parent_dir).ok()?.flatten() {
@@ -313,7 +313,7 @@ pub(crate) fn complete_dir(partial: &str) -> Option<String> {
         let name = dir_entry.file_name().to_string_lossy().into_owned();
         if name.starts_with(prefix) {
             exact.push(name);
-        } else if name.to_ascii_lowercase().starts_with(&prefix_lower) {
+        } else if name.to_lowercase().starts_with(&prefix_lower) {
             ci.push(name);
         }
     }
@@ -330,16 +330,20 @@ pub(crate) fn complete_dir(partial: &str) -> Option<String> {
 /// Cheap fuzzy score: every char of `needle` (already lowercase) must appear in
 /// order in `haystack` (already lowercase). Consecutive and early matches score
 /// higher; shorter haystacks break ties. `None` if not a subsequence.
+///
+/// Iterates by `char`, not byte, so multi-byte (non-ASCII) letters match as
+/// whole units — a byte scan can straddle two different characters and both
+/// mis-match and mis-score. Positions and the length penalty are in chars too.
 fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
-    let mut chars = haystack.bytes().enumerate();
+    let mut chars = haystack.chars().enumerate();
     let mut score: i64 = 0;
     let mut prev: Option<usize> = None;
     let mut first: Option<usize> = None;
 
-    for nb in needle.bytes() {
+    for nc in needle.chars() {
         loop {
-            let (i, hb) = chars.next()?;
-            if hb == nb {
+            let (i, hc) = chars.next()?;
+            if hc == nc {
                 first.get_or_insert(i);
                 score += if prev == Some(i.wrapping_sub(1)) {
                     4
@@ -352,7 +356,7 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
         }
     }
     // Reward matches that start early and short names.
-    Some(score * 100 - first.unwrap_or(0) as i64 * 2 - haystack.len() as i64)
+    Some(score * 100 - first.unwrap_or(0) as i64 * 2 - haystack.chars().count() as i64)
 }
 
 /// Walk `$HOME` depth-first (explicit stack), collecting regular files and
@@ -388,9 +392,9 @@ fn build_index(index: &Arc<Mutex<Index>>) {
                 } else if file_type.is_file() {
                     let ext = path
                         .extension()
-                        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                        .map(|e| e.to_string_lossy().to_lowercase())
                         .unwrap_or_default();
-                    let name_lower = name.to_ascii_lowercase();
+                    let name_lower = name.to_lowercase();
                     entries.push(FileEntry {
                         name,
                         name_lower,
@@ -429,5 +433,48 @@ pub(super) fn icon_for_ext(ext: &str) -> &'static str {
         | "toml" | "yaml" | "yml" | "json" | "lock" | "frag" | "vert" | "wgsl" | "kdl" | "nix"
         | "lua" | "html" | "css" => "filetype:code",
         _ => "filetype:document",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subsequence_matches_in_order() {
+        // Plain ASCII subsequence still behaves.
+        assert!(subsequence_score("firefox", "ffx").is_some());
+        assert!(subsequence_score("firefox", "xf").is_none());
+        // Adjacent matches outscore scattered ones.
+        let tight = subsequence_score("readme", "rea").unwrap();
+        let loose = subsequence_score("re a d m e", "rae");
+        assert!(loose.is_none() || tight > loose.unwrap());
+    }
+
+    #[test]
+    fn subsequence_is_unicode_case_insensitive() {
+        // How `search()` prepares the query and how the index stores the name.
+        let needle = "über".to_lowercase();
+        let name_lower = "Über Café.txt".to_lowercase();
+        assert!(
+            subsequence_score(&name_lower, &needle).is_some(),
+            "lowercased query must match the lowercased non-ASCII name"
+        );
+
+        // The old ASCII-only path left `Ü` uppercase, so a `ü` query missed it.
+        let name_ascii = "Über Café.txt".to_ascii_lowercase();
+        assert!(
+            subsequence_score(&name_ascii, &needle).is_none(),
+            "regression guard for the previous to_ascii_lowercase() behaviour"
+        );
+    }
+
+    #[test]
+    fn subsequence_iterates_whole_chars() {
+        // Multi-byte letters match as units and never split across chars — a
+        // needle char equal to a haystack char scores; a different accented
+        // letter that merely shares a leading UTF-8 byte does not.
+        assert!(subsequence_score("café", "é").is_some());
+        assert!(subsequence_score("café", "ñ").is_none());
     }
 }
