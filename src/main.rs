@@ -7,7 +7,7 @@ mod renderer;
 mod search;
 
 use smithay_client_toolkit::{
-    registry::RegistryState, seat::SeatState, shell::wlr_layer::LayerShell,
+    output::OutputState, registry::RegistryState, seat::SeatState, shell::wlr_layer::LayerShell,
 };
 use wayland_client::{Connection, globals::registry_queue_init, protocol::wl_compositor};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
@@ -53,6 +53,7 @@ fn main() {
 
     let registry_state = RegistryState::new(&globals);
     let seat_state = SeatState::new(&globals, &queue_handle);
+    let output_state = OutputState::new(&globals, &queue_handle);
 
     let compositor: wl_compositor::WlCompositor = globals
         .bind(&queue_handle, 1..=6, ())
@@ -73,6 +74,7 @@ fn main() {
     let mut app = App::new(
         registry_state,
         seat_state,
+        output_state,
         compositor,
         layer_shell,
         viewporter,
@@ -81,6 +83,13 @@ fn main() {
         search::Search::new(),
         config::Config::load(),
     );
+
+    // Drain the initial output events (incl. xdg-output logical size) so the
+    // panel is centred against the real screen size on the very first show, not
+    // the fallback default.
+    event_queue
+        .roundtrip(&mut app)
+        .expect("initial Wayland roundtrip failed");
 
     // A bare launch is the hotkey press that started us: show immediately so the
     // first press opens the launcher rather than just spawning a hidden daemon.

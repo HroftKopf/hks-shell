@@ -5,7 +5,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use smithay_client_toolkit::{
-    delegate_keyboard, delegate_layer, delegate_pointer, delegate_registry, delegate_seat,
+    delegate_keyboard, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
+    delegate_seat,
+    output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
@@ -23,7 +25,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
-    protocol::{wl_compositor, wl_keyboard, wl_pointer, wl_seat, wl_surface},
+    protocol::{wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
 };
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
@@ -160,10 +162,12 @@ fn kind_hint(source: ResultSource, icon: Option<&str>) -> String {
     }
 }
 
-// Current output: 3440x1440 @ scale 1.2 -> logical 2867x1200.
-// Layer Shell works in logical coordinates.
-pub const OUTPUT_WIDTH: i32 = 2867;
-pub const OUTPUT_HEIGHT: i32 = 1200;
+// Fallback output size (layer-shell logical px) used only until the compositor
+// reports the real one via xdg-output (see `App::output_width/height`). These
+// match the author's 3440x1440 @ scale 1.2 -> logical 2867x1200 so a compositor
+// without xdg-output keeps the previous behaviour instead of mis-centring.
+const DEFAULT_OUTPUT_WIDTH: i32 = 2867;
+const DEFAULT_OUTPUT_HEIGHT: i32 = 1200;
 
 const SURFACE_HEIGHT: i32 = 55; // search-row height (native)
 
@@ -200,6 +204,12 @@ struct Ui {
 pub struct App {
     pub registry_state: RegistryState,
     pub seat_state: SeatState,
+    pub output_state: OutputState,
+    /// Output size in layer-shell logical px, learned from xdg-output and used to
+    /// centre and vertically anchor the panel. Seeded with [`DEFAULT_OUTPUT_WIDTH`]
+    /// / [`DEFAULT_OUTPUT_HEIGHT`] until the compositor reports the real values.
+    output_width: i32,
+    output_height: i32,
 
     // Globals kept alive so the surface can be (re)created on each show.
     compositor: wl_compositor::WlCompositor,
@@ -352,6 +362,7 @@ impl App {
     pub fn new(
         registry_state: RegistryState,
         seat_state: SeatState,
+        output_state: OutputState,
         compositor: wl_compositor::WlCompositor,
         layer_shell: LayerShell,
         viewporter: WpViewporter,
@@ -372,6 +383,9 @@ impl App {
         Self {
             registry_state,
             seat_state,
+            output_state,
+            output_width: DEFAULT_OUTPUT_WIDTH,
+            output_height: DEFAULT_OUTPUT_HEIGHT,
             compositor,
             layer_shell,
             viewporter,
@@ -546,9 +560,9 @@ impl App {
         layer_surface.set_size(on_w as u32, on_h as u32);
         layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        let left = ((OUTPUT_WIDTH - on_w) / 2).max(0);
+        let left = ((self.output_width - on_w) / 2).max(0);
         // Fixed top edge at `vertical_anchor` of the screen; the panel grows down.
-        let top = ((OUTPUT_HEIGHT as f32) * self.vertical_anchor) as i32;
+        let top = ((self.output_height as f32) * self.vertical_anchor) as i32;
         layer_surface.set_margin(top.max(0), 0, 0, left);
 
         layer_surface.commit();
@@ -1421,8 +1435,8 @@ impl App {
         }
         self.last_commit_wh = (on_w, on_h);
         // Keep the panel horizontally centred as the width breathes.
-        let left = ((OUTPUT_WIDTH - on_w) / 2).max(0);
-        let top = ((OUTPUT_HEIGHT as f32) * self.vertical_anchor) as i32;
+        let left = ((self.output_width - on_w) / 2).max(0);
+        let top = ((self.output_height as f32) * self.vertical_anchor) as i32;
         let ui = self.ui.as_mut().unwrap();
         // NOTE: do NOT set the viewport destination here. The buffer is resized
         // in `configure` (async); setting the destination ahead of that resize
@@ -2144,12 +2158,62 @@ impl Dispatch<WpCursorShapeDeviceV1, ()> for App {
     }
 }
 
+impl App {
+    /// Adopt the compositor-reported logical size of `output`. It comes from
+    /// xdg-output, so it's already in layer-shell logical coordinates (fractional
+    /// -scale aware, unlike a wl_output mode / integer scale). With a single
+    /// output this is the screen the panel is anchored against.
+    fn learn_output_size(&mut self, output: &wl_output::WlOutput) {
+        if let Some((w, h)) = self.output_state.info(output).and_then(|i| i.logical_size)
+            && w > 0
+            && h > 0
+            && (w, h) != (self.output_width, self.output_height)
+        {
+            self.output_width = w;
+            self.output_height = h;
+            eprintln!("[2.1] output logical size = {w}x{h}");
+        }
+    }
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        self.learn_output_size(&output);
+    }
+
+    fn update_output(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        self.learn_output_size(&output);
+    }
+
+    fn output_destroyed(
+        &mut self,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+        _output: wl_output::WlOutput,
+    ) {
+    }
+}
+
 impl ProvidesRegistryState for App {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state
     }
 
-    registry_handlers![SeatState];
+    registry_handlers![SeatState, OutputState];
 }
 
 delegate_registry!(App);
@@ -2157,3 +2221,4 @@ delegate_seat!(App);
 delegate_pointer!(App);
 delegate_keyboard!(App);
 delegate_layer!(App);
+delegate_output!(App);
