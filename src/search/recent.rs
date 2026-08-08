@@ -4,7 +4,13 @@
 //!   list is populated system-wide, not only by what hks-shell opened.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+
+use percent_encoding::percent_decode_str;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::reader::Reader;
 
 use super::files::icon_for_ext;
 use super::{Action, ResultSource, SearchResult};
@@ -91,22 +97,9 @@ pub fn recent_files() -> Vec<SearchResult> {
         return none("No recent files");
     };
 
-    // Each <bookmark href="file://…" visited="ISO" …> — ISO timestamps sort
+    // Each <bookmark href="file://…" visited="ISO" …>. ISO timestamps sort
     // chronologically as plain strings.
-    let mut entries: Vec<(String, PathBuf)> = Vec::new();
-    for chunk in text.split("<bookmark").skip(1) {
-        let tag = &chunk[..chunk.find('>').unwrap_or(chunk.len())];
-        let Some(href) = attr(tag, "href") else {
-            continue;
-        };
-        let Some(uri) = href.strip_prefix("file://") else {
-            continue;
-        };
-        let ts = attr(tag, "visited")
-            .or_else(|| attr(tag, "modified"))
-            .unwrap_or_default();
-        entries.push((ts, PathBuf::from(percent_decode(uri))));
-    }
+    let mut entries = parse_bookmarks(&text);
     entries.sort_by(|a, b| b.0.cmp(&a.0));
 
     let mut seen = HashSet::new();
@@ -182,30 +175,111 @@ fn xbel_path() -> Option<PathBuf> {
         .map(|d| d.join("recently-used.xbel"))
 }
 
-/// Read `name="value"` from an XML start-tag body.
-fn attr(tag: &str, name: &str) -> Option<String> {
-    let key = format!("{name}=\"");
-    let start = tag.find(&key)? + key.len();
-    let end = tag[start..].find('"')? + start;
-    Some(tag[start..end].to_string())
+/// Parse the `<bookmark>` entries of a `recently-used.xbel` document into
+/// `(timestamp, path)` pairs. Uses a real XML reader so attribute values are
+/// entity-unescaped (`&amp;` etc.) and a `>` inside a value can't truncate the
+/// tag. Tolerant: a malformed point stops the walk but keeps what was collected.
+fn parse_bookmarks(text: &str) -> Vec<(String, PathBuf)> {
+    let mut reader = Reader::from_str(text);
+    // Recover as many bookmarks as possible from a slightly off file.
+    reader.config_mut().check_end_names = false;
+
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == b"bookmark" => {
+                if let Some(pair) = bookmark_entry(&e) {
+                    entries.push(pair);
+                }
+            }
+            Err(_) => break,
+            _ => {}
+        }
+    }
+    entries
 }
 
-/// Decode `%XX` percent-escapes in a URI path.
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(byte) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(byte);
-            i += 3;
-            continue;
+/// Extract the `(timestamp, path)` of one `<bookmark>` start tag: the `href`
+/// (a `file://` URI) and the `visited` (else `modified`) attribute.
+fn bookmark_entry(e: &BytesStart) -> Option<(String, PathBuf)> {
+    let mut href = None;
+    let mut visited = None;
+    let mut modified = None;
+    for attr in e.attributes().flatten() {
+        let value = || attr.unescape_value().ok().map(|v| v.into_owned());
+        match attr.key.as_ref() {
+            b"href" => href = value(),
+            b"visited" => visited = value(),
+            b"modified" => modified = value(),
+            _ => {}
         }
-        out.push(bytes[i]);
-        i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    let path = file_uri_to_path(&href?)?;
+    Some((visited.or(modified).unwrap_or_default(), path))
+}
+
+/// Convert a `file://` URI to a local path: drop the scheme and any authority
+/// (`file:///p` or `file://host/p`), then percent-decode the path. Decoding is
+/// byte-wise so non-UTF-8 filenames survive intact on Unix.
+fn file_uri_to_path(href: &str) -> Option<PathBuf> {
+    let rest = href.strip_prefix("file://")?;
+    let path_part = rest.get(rest.find('/')?..)?;
+    let decoded = percent_decode_str(path_part).collect::<Vec<u8>>();
+    Some(PathBuf::from(OsStr::from_bytes(&decoded)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hrefs_timestamps_and_order_source() {
+        let xbel = r#"<?xml version="1.0"?>
+<xbel version="1.0">
+  <bookmark href="file:///home/u/report.pdf" visited="2026-08-01T10:00:00Z"/>
+  <bookmark href="file:///home/u/notes.txt" modified="2026-07-01T09:00:00Z"/>
+</xbel>"#;
+        let got = parse_bookmarks(xbel);
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "2026-08-01T10:00:00Z".to_string(),
+                    PathBuf::from("/home/u/report.pdf")
+                ),
+                // Falls back to `modified` when `visited` is absent.
+                (
+                    "2026-07-01T09:00:00Z".to_string(),
+                    PathBuf::from("/home/u/notes.txt")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn decodes_xml_entities_and_percent_escapes() {
+        // `&amp;` (XML) wrapping `%20`/`%26` (URI) — the old string parser left
+        // both raw and produced the wrong path.
+        let xbel =
+            r#"<xbel><bookmark href="file:///home/u/a%20&amp;%20b.txt" visited="t"/></xbel>"#;
+        let got = parse_bookmarks(xbel);
+        assert_eq!(
+            got,
+            vec![("t".to_string(), PathBuf::from("/home/u/a & b.txt"))]
+        );
+    }
+
+    #[test]
+    fn strips_localhost_authority() {
+        let xbel = r#"<xbel><bookmark href="file://localhost/etc/hosts" visited="t"/></xbel>"#;
+        let got = parse_bookmarks(xbel);
+        assert_eq!(got, vec![("t".to_string(), PathBuf::from("/etc/hosts"))]);
+    }
+
+    #[test]
+    fn skips_non_file_uris() {
+        let xbel = r#"<xbel><bookmark href="http://example.com/x" visited="t"/></xbel>"#;
+        assert!(parse_bookmarks(xbel).is_empty());
+    }
 }
