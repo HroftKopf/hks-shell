@@ -1,18 +1,27 @@
 //! Personal usage store: records which result the user activates for which
 //! query, and turns that into a frecency + query-affinity bonus fed back into
 //! ranking (see [`super::ranking`]) so the launcher gradually learns the user's
-//! choices. Persisted atomically under the XDG state dir; a corrupt or missing
-//! store degrades to empty and never panics.
+//! choices. Persisted atomically (temp file, fsync, rename) under the XDG state
+//! dir; a corrupt or missing store degrades to empty and never panics.
 //!
-//! On-disk format is a tolerant line list (unknown/short lines are skipped):
+//! On-disk format is a versioned, tolerant line list (unknown/short lines are
+//! skipped). A leading `v` version header guards it, and the `<id>`/`<query>`
+//! fields are backslash-escaped so a tab or newline in a filename can't break
+//! the record structure:
 //! ```text
 //! r\t<id>\t<count>\t<last_unix_secs>
 //! q\t<id>\t<normalized-query>\t<count>\t<last_unix_secs>
 //! ```
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// On-disk format version. Bump when the line grammar changes incompatibly;
+/// [`UsageStore::parse`] discards a store written by any other version, and a
+/// header-less file is read as the pre-versioning legacy format.
+const FORMAT_VERSION: u32 = 1;
 
 /// Distinct query associations kept per result (least useful evicted).
 const MAX_QUERIES_PER_RESULT: usize = 12;
@@ -55,23 +64,38 @@ pub struct UsageStore {
 impl UsageStore {
     /// Load the store from disk; missing or corrupt → empty (logged, not fatal).
     pub fn load() -> Self {
-        let mut store = UsageStore::default();
         let Some(path) = store_path() else {
-            return store;
+            return UsageStore::default();
         };
         let Ok(text) = std::fs::read_to_string(&path) else {
-            return store;
+            return UsageStore::default();
         };
-        for line in text.lines() {
+        UsageStore::parse(&text)
+    }
+
+    /// Parse the on-disk text into a store. Tolerant: unknown/short lines are
+    /// skipped; a recognised-but-different [`FORMAT_VERSION`] yields an empty
+    /// store (we can't read it) rather than mis-parsing; a missing version
+    /// header is treated as the legacy pre-versioning format.
+    fn parse(text: &str) -> Self {
+        let mut store = UsageStore::default();
+        let mut lines = text.lines().peekable();
+        if let Some(first) = lines.peek() {
+            let mut vf = first.split('\t');
+            if vf.next() == Some("v") {
+                let version: u32 = vf.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                if version != FORMAT_VERSION {
+                    return store; // format we don't understand → start empty
+                }
+                lines.next(); // consume the header
+            }
+        }
+        for line in lines {
             let mut f = line.split('\t');
             match f.next() {
                 Some("r") => {
                     if let (Some(id), Some(count), Some(last)) = (f.next(), f.next(), f.next()) {
-                        let entry = store.results.entry(id.to_string()).or_insert(ResultUsage {
-                            count: 0,
-                            last: 0,
-                            queries: HashMap::new(),
-                        });
+                        let entry = store.entry(unescape_field(id));
                         entry.count = count.parse().unwrap_or(0);
                         entry.last = last.parse().unwrap_or(0);
                     }
@@ -80,13 +104,9 @@ impl UsageStore {
                     if let (Some(id), Some(query), Some(count), Some(last)) =
                         (f.next(), f.next(), f.next(), f.next())
                     {
-                        let entry = store.results.entry(id.to_string()).or_insert(ResultUsage {
-                            count: 0,
-                            last: 0,
-                            queries: HashMap::new(),
-                        });
+                        let entry = store.entry(unescape_field(id));
                         entry.queries.insert(
-                            query.to_string(),
+                            unescape_field(query),
                             QueryUsage {
                                 count: count.parse().unwrap_or(0),
                                 last: last.parse().unwrap_or(0),
@@ -98,6 +118,15 @@ impl UsageStore {
             }
         }
         store
+    }
+
+    /// Get or insert the result entry for `id` (shared by the `r`/`q` line parsers).
+    fn entry(&mut self, id: String) -> &mut ResultUsage {
+        self.results.entry(id).or_insert(ResultUsage {
+            count: 0,
+            last: 0,
+            queries: HashMap::new(),
+        })
     }
 
     /// Record an activation of `id` for `query` (raw; normalised here). Only the
@@ -190,8 +219,9 @@ impl UsageStore {
         b
     }
 
-    /// Serialise + write atomically (temp file then rename). Best-effort: a
-    /// write failure is ignored (usage is not critical state).
+    /// Serialise + write atomically (temp file, fsync, rename). Best-effort: a
+    /// write failure is ignored (usage is not critical state) but never leaves a
+    /// torn store — a crash sees either the old file or the fully-written new one.
     fn save(&self) {
         let Some(path) = store_path() else {
             return;
@@ -199,22 +229,83 @@ impl UsageStore {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let cutoff = now().saturating_sub(STALE_DAYS * 86400);
-        let mut out = String::new();
+        let out = self.serialize_at(now());
+        let tmp = path.with_extension("tmp");
+        let written = std::fs::File::create(&tmp).and_then(|mut f| {
+            f.write_all(out.as_bytes())?;
+            f.sync_all() // flush to disk before the rename makes it visible
+        });
+        if written.is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+            // Persist the rename itself so a crash can't lose it either.
+            if let Some(parent) = path.parent()
+                && let Ok(dir) = std::fs::File::open(parent)
+            {
+                let _ = dir.sync_all();
+            }
+        } else {
+            let _ = std::fs::remove_file(&tmp); // don't leave a partial temp behind
+        }
+    }
+
+    /// Serialise the (stale-pruned) store to the on-disk text format. `now` sets
+    /// the staleness cutoff; split out so it can be tested without touching disk.
+    fn serialize_at(&self, now: u64) -> String {
+        let cutoff = now.saturating_sub(STALE_DAYS * 86400);
+        let mut out = format!("v\t{FORMAT_VERSION}\n");
         for (id, r) in &self.results {
             if r.last < cutoff {
                 continue; // prune stale
             }
+            let id = escape_field(id);
             out.push_str(&format!("r\t{id}\t{}\t{}\n", r.count, r.last));
             for (q, qu) in &r.queries {
+                let q = escape_field(q);
                 out.push_str(&format!("q\t{id}\t{q}\t{}\t{}\n", qu.count, qu.last));
             }
         }
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, out.as_bytes()).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        out
+    }
+}
+
+/// Escape a field so it can never contain the record delimiters (`\t`, `\n`):
+/// backslash, tab and newline become `\\`, `\t`, `\n`. Inverse of
+/// [`unescape_field`].
+fn escape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(c),
         }
     }
+    out
+}
+
+/// Reverse of [`escape_field`]. Tolerant of a stray trailing/unknown backslash
+/// (kept verbatim) so a hand-edited store never loses data.
+fn unescape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') => out.push('\\'),
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Current unix time in whole seconds (0 if the clock is before the epoch).
@@ -299,6 +390,58 @@ mod tests {
     fn untracked_id_has_no_bonus() {
         let s = UsageStore::default();
         assert_eq!(s.bonus("app:none", "fi", 0), 0.0);
+    }
+
+    #[test]
+    fn escape_round_trips_delimiters_and_backslash() {
+        for s in [
+            "plain",
+            "with\ttab",
+            "line\nbreak",
+            "back\\slash",
+            "\\",
+            "a\\tb",
+        ] {
+            assert_eq!(unescape_field(&escape_field(s)), s);
+        }
+    }
+
+    #[test]
+    fn persistence_round_trips_ids_with_control_chars() {
+        let now = 1_000 * DAY;
+        let mut s = UsageStore::default();
+        // A real filename can contain tabs, newlines and backslashes; the id and
+        // a backslash-bearing query must survive serialise → parse intact.
+        let id = "file:/home/u/we\tir\nd\\name";
+        s.record_at(id, "back\\slash", now);
+
+        let back = UsageStore::parse(&s.serialize_at(now));
+
+        assert!(
+            back.results.contains_key(id),
+            "id round-trips through escaping"
+        );
+        let q = normalize_query("back\\slash");
+        assert!(
+            back.results[id].queries.contains_key(&q),
+            "escaped query round-trips"
+        );
+    }
+
+    #[test]
+    fn unknown_version_loads_empty() {
+        let text = format!("v\t{}\nr\tapp:x\t3\t100\n", FORMAT_VERSION + 1);
+        assert!(
+            UsageStore::parse(&text).results.is_empty(),
+            "a future format version is discarded, not mis-parsed"
+        );
+    }
+
+    #[test]
+    fn legacy_headerless_file_still_loads() {
+        // Files written before versioning have no `v` header.
+        let s = UsageStore::parse("r\tapp:x\t3\t100\n");
+        assert_eq!(s.results["app:x"].count, 3);
     }
 
     #[test]
