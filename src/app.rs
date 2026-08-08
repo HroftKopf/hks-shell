@@ -597,6 +597,9 @@ impl App {
     fn ensure_renderer(&mut self, connection: &Connection) {
         let glass_params = self.glass_params;
         let icon_cache = self.icon_cache.clone();
+        // The compositor's preferred output scale if it has reported one by now,
+        // else 1.0. Read before the mutable `ui` borrow below.
+        let render_scale = self.preferred_scale.unwrap_or(1.0);
         let Some(ui) = self.ui.as_mut() else {
             return;
         };
@@ -606,11 +609,13 @@ impl App {
         let display_ptr = connection.backend().display_ptr() as *mut c_void;
         let surface_ptr = ui.layer_surface.wl_surface().id().as_ptr() as *mut c_void;
 
+        eprintln!("[2.2.2a] renderer created at render_scale = {render_scale}");
         ui.renderer = Some(Renderer::new(
             display_ptr,
             surface_ptr,
             ui.surface_width as u32,
             ui.surface_height as u32,
+            render_scale,
             glass_params,
             icon_cache,
         ));

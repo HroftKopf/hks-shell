@@ -121,9 +121,11 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    // Buffer is rendered at 1.2x (physical); work in logical px so the layout
-    // constants stay 1:1 while AA is computed at full physical density.
-    let res = u.resolution / 1.2;
+    // Buffer is rendered at extra.z× (physical); work in logical px so the layout
+    // constants stay 1:1 while AA is computed at full physical density. extra.z is
+    // the compositor's output scale, fed from Rust (was a hardcoded 1.2).
+    let render_scale = u.extra.z;
+    let res = u.resolution / render_scale;
     // Open flourish: the surface resizes in integer px (blur follows), but here
     // we shrink the drawn content toward the centre by the per-axis sub-pixel
     // scale (anim.y = x, anim.z = y) so that, after the integer surface resize,
@@ -135,7 +137,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let csx = max(u.anim.y, 0.001);
     let csy = max(u.anim.z, 0.001);
     let cx = res.x * 0.5;
-    let p = vec2<f32>(cx + (frag.x / 1.2 - cx) / csx, (frag.y / 1.2) / csy);
+    let p = vec2<f32>(cx + (frag.x / render_scale - cx) / csx, (frag.y / render_scale) / csy);
     let half = res * 0.5;
     let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);
 
