@@ -8,7 +8,8 @@
 //! ones (`~/.config`) the index deliberately skips — via a bounded on-demand
 //! walk. Inline directory completion ([`complete_dir`]) is filesystem-backed too.
 
-use std::collections::{HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -191,39 +192,47 @@ impl SearchProvider for FileProvider {
 
 /// Score a slice of file entries (optionally restricted to files under `scope`),
 /// returning the top matches. Backs both the in-memory index and the cached
-/// scope walk. Cheap: scores indices first and only materialises SearchResults
-/// for the best `MAX_RESULTS`.
+/// scope walk. Cheap: a bounded min-heap keeps only the best `MAX_RESULTS`
+/// (score, index) pairs as it streams the whole index — O(n log K) instead of
+/// sorting every candidate — and only those become `SearchResult`s.
 fn score_entries(
     entries: &[FileEntry],
     scope: Option<&Path>,
     needle: &str,
     extension: Option<&str>,
 ) -> Vec<SearchResult> {
-    let mut scored: Vec<(i64, usize)> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(i, entry)| {
-            // `starts_with` is component-wise and purely in-memory (no fs).
-            if let Some(dir) = scope
-                && !entry.path.starts_with(dir)
-            {
-                return None;
+    // `Reverse` makes this a min-heap, so its top is the current worst match;
+    // once full, each new candidate evicts that worst one.
+    let mut heap: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::with_capacity(MAX_RESULTS + 1);
+    for (i, entry) in entries.iter().enumerate() {
+        // `starts_with` is component-wise and purely in-memory (no fs).
+        if let Some(dir) = scope
+            && !entry.path.starts_with(dir)
+        {
+            continue;
+        }
+        if let Some(ext) = extension
+            && entry.ext != ext
+        {
+            continue;
+        }
+        let score = if needle.is_empty() {
+            -(entry.name_lower.len() as i64)
+        } else {
+            match subsequence_score(&entry.name_lower, needle) {
+                Some(s) => s,
+                None => continue,
             }
-            if let Some(ext) = extension
-                && entry.ext != ext
-            {
-                return None;
-            }
-            let score = if needle.is_empty() {
-                -(entry.name_lower.len() as i64)
-            } else {
-                subsequence_score(&entry.name_lower, needle)?
-            };
-            Some((score, i))
-        })
-        .collect();
-    scored.sort_unstable_by_key(|&(score, _)| std::cmp::Reverse(score));
-    scored.truncate(MAX_RESULTS);
+        };
+        heap.push(Reverse((score, i)));
+        if heap.len() > MAX_RESULTS {
+            heap.pop(); // drop the lowest-scoring candidate seen so far
+        }
+    }
+
+    let mut scored: Vec<(i64, usize)> = heap.into_iter().map(|Reverse(pair)| pair).collect();
+    // Highest score first; ties broken by original index for a stable, deterministic order.
+    scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored
         .into_iter()
         .map(|(score, i)| {
@@ -359,17 +368,21 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
     Some(score * 100 - first.unwrap_or(0) as i64 * 2 - haystack.chars().count() as i64)
 }
 
-/// Walk `$HOME` depth-first (explicit stack), collecting regular files and
+/// Walk `$HOME` breadth-first (explicit queue), collecting regular files and
 /// recording the (non-hidden) directories walked. Skips hidden entries,
-/// symlinks (not followed → no loops), and `SKIP_DIRS`.
+/// symlinks (not followed → no loops), and `SKIP_DIRS`. Breadth-first so that
+/// when the [`MAX_FILES`] cap truncates the walk, the shallow files people
+/// actually search (documents, sources) are already in — not whatever deep
+/// subtree a depth-first walk happened to descend into first.
 fn build_index(index: &Arc<Mutex<Index>>) {
     let mut entries = Vec::new();
     let mut dir_set = HashSet::new();
 
     if let Ok(home) = std::env::var("HOME") {
         let home = PathBuf::from(home);
-        let mut stack = vec![home.clone()];
-        'walk: while let Some(dir) = stack.pop() {
+        let mut queue: VecDeque<PathBuf> = VecDeque::new();
+        queue.push_back(home.clone());
+        'walk: while let Some(dir) = queue.pop_front() {
             let Ok(read_dir) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -387,7 +400,7 @@ fn build_index(index: &Arc<Mutex<Index>>) {
                 if file_type.is_dir() {
                     if !SKIP_DIRS.contains(&name.as_str()) {
                         dir_set.insert(path.clone());
-                        stack.push(path);
+                        queue.push_back(path);
                     }
                 } else if file_type.is_file() {
                     let ext = path
@@ -476,5 +489,39 @@ mod tests {
         // letter that merely shares a leading UTF-8 byte does not.
         assert!(subsequence_score("café", "é").is_some());
         assert!(subsequence_score("café", "ñ").is_none());
+    }
+
+    fn mk_entry(name: &str) -> FileEntry {
+        FileEntry {
+            name: name.to_string(),
+            name_lower: name.to_lowercase(),
+            ext: String::new(),
+            path: PathBuf::from(format!("/tmp/{name}")),
+        }
+    }
+
+    #[test]
+    fn score_entries_keeps_top_k_sorted() {
+        // More matches than the cap, and a non-matching entry that must be dropped.
+        let mut entries = vec![mk_entry("zzz")];
+        for n in 0..(MAX_RESULTS + 10) {
+            // Longer names carry a bigger length penalty → strictly lower score,
+            // giving a deterministic ranking to check the top-K selection against.
+            entries.push(mk_entry(&format!("app{}", "x".repeat(n))));
+        }
+
+        let out = score_entries(&entries, None, "app", None);
+
+        assert_eq!(out.len(), MAX_RESULTS, "capped to the best MAX_RESULTS");
+        assert_eq!(out[0].title, "app", "shortest match scores highest");
+        assert!(
+            out.iter().all(|r| r.title != "zzz"),
+            "non-matching entry is excluded"
+        );
+        let scores: Vec<i64> = out.iter().map(|r| r.score).collect();
+        assert!(
+            scores.windows(2).all(|w| w[0] >= w[1]),
+            "results are ordered by descending score"
+        );
     }
 }
