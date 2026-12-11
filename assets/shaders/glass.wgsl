@@ -160,8 +160,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let half = res * 0.5;
     let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);
 
-    // The fallback is an ordinary circular corner to agree with legacy Niri
-    // geometry-corner-radius. The protocol path uses the approved V3 shape.
+    // One outer silhouette for every mode, every result count and every frame.
+    // The CPU supplies the height-dependent V3 planes (both tangents smooth
+    // when expanded). The legacy compositor fallback uses a circular radius.
     var dist = sd_squircle(p - half, half, r, 0.0);
     if (u.panel.w > 0.0) {
         dist = sd_continuous_panel(p-half);

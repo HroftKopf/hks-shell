@@ -98,3 +98,13 @@ The client shadow is masked strictly outside the glass contour and concentrated
 below the panel. It does not contribute to any sample inside the silhouette.
 The lower corners and exterior falloff are smoothly weighted; the upper edge
 has no client shadow. Keep Niri's shadow disabled for the continuous namespace.
+
+## All launcher states
+
+The outer V3 contour, independent outline, exterior-only lower shadow and
+client blur/input region are shared by the empty search bar, browse and search
+results (apps, files, clipboard, recent), no-results messages and calculator
+panels, including wrapped answers and animated resizing. The collapsed V3
+shape is unchanged. Expanded panels smoothly introduce a second curvature
+ramp at the vertical join, using the same corner_transition setting. Internal
+chips, row highlights and calculator card keep their existing separate style.

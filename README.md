@@ -108,3 +108,6 @@ The compatibility `run.sh` wrapper runs the installed application.
 The outer shape uses the approved curvature-ramp geometry (0.56 by default),
 shared with the Niri 26.04+ client blur region. See [INSTALL.md](INSTALL.md)
 for configuration, adjustable outline/shadow and fallback behaviour.
+
+The collapsed and expanded launcher use the same V3 geometry, outline and
+exterior lower shadow; expanded corners additionally ease into vertical edges.

@@ -14,10 +14,28 @@ pub struct Curve {
     pub planes: [[f32; 4]; PLANES],
 }
 
+/// The same eased height transition controls radius and the vertical join.
+fn expanded_mix(height: f32) -> f32 {
+    let t = ((height-58.0)/42.0).clamp(0.0,1.0);
+    t*t*t*(t*(t*6.0-15.0)+10.0)
+}
+
 impl Curve {
+    #[cfg(test)]
     pub fn new(smoothing: f32) -> Self {
+        Self::for_panel(smoothing,55.0)
+    }
+
+    /// The approved collapsed V3 curve is unchanged. As results grow, add
+    /// a curvature ramp at the vertical tangent too, so both straight edges
+    /// of an expanded rounded rectangle meet their corners smoothly.
+    pub fn for_panel(smoothing: f32, height: f32) -> Self {
         let s = if smoothing.is_finite() { smoothing.clamp(0.0, 1.0) } else { 0.56 };
-        let f = 0.85 * f64::from(s);
+        let mix = f64::from(expanded_mix(height));
+        let original = 0.85 * f64::from(s);
+        let symmetric = original.min(0.5);
+        let f = original + (symmetric-original)*mix;
+        let g = symmetric*mix;
         let mut points = [[0.0_f64; 2]; PLANES + 1];
         let (mut x, mut y) = (0.0, 0.0);
         for i in 0..STEPS {
@@ -25,10 +43,13 @@ impl Curve {
             let area = if t < f {
                 let z = t / f;
                 f * (z*z*z - 0.5*z*z*z*z)
+            } else if g > 0.0 && t > 1.0-g {
+                let z = (1.0-t)/g;
+                1.0-(f+g)/2.0-g*(z*z*z-0.5*z*z*z*z)
             } else {
                 t - f/2.0
             };
-            let a = std::f64::consts::FRAC_PI_2 * area / (1.0-f/2.0);
+            let a = std::f64::consts::FRAC_PI_2 * area / (1.0-(f+g)/2.0);
             x += a.cos() / STEPS as f64;
             y += a.sin() / STEPS as f64;
             if (i+1) % (STEPS/PLANES) == 0 {
@@ -56,8 +77,7 @@ impl Curve {
     pub fn panel(&self, width: f32, height: f32, radius: f32) -> (f32,f32,f32) {
         let hw = (width*0.5-0.5).max(0.5);
         let hh = (height*0.5-0.5).max(0.5);
-        let t = ((height-58.0)/42.0).clamp(0.0,1.0);
-        let t = t*t*t*(t*(t*6.0-15.0)+10.0);
+        let t = expanded_mix(height);
         let base = if radius.is_finite() { radius.clamp(0.5,hh) } else { 25.0_f32.min(hh) };
         let r = (hh + (base-hh)*t).min(hw/self.span);
         (hw,hh,r)
@@ -81,6 +101,7 @@ impl Curve {
     /// Surface-local integer rectangles, conservatively INSIDE the outline.
     /// Adjacent equal-width scanlines are coalesced. The viewport and intro
     /// transform are accounted for before rasterization.
+    #[cfg(test)]
     pub fn region(&self, design: (f32,f32), dest: (i32,i32), scale: (f32,f32), radius: f32) -> Vec<[i32;4]> {
         self.region_padded(design, dest, scale, radius, 0.0)
     }
@@ -146,6 +167,61 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn expanded_corners_have_two_smooth_joins() {
+        for s in [0.0,0.15,0.56,0.8,1.0] {
+            let collapsed=Curve::for_panel(s,55.0);
+            let start=Curve::for_panel(s,58.0);
+            assert_eq!(collapsed.span,start.span);
+            assert_eq!(collapsed.planes,start.planes);
+            let full=Curve::for_panel(s,100.0);
+            assert!((full.span-1.0).abs()<1e-5);
+            for (j,p) in full.planes.iter().enumerate() {
+                let q=full.planes[PLANES-1-j];
+                assert!((p[0]-q[1]).abs()<1e-5);
+                assert!((p[1]-q[0]).abs()<1e-5);
+                assert!((p[2]-q[2]).abs()<1e-5);
+            }
+            if s > 0.0 {
+                assert!(full.planes[0][0]<0.001);
+                assert!(full.planes[PLANES-1][1]<0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn all_panel_heights_keep_blur_and_input_inside_glass() {
+        // 55px search bar; intermediate frames; one to ten result rows;
+        // extra heights for wrapped calculator answers.
+        let heights=[55,56,58,65,75,90,100,124,177,230,283,336,389,442,495,548,601,660,720];
+        for height in heights {
+            for scale in [1.0_f32,1.2,1.5,2.0] {
+                for smooth in [0.0,0.56,1.0] {
+                    let w=(580.0*scale).round()/scale;
+                    let h=(height as f32*scale).round()/scale;
+                    let pad=(SHADOW_PAD as f32*scale).round()/scale;
+                    let c=Curve::for_panel(smooth,h);
+                    let (hw,hh,r)=c.panel(w,h,25.0);
+                    let dest=(580+2*SHADOW_PAD,height+2*SHADOW_PAD);
+                    let rects=c.region_padded((w,h),dest,(1.0,1.0),25.0,pad);
+                    assert!(!rects.is_empty());
+                    let vx=dest.0 as f32/(w+2.0*pad);
+                    let vy=dest.1 as f32/(h+2.0*pad);
+                    for [x,y,rw,rh] in rects {
+                        assert!(rw>0 && rh>0);
+                        assert_eq!(2*x+rw,dest.0);
+                        for yy in [y as f32,(y+rh) as f32] {
+                            let dy=(yy/vy-pad-h*0.5).abs();
+                            assert!(dy<=hh+1e-3);
+                            let extent=c.extent(hw,hh,r,dy.min(hh));
+                            assert!((x as f32-dest.0 as f32*0.5).abs()/vx<=extent+1e-3);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn shadow_tail_fits_surface_padding() {
         assert!(SHADOW_PAD as f32 >= 3.25*18.0+5.0);

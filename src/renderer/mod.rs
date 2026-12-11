@@ -553,7 +553,7 @@ impl Renderer {
             ),
         });
 
-        let curve = crate::geometry::Curve::new(params.corner_transition);
+        let curve = crate::geometry::Curve::for_panel(params.corner_transition, panel_px.1 as f32/render_scale);
         let uniforms = Uniforms::new(
             &params,
             panel_px.0,
@@ -1051,7 +1051,11 @@ impl Renderer {
         if self.panel_px.0 == pw && self.panel_px.1 == ph {
             return;
         }
+        let height_changed = self.panel_px.1 != ph;
         self.panel_px = (pw,ph);
+        if height_changed {
+            self.rebuild_panel_curve();
+        }
         self.config.width = pw + 2*self.pad_px;
         self.config.height = ph + 2*self.pad_px;
         self.surface.configure(&self.device, &self.config);
@@ -1161,6 +1165,13 @@ impl Renderer {
         self.write_uniforms();
     }
 
+    fn rebuild_panel_curve(&mut self) {
+        self.curve = crate::geometry::Curve::for_panel(
+            self.params.corner_transition,
+            self.panel_px.1 as f32/self.render_scale,
+        );
+    }
+
     /// Replace the glass appearance and redraw (used by config live-reload).
     pub fn set_glass_params(&mut self, params: GlassParams) {
         let from = [self.params.corner_transition,self.params.radius];
@@ -1172,7 +1183,7 @@ impl Renderer {
             self.geometry_tween = Some((std::time::Instant::now(),from,target));
         } else {
             self.geometry_tween = None;
-            self.curve = crate::geometry::Curve::new(self.params.corner_transition);
+            self.rebuild_panel_curve();
         }
         self.write_uniforms();
     }
@@ -1189,7 +1200,7 @@ impl Renderer {
         let smooth=if t>=1.0 {to[0]} else {from[0]+(to[0]-from[0])*e};
         if self.params.corner_transition != smooth {
             self.params.corner_transition=smooth;
-            self.curve=crate::geometry::Curve::new(smooth);
+            self.rebuild_panel_curve();
         }
         self.params.radius=if t>=1.0 {to[1]} else {from[1]+(to[1]-from[1])*e};
         if t>=1.0 { self.geometry_tween=None; }

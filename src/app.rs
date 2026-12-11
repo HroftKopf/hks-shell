@@ -1538,6 +1538,7 @@ impl App {
         if self.collapsing && !self.panel_animating() {
             self.collapsing = false;
             self.render_rows.clear();
+            self.refresh();
         }
     }
 
