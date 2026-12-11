@@ -129,9 +129,13 @@ pub fn run_preview() {
         power_preference:wgpu::PowerPreference::LowPower,compatible_surface:Some(&gpu_surface),
         force_fallback_adapter:false,apply_limit_buckets:false
     })).expect("GPU adapter");
+    // Downlevel defaults cap 2D textures below common desktop resolutions.
+    // Request the adapter's actual 2D limit while retaining other defaults.
+    let mut limits=wgpu::Limits::downlevel_defaults();
+    limits.max_texture_dimension_2d=adapter.limits().max_texture_dimension_2d;
     let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label:Some("scene preview"),required_features:wgpu::Features::empty(),
-        required_limits:wgpu::Limits::downlevel_defaults(),experimental_features:Default::default(),
+        required_limits:limits,experimental_features:Default::default(),
         memory_hints:Default::default(),trace:wgpu::Trace::Off
     })).expect("GPU device");
     let caps=gpu_surface.get_capabilities(&adapter);
@@ -144,9 +148,13 @@ pub fn run_preview() {
     let mut applied=None;
     while !state.closed {
         if state.dirty {
-            let context=RenderContext::new(state.size[0],state.size[1],state.scale,state.scale);
             let limit=device.limits().max_texture_dimension_2d;
-            if context.buffer.0>limit || context.buffer.1>limit {eprintln!("scene preview: target exceeds GPU limit");break;}
+            let raster_scale=preview_raster_scale(state.size,state.scale,limit);
+            let context=RenderContext::new(state.size[0],state.size[1],state.scale,raster_scale);
+            if applied!=Some(context.buffer) {
+                eprintln!("scene preview: logical={}x{}, buffer={}x{}, output_scale={:.3}, raster_scale={:.3}, GPU limit={limit}",
+                    state.size[0],state.size[1],context.buffer.0,context.buffer.1,state.scale,raster_scale);
+            }
             if applied!=Some(context.buffer) {
                 config.width=context.buffer.0;
                 config.height=context.buffer.1;
@@ -184,4 +192,27 @@ pub fn run_preview() {
     surface.destroy();
     wm.destroy();
     let _=conn.flush();
+}
+
+ // Preserve logical geometry; only lower raster density if the actual device
+ // limit would otherwise be exceeded. The viewport maps back to logical size.
+fn preview_raster_scale(size:[u32;2],preferred:f32,limit:u32)->f32 {
+    let longest=size[0].max(size[1]).max(1) as f32;
+    preferred.min(limit.max(1) as f32/longest)
+}
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    #[test]
+    fn native_scale_for_desktop_target() {
+        assert_eq!(preview_raster_scale([3440,1440],1.0,8192),1.0);
+        assert_eq!(preview_raster_scale([2867,1200],1.2,8192),1.2);
+    }
+    #[test]
+    fn oversized_target_reduces_density_not_layout() {
+        let scale=preview_raster_scale([10000,5000],1.2,8192);
+        let c=RenderContext::new(10000,5000,1.2,scale);
+        assert_eq!(c.logical,(10000,5000));
+        assert!(c.buffer.0<=8192 && c.buffer.1<=8192);
+    }
 }
