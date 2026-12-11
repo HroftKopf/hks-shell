@@ -445,12 +445,12 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // outline over plain glass first, then weight by the ring coverage. The
     // content sample is restricted to the inner region. This avoids applying
     // edge coverage twice and makes the ring independent of the result list.
-    let ring = max(coverage-inner_cov,0.0);
+    let outline_coverage = max(coverage-inner_cov,0.0);
     let outline_alpha = clamp(u.outline.a,0.0,1.0);
     let ring_alpha = outline_alpha+edge_alpha*(1.0-outline_alpha);
     let ring_rgb = u.outline.rgb*outline_alpha+edge_rgb*edge_alpha*(1.0-outline_alpha);
-    let panel_alpha = a*inner_cov+ring_alpha*ring;
-    let panel_rgb = rgb*a*inner_cov+ring_rgb*ring;
+    let panel_alpha = a*inner_cov+ring_alpha*outline_coverage;
+    let panel_rgb = rgb*a*inner_cov+ring_rgb*outline_coverage;
     let final_alpha = panel_alpha+shadow_alpha*(1.0-panel_alpha);
     return vec4<f32>(panel_rgb,final_alpha)*u.anim.w;
 }
