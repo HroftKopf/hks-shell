@@ -90,7 +90,7 @@ The blur/input region still uses integer Wayland surface coordinates; some
 compositor-side stair-stepping can remain, especially at fractional scales.
 
 Shadow softness is now Gaussian sigma in logical pixels (1–18); the tail
-fades to zero before the 64px transparent margin. The signed-distance Gaussian
+fades to zero before the 96px transparent margin. The signed-distance Gaussian
 is a local approximation, not a full two-dimensional convolution. For an
 especially subtle shadow try opacity 0.12, softness 14, offset_y 3.
 
@@ -105,10 +105,13 @@ The outer V3 contour, independent outline, exterior-only lower shadow and
 client blur/input region are shared by the empty search bar, browse and search
 results (apps, files, clipboard, recent), no-results messages and calculator
 panels, including wrapped answers and animated resizing. The collapsed V3
-shape is unchanged. Expanded panels retain identical quarter-corner geometry
-and extents; only the straight vertical sides grow. With the legacy config
-corner_radius = 25 and corner_transition = 0.56, V3 corners have a 27px
-vertical extent and a 39.26px horizontal extent in every state. Radius
-values below 25 reduce both extents proportionally; larger values are capped
-to preserve the collapsed bar's dimensions. Internal
+shape is unchanged at the default radius. Expanded panels retain the same
+corner extents (27px vertically, 39.26px horizontally at 25 / 0.56), but the
+curvature progressively eases into vertical straight sides as those grow.
+Both joins have zero endpoint curvature in the continuous model; the GPU and
+blur region use the same sampled curve. The shadow is calculated from the
+actual current displayed area on each frame, never from a mode or target
+height. Its configured softness/offset/opacity describe the compact reference;
+larger areas smoothly add up to 7px sigma and 2px offset, reducing opacity by
+up to 18%. It remains outside and below the contour. Internal
 chips, row highlights and calculator card keep their existing separate style.

@@ -46,7 +46,9 @@ corner_transition = 0.56       # V3 continuous curvature, outer panel
 outline_width = 0.9
 outline_opacity = 0.35
 outline_color = "#FFFFFF"
-# Client shadow; softness is Gaussian sigma in logical px.
+# Compact reference shadow; softness is Gaussian sigma in logical px.
+# The displayed panel area smoothly increases softness and downward offset
+# and slightly reduces opacity as the panel grows.
 shadow_opacity = 0.16
 shadow_softness = 14.0
 shadow_offset_y = 4.0

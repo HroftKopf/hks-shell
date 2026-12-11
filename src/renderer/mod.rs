@@ -223,7 +223,18 @@ impl Uniforms {
         curve: &crate::geometry::Curve,
         continuous: bool,
         pad_px: u32,
+        destination: Option<(i32,i32)>,
     ) -> Self {
+        // Use the surface's actual current logical size, minus padding, rather
+        // than the requested target or a collapsed/expanded mode flag.
+        let (vw,vh) = destination.map(|(dw,dh)|(
+            dw.max(1) as f32*width as f32/(width+2*pad_px) as f32,
+            dh.max(1) as f32*height as f32/(height+2*pad_px) as f32,
+        )).unwrap_or((width as f32/render_scale,height as f32/render_scale));
+        let [shadow_opacity,shadow_sigma,shadow_offset] = crate::geometry::shadow_profile(
+            vw*content_scale_x,vh*content_scale_y,
+            params.shadow_opacity,params.shadow_softness,params.shadow_offset_y,
+        );
         let (hw, hh, r) = curve.panel(width as f32/render_scale, height as f32/render_scale, params.radius);
         Self {
             resolution: [width as f32, height as f32],
@@ -259,7 +270,7 @@ impl Uniforms {
             extra: [calc_grow, hover_top, render_scale, 0.0],
             panel: [hw, hh, r, if continuous { curve.span } else { 0.0 }],
             outline: [params.outline_rgb[0],params.outline_rgb[1],params.outline_rgb[2],params.outline_opacity],
-            effects: [params.outline_width, if continuous {params.shadow_opacity} else {0.0},params.shadow_softness,params.shadow_offset_y],
+            effects: [params.outline_width, if continuous {shadow_opacity} else {0.0},shadow_sigma,shadow_offset],
             margin: [pad_px as f32,pad_px as f32,0.0,0.0],
             planes: curve.planes,
         }
@@ -279,6 +290,7 @@ pub struct Renderer {
     continuous: bool,
     panel_px: (u32,u32),
     pad_px: u32,
+    destination: Option<(i32,i32)>,
     geometry_tween: Option<(std::time::Instant,[f32;2],[f32;2])>,
     /// Logical→physical scale this renderer draws at (buffer size, glyphon text
     /// scale, and the WGSL physical→logical conversion all share this one value).
@@ -553,7 +565,7 @@ impl Renderer {
             ),
         });
 
-        let curve = crate::geometry::Curve::new(params.corner_transition);
+        let curve = crate::geometry::Curve::for_panel(params.corner_transition,panel_px.0 as f32/render_scale,panel_px.1 as f32/render_scale,params.radius);
         let uniforms = Uniforms::new(
             &params,
             panel_px.0,
@@ -584,6 +596,7 @@ impl Renderer {
             &curve,
             continuous,
             pad_px,
+            None,
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -661,6 +674,7 @@ impl Renderer {
             continuous,
             panel_px,
             pad_px,
+            destination: None,
             geometry_tween: None,
             render_scale,
             sel_top: 0.0,
@@ -1052,6 +1066,7 @@ impl Renderer {
             return;
         }
         self.panel_px = (pw,ph);
+        self.rebuild_panel_curve();
         self.config.width = pw + 2*self.pad_px;
         self.config.height = ph + 2*self.pad_px;
         self.surface.configure(&self.device, &self.config);
@@ -1107,6 +1122,7 @@ impl Renderer {
             &self.curve,
             self.continuous,
             self.pad_px,
+            self.destination,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
@@ -1162,7 +1178,21 @@ impl Renderer {
     }
 
     fn rebuild_panel_curve(&mut self) {
-        self.curve = crate::geometry::Curve::new(self.params.corner_transition);
+        self.curve = crate::geometry::Curve::for_panel(
+            self.params.corner_transition,
+            self.panel_px.0 as f32/self.render_scale,
+            self.panel_px.1 as f32/self.render_scale,
+            self.params.radius,
+        );
+    }
+
+    /// The viewport may change without a buffer resize (intro animation).
+    /// Update the shadow uniforms before presenting the matching frame.
+    pub fn set_surface_destination(&mut self,destination:(i32,i32)) {
+        if self.destination != Some(destination) {
+            self.destination=Some(destination);
+            self.write_uniforms();
+        }
     }
 
     /// Replace the glass appearance and redraw (used by config live-reload).
@@ -1184,18 +1214,19 @@ impl Renderer {
     pub fn geometry_animating(&self) -> bool { self.geometry_tween.is_some() }
 
     /// Advance radius and smoothing together; the same frame's blur region is
-    /// derived from these exact uniforms. Only rebuild the plane table when
-    /// smoothing, rather than radius alone, actually changes.
+    /// derived from these exact uniforms. Both radius and smoothing affect
+    /// the length of the vertical-side curvature ramp.
     pub fn tick_geometry(&mut self) -> bool {
         let Some((start,from,to)) = self.geometry_tween else {return false;};
         let t=(start.elapsed().as_secs_f32()/0.18).clamp(0.0,1.0);
         let e=t*t*(3.0-2.0*t);
         let smooth=if t>=1.0 {to[0]} else {from[0]+(to[0]-from[0])*e};
-        if self.params.corner_transition != smooth {
+        let radius=if t>=1.0 {to[1]} else {from[1]+(to[1]-from[1])*e};
+        if self.params.corner_transition != smooth || self.params.radius != radius {
             self.params.corner_transition=smooth;
+            self.params.radius=radius;
             self.rebuild_panel_curve();
         }
-        self.params.radius=if t>=1.0 {to[1]} else {from[1]+(to[1]-from[1])*e};
         if t>=1.0 { self.geometry_tween=None; }
         self.write_uniforms();
         true

@@ -161,8 +161,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);
 
     // One outer silhouette for every mode, every result count and every frame.
-    // The CPU supplies identical V3 corner planes and extents at every height.
-    // The legacy compositor fallback uses a circular radius.
+    // The CPU supplies V3 planes with fixed extents and a smooth vertical
+    // join as straight sides grow. The legacy fallback uses a circular radius.
     var dist = sd_squircle(p - half, half, r, 0.0);
     if (u.panel.w > 0.0) {
         dist = sd_continuous_panel(p-half);
@@ -176,7 +176,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let coverage = 1.0 - smoothstep(-feather,feather,dist);
     var shadow_alpha = 0.0;
     if (u.panel.w > 0.0 && u.effects.y > 0.0) {
-        let sigma = clamp(u.effects.z, 1.0, 18.0);
+        // Dynamic sigma is bounded by geometry::MAX_SHADOW_SIGMA; the
+        // transparent margin accommodates the maximum tail and y offset.
+        let sigma = clamp(u.effects.z, 1.0, 25.0);
         // Strict exterior mask: never darken the translucent panel interior.
         // Fade in over the first exterior pixel(s), with no interior feather.
         // Concentrate the shadow below the panel and its lower corner arcs.

@@ -3,8 +3,10 @@
 //! by vertical extent, anchor the extreme right/left tips. No ellipse stretch.
 pub const PLANES: usize = 128;
 /// Transparent margin for client-side shadow, in logical pixels.
-// 3.25 * maximum sigma (18) + maximum y offset (5) < 64.
-pub const SHADOW_PAD: i32 = 64;
+// Dynamic shadow: 3.25 * maximum sigma (25) + maximum offset (7) < 96.
+pub const SHADOW_PAD: i32 = 96;
+pub const MAX_SHADOW_SIGMA: f32 = 25.0;
+pub const MAX_SHADOW_OFFSET: f32 = 7.0;
 const STEPS: usize = 512;
 
 #[derive(Clone)]
@@ -19,12 +21,52 @@ pub struct Curve {
 const REFERENCE_RADIUS: f32 = 27.0;
 const LEGACY_RADIUS: f32 = 25.0;
 
+/// Smoothly scale the approved compact shadow from actual displayed area.
+/// Inputs are logical pixels, excluding the transparent shadow margin.
+/// Returns opacity, Gaussian sigma, and downward offset.
+pub fn shadow_profile(width: f32, height: f32, opacity: f32, sigma: f32, offset: f32) -> [f32;3] {
+    let area_scale = ((width.max(1.0)*height.max(1.0))/(580.0*55.0)).sqrt();
+    let t = ((area_scale-1.0)/2.2).clamp(0.0,1.0);
+    let ease = t*t*(3.0-2.0*t);
+    let opacity = if opacity.is_finite() {opacity.clamp(0.0,1.0)} else {0.16};
+    let sigma = if sigma.is_finite() {sigma.clamp(1.0,18.0)} else {14.0};
+    let offset = if offset.is_finite() {offset.clamp(0.0,5.0)} else {4.0};
+    [opacity*(1.0-0.18*ease),
+     (sigma+7.0*ease).min(MAX_SHADOW_SIGMA),
+     (offset+2.0*ease).min(MAX_SHADOW_OFFSET)]
+}
+
 impl Curve {
-    /// Build the same V3 quarter contour for every launcher height.
-    /// No height-dependent curvature morph: expanding only extends the sides.
-    pub fn new(smoothing: f32) -> Self {
+    fn ramp(smoothing: f32) -> f64 {
         let s = if smoothing.is_finite() { smoothing.clamp(0.0, 1.0) } else { 0.56 };
-        let f = 0.85 * f64::from(s);
+        0.85*f64::from(s)
+    }
+
+    /// The approved compact V3 curve, unchanged.
+    pub fn new(smoothing: f32) -> Self {
+        Self::integrate(Self::ramp(smoothing),0.0,None)
+    }
+
+    /// Keep the compact corner's horizontal/vertical extents, while easing
+    /// into a vertical straight side whenever there is room for one.
+    /// No mode flags: the ramp grows continuously with straight-side length.
+    pub fn for_panel(smoothing: f32, width: f32, height: f32, radius: f32) -> Self {
+        let reference = Self::new(smoothing);
+        let (_,hh,r) = reference.panel(width,height,radius);
+        let side = (2.0*(hh-r)).max(0.0);
+        let t = (side/28.0).clamp(0.0,1.0);
+        let blend = f64::from(t*t*t*(t*(t*6.0-15.0)+10.0));
+        let original = Self::ramp(smoothing);
+        if blend <= 0.0 || original <= 0.0 { return reference; }
+        let symmetric = original.min(0.5);
+        let f = original+(symmetric-original)*blend;
+        let g = symmetric*blend;
+        // Anisotropic normalization preserves the agreed bounding box. It
+        // does not change the zero curvature at either straight-edge join.
+        Self::integrate(f,g,Some(reference.span))
+    }
+
+    fn integrate(f: f64, g: f64, fixed_span: Option<f32>) -> Self {
         let mut points = [[0.0_f64; 2]; PLANES + 1];
         let (mut x, mut y) = (0.0, 0.0);
         for i in 0..STEPS {
@@ -32,21 +74,25 @@ impl Curve {
             let area = if t < f {
                 let z = t / f;
                 f * (z*z*z - 0.5*z*z*z*z)
+            } else if g > 0.0 && t > 1.0-g {
+                let z = (1.0-t)/g;
+                1.0-(f+g)/2.0-g*(z*z*z-0.5*z*z*z*z)
             } else {
                 t - f/2.0
             };
-            let a = std::f64::consts::FRAC_PI_2 * area / (1.0-f/2.0);
+            let a = std::f64::consts::FRAC_PI_2 * area / (1.0-(f+g)/2.0);
             x += a.cos() / STEPS as f64;
             y += a.sin() / STEPS as f64;
             if (i+1) % (STEPS/PLANES) == 0 {
                 points[(i+1)/(STEPS/PLANES)] = [x,y];
             }
         }
-        let span = (x/y) as f32;
+        let span = fixed_span.unwrap_or((x/y) as f32);
+        let x_scale = fixed_span.map(|v|f64::from(v)/x).unwrap_or(1.0/y);
         let mut planes = [[0.0; 4]; PLANES];
         for i in 0..PLANES {
-            let a = [points[i][0]/y, 1.0-points[i][1]/y];
-            let b = [points[i+1][0]/y, 1.0-points[i+1][1]/y];
+            let a = [points[i][0]*x_scale, 1.0-points[i][1]/y];
+            let b = [points[i+1][0]*x_scale, 1.0-points[i+1][1]/y];
             let dx = b[0]-a[0];
             let dy = b[1]-a[1];
             let len = dx.hypot(dy);
@@ -156,30 +202,46 @@ mod tests {
         }
     }
     #[test]
-    fn exact_corner_shape_and_extents_are_shared_across_states() {
+    fn side_easing_preserves_corner_extents_and_compact_reference() {
         for smooth in [0.0,0.15,0.56,0.8,1.0] {
-            let c=Curve::new(smooth);
+            let reference=Curve::new(smooth);
             for configured in [10.0,20.0,25.0,35.0] {
-                let (hw,hh,r)=c.panel(580.0,55.0,configured);
-                for height in [56.0,58.0,65.0,90.0,124.0,177.0,601.0,720.0] {
-                    let (ew,eh,er)=c.panel(580.0,height,configured);
-                    assert_eq!(hw,ew);
+                let (_,_,r)=reference.panel(580.0,55.0,configured);
+                for height in [55.0,56.0,58.0,65.0,90.0,124.0,177.0,601.0,720.0] {
+                    let c=Curve::for_panel(smooth,580.0,height,configured);
+                    let (_,_,er)=c.panel(580.0,height,configured);
                     assert_eq!(r,er);
-                    // Compare corresponding points from the top edge of each
-                    // corner, not the absolute coordinates of the whole panel.
-                    for step in 0..=32 {
-                        let offset=r*step as f32/32.0;
-                        let a=c.extent(hw,hh,r,hh-offset);
-                        let b=c.extent(ew,eh,er,eh-offset);
-                        assert!((a-b).abs()<0.01);
-                    }
+                    assert_eq!(reference.span,c.span);
+                    assert!(c.planes.iter().flatten().all(|v|v.is_finite()));
                 }
             }
         }
-        let c=Curve::new(0.56);
-        let (_,_,r)=c.panel(580.0,55.0,25.0);
+        let reference=Curve::new(0.56);
+        let compact=Curve::for_panel(0.56,580.0,55.0,25.0);
+        assert_eq!(reference.planes,compact.planes);
+        let full=Curve::for_panel(0.56,580.0,200.0,25.0);
+        let (_,_,r)=full.panel(580.0,200.0,25.0);
         assert_eq!(r,27.0);
-        assert!((r*c.span-39.25678).abs()<0.001);
+        assert!((r*full.span-39.25678).abs()<0.001);
+        assert!(full.planes[0][0]<0.001);
+        assert!(full.planes[PLANES-1][1]<0.001);
+        assert!(full.planes[PLANES-1][1] < reference.planes[PLANES-1][1]);
+    }
+
+    #[test]
+    fn shadow_scales_continuously_with_current_area() {
+        let base=shadow_profile(580.0,55.0,0.12,14.0,3.0);
+        assert_eq!(base,[0.12,14.0,3.0]);
+        let mut last=base;
+        for h in 56..=720 {
+            let next=shadow_profile(580.0,h as f32,0.12,14.0,3.0);
+            assert!(next[0]<=last[0] && next[1]>=last[1] && next[2]>=last[2]);
+            assert!((next[1]-last[1]).abs()<0.1);
+            assert!(next[1]<=MAX_SHADOW_SIGMA && next[2]<=MAX_SHADOW_OFFSET);
+            last=next;
+        }
+        assert!(shadow_profile(800.0,55.0,0.12,14.0,3.0)[1]>base[1]);
+        assert_eq!(shadow_profile(580.0,600.0,0.0,14.0,3.0)[0],0.0);
     }
 
     #[test]
@@ -193,7 +255,7 @@ mod tests {
                     let w=(580.0*scale).round()/scale;
                     let h=(height as f32*scale).round()/scale;
                     let pad=(SHADOW_PAD as f32*scale).round()/scale;
-                    let c=Curve::new(smooth);
+                    let c=Curve::for_panel(smooth,w,h,25.0);
                     let (hw,hh,r)=c.panel(w,h,25.0);
                     let dest=(580+2*SHADOW_PAD,height+2*SHADOW_PAD);
                     let rects=c.region_padded((w,h),dest,(1.0,1.0),25.0,pad);
@@ -217,7 +279,7 @@ mod tests {
 
     #[test]
     fn shadow_tail_fits_surface_padding() {
-        assert!(SHADOW_PAD as f32 >= 3.25*18.0+5.0);
+        assert!(SHADOW_PAD as f32 >= 3.25*MAX_SHADOW_SIGMA+MAX_SHADOW_OFFSET);
     }
     #[test]
     fn padded_region_excludes_shadow_margin() {

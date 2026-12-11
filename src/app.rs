@@ -1630,6 +1630,7 @@ impl App {
     /// Present one frame now (vsync-paced by the renderer's Fifo present).
     pub fn flush_render(&mut self, qh: &QueueHandle<Self>) {
         if let Some(ui) = self.ui.as_mut() && let Some(r) = ui.renderer.as_mut() {
+            r.set_surface_destination(ui.destination);
             if let Some(effect) = &ui.background_effect {
                 let key = r.blur_geometry_key(ui.destination);
                 if ui.blur_key != Some(key) {
