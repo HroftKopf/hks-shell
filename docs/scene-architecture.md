@@ -34,3 +34,13 @@ of 22 separate state arguments. Initialization preserves the legacy initial
 uniform values. The snapshot is stack-only and has no GPU resources; no
 new render passes, shader changes, allocation or scheduling changes.
 This is a paint-state boundary, not yet a general layer compositor.
+
+## Third increment: reusable glass paint resolution
+
+GlassLayer resolves logical dimensions, contour parameters, outline, dynamic
+shadow and raster margin from the existing material and caller-supplied curve.
+The uniform encoder uses the resolved fields without changing the existing
+formulas or WGSL ABI. This is a reusable panel paint-data boundary, not a
+multi-layer draw engine. The curve constructor remains launcher-specific;
+additional window shapes and positioned panels are future work. No new GPU
+passes, textures, blur requests or animation behavior are introduced.

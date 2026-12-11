@@ -21,6 +21,8 @@ use glyphon::{
 mod icons;
 mod scale;
 mod scene;
+mod layers;
+use layers::GlassLayer;
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
 use scale::{LogicalPx, RenderContext};
 use std::cell::RefCell;
@@ -212,20 +214,10 @@ impl Uniforms {
         let CalculatorPaint { copy_hover, calc_grow } = scene.calculator;
         let [content_scale_x, content_scale_y] = scene.presentation.scale;
         let content_fade = scene.presentation.opacity;
-        let (width,height)=context.buffer;
-        let (lw,lh)=(context.logical.0 as f32,context.logical.1 as f32);
-        let [sx,sy]=context.raster_scale();
-        // Use the surface's actual current logical size, minus padding, rather
-        // than the requested target or a collapsed/expanded mode flag.
-        let (vw,vh) = destination.map(|(dw,dh)|(
-            dw.max(1) as f32*width as f32/(width+2*pad_px) as f32,
-            dh.max(1) as f32*height as f32/(height+2*pad_px) as f32,
-        )).unwrap_or((lw,lh));
-        let [shadow_opacity,shadow_sigma,shadow_offset] = crate::geometry::shadow_profile(
-            vw*content_scale_x,vh*content_scale_y,
-            params.shadow_opacity,params.shadow_softness,params.shadow_offset_y,
-        );
-        let (hw, hh, r) = curve.panel(lw,lh,params.radius);
+        let layer = GlassLayer::resolve(params, context, curve, continuous, pad_px,
+            destination, scene.presentation);
+        let [lw,lh] = layer.logical_size;
+        let [sx,sy] = context.raster_scale();
         Self {
             resolution: [lw,lh],
             radius: params.radius,
@@ -258,10 +250,10 @@ impl Uniforms {
             // extra.z carries the logical→physical render scale for the shader's
             // physical→logical conversion; extra.w stays reserved (0).
             extra: [calc_grow, hover_top, sx, sy],
-            panel: [hw, hh, r, if continuous { curve.span } else { 0.0 }],
-            outline: [params.outline_rgb[0],params.outline_rgb[1],params.outline_rgb[2],params.outline_opacity],
-            effects: [params.outline_width, if continuous {shadow_opacity} else {0.0},shadow_sigma,shadow_offset],
-            margin: [pad_px as f32,pad_px as f32,0.0,0.0],
+            panel: layer.panel,
+            outline: layer.outline,
+            effects: layer.effects,
+            margin: layer.margin,
             planes: curve.planes,
         }
     }
