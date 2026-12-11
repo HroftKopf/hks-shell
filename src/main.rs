@@ -1,4 +1,6 @@
 mod app;
+mod animation;
+mod window;
 mod clipboard;
 mod config;
 mod geometry;

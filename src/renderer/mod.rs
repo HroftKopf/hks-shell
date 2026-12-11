@@ -25,6 +25,9 @@ mod layers;
 mod composition;
 mod panels;
 mod hierarchy;
+mod resources;
+mod layout;
+use resources::CurveCache;
 use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
@@ -269,6 +272,7 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     params: GlassParams,
     curve: crate::geometry::Curve,
+    curve_cache: CurveCache,
     continuous: bool,
     panel_px: (u32,u32),
     context: RenderContext,
@@ -657,6 +661,7 @@ impl Renderer {
             bind_group,
             params,
             curve,
+            curve_cache: CurveCache::default(),
             continuous,
             panel_px,
             context,
@@ -1204,7 +1209,7 @@ impl Renderer {
     }
 
     fn rebuild_panel_curve(&mut self) {
-        self.curve = crate::geometry::Curve::for_height(
+        self.curve = self.curve_cache.get(
             self.params.corner_transition,
             self.params.radius,
             self.context.logical.1 as f32,

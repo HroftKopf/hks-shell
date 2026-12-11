@@ -1,3 +1,4 @@
+use crate::animation::keyframe;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -109,18 +110,6 @@ const INTRO_DUR: f32 = 0.256; // 256 ms (20% faster than the 320 ms spec)
 
 /// Piecewise keyframe interpolation (smootherstep between points) at normalized
 /// time `p` in 0..1. `kfs` must be sorted by time and span [0, 1].
-fn keyframe(p: f32, kfs: &[(f32, f32)]) -> f32 {
-    let p = p.clamp(0.0, 1.0);
-    for w in kfs.windows(2) {
-        let (t0, v0) = w[0];
-        let (t1, v1) = w[1];
-        if p <= t1 {
-            let local = if t1 > t0 { (p - t0) / (t1 - t0) } else { 1.0 };
-            return v0 + (v1 - v0) * smoothstep(0.0, 1.0, local);
-        }
-    }
-    kfs.last().map_or(1.0, |&(_, v)| v)
-}
 
 /// Horizontal spawn scale over normalized time: 1.035 → 0.992 (pull-in past rest)
 /// → 1.002 (tiny settle out) → 1.0. Total delta kept ≤ 4%.

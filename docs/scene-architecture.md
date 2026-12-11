@@ -87,3 +87,16 @@ existing animation tick ordering and timing remain unchanged. A current
 surface's preferred scale is applied at the next flush, preserving logical
 layout and recalculating raster padding and physical text anchors. A failed
 surface acquisition retains the redraw request. Supersampling is deferred.
+
+## Eighth increment: architecture consolidation
+
+The active launcher caches exact continuous-corner geometry (64 LRU entries;
+no quantization). Positioned panel bindings can be reused by command slot and
+only changed uniforms are uploaded. Logical split layout has fixed sidebar and
+minimum content constraints. The existing intro animation samples a shared
+keyframe function. WindowSpec describes future xdg_toplevel constraints; it
+is not an actual Wayland window. Rounded ancestor masks and isolated group
+opacity still need a compositing target/mask implementation; rectangular clip
+and inherited opacity are not equivalent. The new panel backend still needs
+an integrated GPU smoke test. Do not mark the entire engine complete until
+these are implemented and tested. Keep the approved launcher path intact.

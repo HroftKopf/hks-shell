@@ -18,7 +18,7 @@ pub struct Panel {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct PanelUniform {
     rect: [f32;4],
     raster: [f32;4],
@@ -47,7 +47,8 @@ impl PanelUniform {
 }
 
 pub struct PreparedPanel {
-    _uniform: wgpu::Buffer,
+    uniform: wgpu::Buffer,
+    snapshot: PanelUniform,
     bind_group: wgpu::BindGroup,
 }
 pub struct PanelRenderer {
@@ -93,13 +94,13 @@ impl PanelRenderer {
     fn prepare_uniform(&self,device:&wgpu::Device,uniform:PanelUniform)->PreparedPanel {
         let buffer=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:Some("panel uniform"),contents:bytemuck::bytes_of(&uniform),
-            usage:wgpu::BufferUsages::UNIFORM,
+            usage:wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let bind_group=device.create_bind_group(&wgpu::BindGroupDescriptor {
             label:Some("panel binding"),layout:&self.layout,
             entries:&[wgpu::BindGroupEntry {binding:0,resource:buffer.as_entire_binding()}],
         });
-        PreparedPanel{_uniform:buffer,bind_group}
+        PreparedPanel{uniform:buffer,snapshot:uniform,bind_group}
     }
 
     pub fn prepare_tree(&self,device:&wgpu::Device,root:&LayerNode,context:RenderContext)->Vec<PreparedPanel> {
@@ -111,6 +112,25 @@ impl PanelRenderer {
             }
         });
         out
+    }
+
+    /// Reuse bindings by ordered command slot. Only changed uniform bytes
+    /// are uploaded; obsolete slots are released after a smaller scene.
+    pub fn update_tree(&self,device:&wgpu::Device,queue:&wgpu::Queue,root:&LayerNode,
+                       context:RenderContext,prepared:&mut Vec<PreparedPanel>) {
+        let target=Rect([0.0,0.0,context.logical.0 as f32,context.logical.1 as f32]);
+        let mut index=0;
+        root.visit(target,&mut |panel,clip| {
+            let Some(u)=PanelUniform::resolve_clipped(panel,context,clip) else {return;};
+            if let Some(old)=prepared.get_mut(index) {
+                if old.snapshot!=u {
+                    queue.write_buffer(&old.uniform,0,bytemuck::bytes_of(&u));
+                    old.snapshot=u;
+                }
+            } else {prepared.push(self.prepare_uniform(device,u));}
+            index+=1;
+        });
+        prepared.truncate(index);
     }
 
     /// Caller supplies a full-target viewport/scissor. Slice order is back to front.
