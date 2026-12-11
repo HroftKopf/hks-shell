@@ -175,7 +175,7 @@ fn kind_hint(source: ResultSource, icon: Option<&str>) -> String {
 const DEFAULT_OUTPUT_WIDTH: i32 = 2867;
 const DEFAULT_OUTPUT_HEIGHT: i32 = 1200;
 
-const SURFACE_HEIGHT: i32 = 55; // search-row height (native)
+const SURFACE_HEIGHT: i32 = BAR_H as i32; // search-row height (native)
 
 /// On-screen shrink factor (1.0 = native, no viewport downscale).
 const UI_SCALE: f32 = 1.0;
@@ -1034,7 +1034,7 @@ impl App {
             let cont_left = self.surface_width as f32 - margin - modes.len() as f32 * seg_w;
             for (k, &mode) in modes.iter().enumerate() {
                 let cx = cont_left + (k as f32 + 0.5) * seg_w;
-                if ((dx - cx).powi(2) + (dy - 27.5).powi(2)).sqrt() <= 19.5 {
+                if ((dx - cx).powi(2) + (dy - BAR_H * 0.5).powi(2)).sqrt() <= 19.5 {
                     self.switch_to_mode(mode);
                     return;
                 }
@@ -1159,7 +1159,7 @@ impl App {
             let cont_left = self.surface_width as f32 - margin - modes.len() as f32 * seg_w;
             return (0..modes.len()).any(|k| {
                 let cx = cont_left + (k as f32 + 0.5) * seg_w;
-                ((dx - cx).powi(2) + (dy - 27.5).powi(2)).sqrt() <= 19.5
+                ((dx - cx).powi(2) + (dy - BAR_H * 0.5).powi(2)).sqrt() <= 19.5
             });
         }
         let row = ((dy - RESULTS_TOP + self.scroll_px) / ROW_H).floor();

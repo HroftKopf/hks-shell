@@ -24,22 +24,22 @@ use std::rc::Rc;
 
 pub use icons::{IconCache, RESULT_ICON_SIZES};
 
-// Search-row text layout (logical px). Row is BAR_H=55 tall (native, no downscale).
-const TEXT_TOP: f32 = 18.0;
+// Search-row text layout (logical px). Row is BAR_H=56 tall (native, no downscale).
+const TEXT_TOP: f32 = 18.5;
 const FONT_SIZE: f32 = 18.5; // input font
 const LINE_HEIGHT: f32 = 24.0;
 // Mode chip (shows the current scope, before the input).
 const CHIP_LEFT: f32 = 48.0; // after the magnifier (height 29 hardcoded in shader)
 const CHIP_GAP: f32 = 11.0; // gap chip -> input
 const CHIP_FONT: f32 = 12.0;
-const CHIP_TOP: f32 = 18.0; // baseline nudge to center in the row
+const CHIP_TOP: f32 = 18.5; // baseline nudge to center in the row
 const HINT_FONT: f32 = 10.0; // right-aligned row hint
 // Mode buttons on the right (3 circular buttons, 42 stride).
 const MODE_SEG_W: f32 = 42.0; // per-button stride
 const MODE_COUNT: usize = 4; // All / Apps / Files / Clipboard
 const MODE_MARGIN: f32 = 11.0; // gap from the row's right edge
 const MODE_ICON: f32 = 19.5; // mode icon size
-const MODE_CY: f32 = 27.5; // vertical center (search-row center)
+const MODE_CY: f32 = BAR_H * 0.5; // vertical center (search-row center)
 /// Bundled icon name per mode index (order must match `search::Mode::index`).
 /// The shader draws `MODE_COUNT` segments (`assets/shaders/glass.wgsl` count).
 const MODE_ICONS: [&str; MODE_COUNT] = [
@@ -60,7 +60,7 @@ fn physical(logical: u32, scale: f32) -> u32 {
 
 /// Search-bar height, and per-result row height. `pub` so the app sizes the
 /// panel to fit the result count using the same layout numbers.
-pub const BAR_H: f32 = 55.0; // search-row height
+pub const BAR_H: f32 = crate::geometry::COMPACT_HEIGHT; // search-row height
 pub const ROW_H: f32 = 53.0; // result-row height
 const RESULT_FONT: f32 = 14.0; // app name
 const COMPACT_FONT: f32 = 11.0; // clipboard rows (entries can be long)
@@ -69,7 +69,7 @@ const ANSWER_FONT: f32 = 22.0; // big calculator result
 const CALC_EXPR_FONT: f32 = 11.5; // small "expr =" line above the answer
 const CALC_LEFT: f32 = 34.0; // calc field text left pad (no row icon)
 const RESULT_LEFT: f32 = 69.6; // name start (tile-left + tile + gap), +3px right
-pub const RESULTS_TOP: f32 = 62.0; // BAR_H 55 + 7 results top padding
+pub const RESULTS_TOP: f32 = BAR_H + 7.0; // results top padding
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
 const NAME_DY: f32 = 13.0;
 const ICON_LEFT: f32 = 20.0; // icon tile left
@@ -580,7 +580,7 @@ impl Renderer {
             0.0,
             0.0,
             0.0,
-            62.0,
+            RESULTS_TOP,
             1.0,
             REVEAL_IDLE,
             1.0,  // content_scale_x
@@ -588,7 +588,7 @@ impl Renderer {
             1.0,  // content_fade (solid)
             0.0,  // separator_top (none)
             0.0,  // hide_bar_divider
-            63.0, // sb_track_top
+            RESULTS_TOP + 1.0, // sb_track_top
             0.0,  // copy_hover
             0.0,  // calc_grow
             0.0,  // hover_top
@@ -691,7 +691,7 @@ impl Renderer {
             content_fade: 1.0,
             separator_top: 0.0,
             hide_bar_divider: 0.0,
-            sb_track_top: 63.0,
+            sb_track_top: RESULTS_TOP + 1.0,
             copy_hover: 0.0,
             calc_grow: 0.0,
             hover_top: 0.0,
@@ -1312,7 +1312,7 @@ impl Renderer {
         // nine logical pixels free of glyphs, icons and scrolled row highlights.
         let scroll_shift = self.scroll_offset * self.render_scale;
         let clip_bottom = (self.panel_px.1 as f32 - 9.0*self.render_scale).floor().max(0.0) as i32;
-        let clip_top = ((61.0*self.render_scale).ceil() as i32).min(clip_bottom);
+        let clip_top = (((RESULTS_TOP-1.0)*self.render_scale).ceil() as i32).min(clip_bottom);
         let clip_left = (12.0*self.render_scale).ceil() as i32;
         let clip_right = (self.panel_px.0 as i32-clip_left).max(clip_left);
         self.text_renderer

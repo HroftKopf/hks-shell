@@ -21,14 +21,15 @@ pub struct Curve {
 }
 
 const DEFAULT_ARC_RADIUS: f32 = 25.0;
-// 55px search bar minus the existing 0.5px inset on both sides.
-const COMPACT_EXTENT: f32 = 27.0;
+// Shared logical height, with a 0.5px inset on both sides.
+pub const COMPACT_HEIGHT: f32 = 56.0;
+const COMPACT_EXTENT: f32 = COMPACT_HEIGHT * 0.5 - 0.5;
 
 /// Smoothly scale the approved compact shadow from actual displayed area.
 /// Inputs are logical pixels, excluding the transparent shadow margin.
 /// Returns opacity, Gaussian sigma, and downward offset.
 pub fn shadow_profile(width: f32, height: f32, opacity: f32, sigma: f32, offset: f32) -> [f32;3] {
-    let area_scale = ((width.max(1.0)*height.max(1.0))/(580.0*55.0)).sqrt();
+    let area_scale = ((width.max(1.0)*height.max(1.0))/(580.0*COMPACT_HEIGHT)).sqrt();
     let t = ((area_scale-1.0)/2.2).clamp(0.0,1.0);
     let ease = t*t*(3.0-2.0*t);
     let opacity = if opacity.is_finite() {opacity.clamp(0.0,1.0)} else {0.16};
@@ -50,7 +51,7 @@ impl Curve {
     pub fn fixed(smoothing: f32, radius: f32) -> Self {
         let s=Self::smoothing(smoothing);
         let full=0.45*s;
-        // A 27px arc alone fills the half-height. Reserve up to 2px for
+        // A 27.5px arc alone fills the half-height. Reserve up to 2px for
         // meaningful smoothing at the approved 56%, continuously as s rises.
         let max_radius=COMPACT_EXTENT-2.0*(s as f32/0.56).clamp(0.0,1.0);
         let nominal=if radius.is_finite() {radius} else {DEFAULT_ARC_RADIUS};
@@ -183,8 +184,8 @@ mod tests {
     fn fixed_corner_has_symmetric_curvature_ramps() {
         let c=Curve::fixed(0.56,27.0);
         assert!((c.span-1.0).abs()<1e-5);
-        assert!((c.corner_extent-27.0).abs()<0.001);
-        assert!((c.corner_extent/c.extent_per_radius-25.0).abs()<0.001);
+        assert!((c.corner_extent-27.5).abs()<0.001);
+        assert!((c.corner_extent/c.extent_per_radius-25.5).abs()<0.001);
         assert!(c.planes[0][0]<0.001);
         assert!(c.planes[PLANES-1][1]<0.001);
         let circle=Curve::fixed(0.0,25.0);
@@ -193,7 +194,7 @@ mod tests {
     #[test]
     fn region_is_symmetric_and_inside_at_multiple_scales() {
         let c = Curve::fixed(0.56,25.0);
-        for (w,h) in [(580,55),(580,102),(580,410),(120,55)] {
+        for (w,h) in [(580,56),(580,102),(580,410),(120,56)] {
             let (hw,hh,r)=c.panel(w as f32,h as f32,25.0);
             let rects=c.region((w as f32,h as f32),(w,h),(1.0,1.0),25.0);
             assert!(!rects.is_empty());
@@ -214,8 +215,8 @@ mod tests {
         for smoothing in [0.0,0.15,0.56,1.0] {
             for radius in [10.0,25.0,27.0,35.0] {
                 let c=Curve::fixed(smoothing,radius);
-                let (hw,hh,r)=c.panel(580.0,55.0,radius);
-                for h in 55..=720 {
+                let (hw,hh,r)=c.panel(580.0,56.0,radius);
+                for h in 56..=720 {
                     let (ew,eh,er)=c.panel(580.0,h as f32,radius);
                     assert_eq!(hw,ew);
                     assert_eq!(r,er);
@@ -230,25 +231,25 @@ mod tests {
 
     #[test]
     fn shadow_scales_continuously_with_current_area() {
-        let base=shadow_profile(580.0,55.0,0.12,14.0,3.0);
+        let base=shadow_profile(580.0,56.0,0.12,14.0,3.0);
         assert_eq!(base,[0.12,14.0,3.0]);
         let mut last=base;
-        for h in 56..=720 {
+        for h in 57..=720 {
             let next=shadow_profile(580.0,h as f32,0.12,14.0,3.0);
             assert!(next[0]<=last[0] && next[1]>=last[1] && next[2]>=last[2]);
             assert!((next[1]-last[1]).abs()<0.1);
             assert!(next[1]<=MAX_SHADOW_SIGMA && next[2]<=MAX_SHADOW_OFFSET);
             last=next;
         }
-        assert!(shadow_profile(800.0,55.0,0.12,14.0,3.0)[1]>base[1]);
+        assert!(shadow_profile(800.0,56.0,0.12,14.0,3.0)[1]>base[1]);
         assert_eq!(shadow_profile(580.0,600.0,0.0,14.0,3.0)[0],0.0);
     }
 
     #[test]
     fn all_panel_heights_keep_blur_and_input_inside_glass() {
-        // 55px search bar; intermediate frames; one to ten result rows;
+        // 56px search bar; intermediate frames; one to ten result rows;
         // extra heights for wrapped calculator answers.
-        let heights=[55,56,58,65,75,90,100,124,177,230,283,336,389,442,495,548,601,660,720];
+        let heights=[56,57,58,65,75,90,100,124,177,230,283,336,389,442,495,548,601,660,720];
         for height in heights {
             for scale in [1.0_f32,1.2,1.5,2.0] {
                 for smooth in [0.0,0.56,1.0] {
@@ -285,16 +286,16 @@ mod tests {
     fn padded_region_excludes_shadow_margin() {
         let c=Curve::fixed(0.56,25.0);
         let pad=SHADOW_PAD;
-        let rects=c.region_padded((580.0,55.0),(580+2*pad,55+2*pad),(1.0,1.0),25.0,pad as f32);
+        let rects=c.region_padded((580.0,56.0),(580+2*pad,56+2*pad),(1.0,1.0),25.0,pad as f32);
         assert!(!rects.is_empty());
         for [x,y,w,h] in rects {
-            assert!(x>=pad && y>=pad && x+w<=580+pad && y+h<=55+pad);
+            assert!(x>=pad && y>=pad && x+w<=580+pad && y+h<=56+pad);
         }
     }
     #[test]
     fn animation_transform_stays_inside_destination() {
         let c=Curve::fixed(0.56,25.0);
-        let rects=c.region((580.0,55.0),(601,57),(0.998,0.986),25.0);
+        let rects=c.region((580.0,56.0),(601,57),(0.998,0.986),25.0);
         assert!(!rects.is_empty());
         for [x,y,w,h] in rects {
             assert!(x>=0 && y>=0 && x+w<=601 && y+h<=57);

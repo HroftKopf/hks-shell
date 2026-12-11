@@ -141,3 +141,8 @@ selected by bisection. No curve rebuild on resize; only config changes rebuild
 it. Previous adaptive-height descriptions are superseded. The shadow remains
 area-dependent. Surfaces unexpectedly smaller than the compact bar may still
 require defensive uniform corner scaling.
+
+The compact panel is now 56 logical px tall. Its centre is 28px and the
+fixed corner extent is at most 27.5px with the existing half-pixel inset.
+At 56% smoothing the maximum effective arc radius is 25.5px. The curve
+is still fixed across panel heights.
