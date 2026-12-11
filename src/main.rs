@@ -26,6 +26,10 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use app::App;
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--scene-preview") {
+        window::run_preview();
+        return;
+    }
     // `--daemon` (used by spawn-at-startup) starts hidden; a bare invocation
     // (the hotkey) toggles a running daemon, or becomes one and shows.
     let start_hidden = std::env::args().any(|arg| arg == "--daemon");

@@ -110,3 +110,13 @@ support-plane distance field. Targets are reused per simultaneous depth and
 resized with the target. This is intentionally isolated from the launcher.
 It is a correctness-first prototype: full-target group textures and per-draw
 uniforms, no glyph interleaving, no GPU performance measurements yet.
+
+## Tenth increment: real xdg-shell scene preview
+
+Run `hks-shell --scene-preview` to exercise GroupRenderer in a separate
+resizable Wayland toplevel. It bypasses launcher IPC, acknowledges configure,
+uses fractional-scale events and a viewport, and redraws only when dirty.
+A fixed 200-logical-pixel sidebar and resizing content pane test the layout;
+overlapping test panels deliberately extend beyond the rounded content mask.
+The preview is not the final settings UI: no text, controls, backdrop blur,
+or settings persistence yet. It requires a real Wayland/GPU smoke test.

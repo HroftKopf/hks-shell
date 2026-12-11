@@ -15,3 +15,173 @@ impl WindowSpec {
         if self.resizable {[size[0].max(self.minimum[0]),size[1].max(self.minimum[1])]} else {self.initial}
     }
 }
+
+// Standalone xdg-shell preview. Owns its connection and GPU surface; never
+// participates in launcher IPC and never changes launcher state.
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use raw_window_handle::{RawDisplayHandle,RawWindowHandle,WaylandDisplayHandle,WaylandWindowHandle};
+use wayland_client::{Connection,Dispatch,Proxy,QueueHandle,delegate_noop,globals::{registry_queue_init,GlobalListContents},protocol::{wl_compositor,wl_registry,wl_surface}};
+use wayland_protocols::xdg::shell::client::{xdg_wm_base,xdg_surface,xdg_toplevel};
+use wayland_protocols::wp::{viewporter::client::{wp_viewporter,wp_viewport},fractional_scale::v1::client::{wp_fractional_scale_manager_v1,wp_fractional_scale_v1}};
+use crate::renderer::{groups::GroupRenderer,hierarchy::{LayerNode,Transform},layout::horizontal_split,panels::Panel,scale::RenderContext};
+
+struct Preview {
+    size:[u32;2], pending:[u32;2], scale:f32, configured:bool, dirty:bool, closed:bool,
+}
+impl Dispatch<wl_registry::WlRegistry,GlobalListContents> for Preview {
+    fn event(_: &mut Self,_:&wl_registry::WlRegistry,_:wl_registry::Event,_:&GlobalListContents,_:&Connection,_:&QueueHandle<Self>) {}
+}
+delegate_noop!(Preview: ignore wl_compositor::WlCompositor);
+delegate_noop!(Preview: ignore wl_surface::WlSurface);
+delegate_noop!(Preview: ignore wp_viewporter::WpViewporter);
+delegate_noop!(Preview: ignore wp_viewport::WpViewport);
+delegate_noop!(Preview: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+impl Dispatch<xdg_wm_base::XdgWmBase,()> for Preview {
+    fn event(_: &mut Self,p:&xdg_wm_base::XdgWmBase,e:xdg_wm_base::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping{serial}=e {p.pong(serial);}
+    }
+}
+impl Dispatch<xdg_surface::XdgSurface,()> for Preview {
+    fn event(s:&mut Self,p:&xdg_surface::XdgSurface,e:xdg_surface::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
+        if let xdg_surface::Event::Configure{serial}=e {
+            p.ack_configure(serial);
+            s.size=s.pending;
+            s.configured=true;
+            s.dirty=true;
+        }
+    }
+}
+impl Dispatch<xdg_toplevel::XdgToplevel,()> for Preview {
+    fn event(s:&mut Self,_:&xdg_toplevel::XdgToplevel,e:xdg_toplevel::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
+        match e {
+            xdg_toplevel::Event::Configure{width,height,..}=>{
+                if width>0 {s.pending[0]=width as u32;}
+                if height>0 {s.pending[1]=height as u32;}
+            }
+            xdg_toplevel::Event::Close=>s.closed=true,
+            _=>{}
+        }
+    }
+}
+impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1,()> for Preview {
+    fn event(s:&mut Self,_:&wp_fractional_scale_v1::WpFractionalScaleV1,e:wp_fractional_scale_v1::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
+        if let wp_fractional_scale_v1::Event::PreferredScale{scale}=e {
+            if scale>0 {s.scale=scale as f32/120.0;s.dirty=true;}
+        }
+    }
+}
+
+fn panel(rect:[f32;4],fill:[f32;4])->Panel {
+    Panel{rect,radius:27.0,transition:1.0,fill,outline:[1.0,1.0,1.0,0.22],outline_width:0.9,opacity:1.0}
+}
+fn preview_scene(size:[u32;2])->LayerNode {
+    let [w,h]=size.map(|n|n as f32);
+    let mut root=LayerNode {
+        panel:Some(panel([0.0,0.0,w,h],[0.06,0.06,0.07,0.88])),
+        mask_to_panel:true,..Default::default()
+    };
+    if let Some(layout)=horizontal_split([w,h],16.0,12.0,200.0,1.0) {
+        let sidebar=LayerNode{panel:Some(panel(layout.sidebar.0,[0.18,0.18,0.19,0.48])),..Default::default()};
+        let [x,y,cw,ch]=layout.content.0;
+        let content=LayerNode{
+            transform:Transform{origin:[x,y],opacity:0.85,..Default::default()},
+            panel:Some(panel([0.0,0.0,cw,ch],[0.18,0.18,0.19,0.48])),
+            mask_to_panel:true,
+            children:vec![
+                LayerNode{panel:Some(panel([cw*0.12,ch*0.15,cw*0.55,ch*0.55],[0.3,0.45,0.65,0.8])),..Default::default()},
+                LayerNode{panel:Some(panel([cw*0.37,ch*0.35,cw*0.73,ch*0.75],[0.45,0.3,0.65,0.8])),..Default::default()},
+            ],..Default::default()
+        };
+        root.children.extend([sidebar,content]);
+    }
+    root
+}
+
+pub fn run_preview() {
+    let spec=WindowSpec::settings();
+    let conn=Connection::connect_to_env().expect("Wayland connection");
+    let (globals,mut events)=registry_queue_init::<Preview>(&conn).expect("registry");
+    let qh=events.handle();
+    let compositor:wl_compositor::WlCompositor=globals.bind(&qh,1..=6,()).expect("compositor");
+    let wm:xdg_wm_base::XdgWmBase=globals.bind(&qh,1..=6,()).expect("xdg shell");
+    let viewporter:wp_viewporter::WpViewporter=globals.bind(&qh,1..=1,()).expect("viewporter");
+    let fs_manager:Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>=globals.bind(&qh,1..=1,()).ok();
+    let surface=compositor.create_surface(&qh,());
+    let viewport=viewporter.get_viewport(&surface,&qh,());
+    let fractional=fs_manager.as_ref().map(|m|m.get_fractional_scale(&surface,&qh,()));
+    let xdg=wm.get_xdg_surface(&surface,&qh,());
+    let top=xdg.get_toplevel(&qh,());
+    top.set_title("hks-shell — Scene Preview".into());
+    top.set_app_id("hks-shell-scene-preview".into());
+    top.set_min_size(spec.minimum[0] as i32,spec.minimum[1] as i32);
+    let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false};
+    surface.commit();
+    while !state.configured && !state.closed {events.blocking_dispatch(&mut state).expect("initial configure");}
+    if state.closed {return;}
+    let instance=wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let raw_display=RawDisplayHandle::Wayland(WaylandDisplayHandle::new(NonNull::new(conn.backend().display_ptr() as *mut c_void).unwrap()));
+    let raw_window=RawWindowHandle::Wayland(WaylandWindowHandle::new(NonNull::new(surface.id().as_ptr() as *mut c_void).unwrap()));
+    let gpu_surface=unsafe {instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle:Some(raw_display),raw_window_handle:raw_window
+    }).expect("GPU surface")};
+    let adapter=pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference:wgpu::PowerPreference::LowPower,compatible_surface:Some(&gpu_surface),
+        force_fallback_adapter:false,apply_limit_buckets:false
+    })).expect("GPU adapter");
+    let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label:Some("scene preview"),required_features:wgpu::Features::empty(),
+        required_limits:wgpu::Limits::downlevel_defaults(),experimental_features:Default::default(),
+        memory_hints:Default::default(),trace:wgpu::Trace::Off
+    })).expect("GPU device");
+    let caps=gpu_surface.get_capabilities(&adapter);
+    let format=caps.formats.iter().copied().find(|f|matches!(f,wgpu::TextureFormat::Bgra8Unorm|wgpu::TextureFormat::Rgba8Unorm)).unwrap_or(caps.formats[0]);
+    let mut config=gpu_surface.get_default_config(&adapter,1,1).expect("surface configuration");
+    config.format=format;
+    config.alpha_mode=caps.alpha_modes.iter().copied().find(|m|*m==wgpu::CompositeAlphaMode::PreMultiplied).unwrap_or(caps.alpha_modes[0]);
+    config.present_mode=wgpu::PresentMode::Fifo;
+    let mut renderer=GroupRenderer::new(&device,format);
+    let mut applied=None;
+    while !state.closed {
+        if state.dirty {
+            let context=RenderContext::new(state.size[0],state.size[1],state.scale,state.scale);
+            let limit=device.limits().max_texture_dimension_2d;
+            if context.buffer.0>limit || context.buffer.1>limit {eprintln!("scene preview: target exceeds GPU limit");break;}
+            if applied!=Some(context.buffer) {
+                config.width=context.buffer.0;
+                config.height=context.buffer.1;
+                gpu_surface.configure(&device,&config);
+                applied=Some(context.buffer);
+            }
+            viewport.set_destination(state.size[0] as i32,state.size[1] as i32);
+            xdg.set_window_geometry(0,0,state.size[0] as i32,state.size[1] as i32);
+            match gpu_surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)|wgpu::CurrentSurfaceTexture::Suboptimal(frame)=>{
+                    let view=frame.texture.create_view(&Default::default());
+                    let mut encoder=device.create_command_encoder(&Default::default());
+                    renderer.encode(&device,&mut encoder,&view,&preview_scene(state.size),context);
+                    queue.submit(Some(encoder.finish()));
+                    queue.present(frame);
+                    state.dirty=false;
+                }
+                wgpu::CurrentSurfaceTexture::Lost|wgpu::CurrentSurfaceTexture::Outdated=>{applied=None;}
+                _=>{std::thread::sleep(std::time::Duration::from_millis(16));}
+            }
+        }
+        if state.dirty {
+            events.dispatch_pending(&mut state).expect("preview dispatch");
+            let _=conn.flush();
+        } else {
+            events.blocking_dispatch(&mut state).expect("preview dispatch");
+        }
+    }
+    drop(renderer);
+    drop(gpu_surface);
+    if let Some(f)=fractional {f.destroy();}
+    viewport.destroy();
+    top.destroy();
+    xdg.destroy();
+    surface.destroy();
+    wm.destroy();
+    let _=conn.flush();
+}

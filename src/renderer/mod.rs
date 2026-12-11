@@ -19,15 +19,15 @@ use glyphon::{
 };
 
 mod icons;
-mod scale;
+pub(crate) mod scale;
 mod scene;
 mod layers;
 mod composition;
-mod panels;
-mod groups;
-mod hierarchy;
+pub(crate) mod panels;
+pub(crate) mod groups;
+pub(crate) mod hierarchy;
 mod resources;
-mod layout;
+pub(crate) mod layout;
 use resources::CurveCache;
 use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
