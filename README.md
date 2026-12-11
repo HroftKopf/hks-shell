@@ -36,50 +36,69 @@ usage; `↵` opens the selection:
   <img src="docs/calculator.png" width="760" alt="hks-shell — inline calculator showing 2-2 = 0">
 </p>
 
-**Scoped file search** — narrow a query to a directory with `in:`:
+**Scoped file search** — narrow a query to a directory with `in:` (replace the path as needed):
 
 <p align="center">
   <img src="docs/files-scope.png" width="760" alt="hks-shell — file search scoped to ~/.config/ with in:">
 </p>
 
-## Install (NixOS)
+## Install from Git
 
-Fresh niri, nothing set up? One line — clones to `~/hks-shell`, builds, and
-wires it into your niri config:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/HroftKopf/hks-shell/main/bootstrap.sh | bash
-```
-
-`git` and the Rust toolchain are pulled in via `nix-shell` on demand if they're
-not installed yet — nothing lands in your global environment.
-
-Or clone it yourself and run the installer:
+The installer targets Arch Linux, Debian/Ubuntu, Fedora and NixOS. Other Linux
+systems can build with a recent Rust toolchain and the required native libraries.
+A compatible Wayland compositor and working graphics driver are required.
+Install the prerequisites listed in [INSTALL.md](INSTALL.md) first.
 
 ```bash
-git clone https://github.com/HroftKopf/hks-shell.git ~/hks-shell
-cd ~/hks-shell && ./install.sh
+git clone https://github.com/HroftKopf/hks-shell.git
+cd hks-shell
+./install.sh
 ```
 
-It builds the release binary, installs `~/.config/hks-shell/config.toml` from
-the shipped defaults, and wires the launcher into `~/.config/niri/config.kdl`
-(includes the visual fragment, starts the hidden daemon at login, and binds
-`Mod+R` to toggle it). It only edits your user files — never `sudo`, never
-`/etc/nixos` — and is safe to re-run (idempotent; it backs up `config.kdl`
-before editing). A Rust toolchain (`cargo`) must be on `PATH`; if it isn't,
-run it as `nix-shell -p cargo rustc --run ./install.sh`.
+The installer builds with Cargo using the checked-in lockfile, installs the launcher
+into `~/.local/bin`, preserves existing user configuration, and does not modify
+compositor configuration. On NixOS it uses `shell.nix` and an installed runtime wrapper.
 
-The frosted-glass backdrop (blur + rounded corners + drop shadow) uses **stock
-niri** features — validated against niri 26.04, no compositor fork required.
-The client draws the tint/rim; niri renders the blur behind it via the
-`layer-rule` in the included fragment.
+**Validation:** Release build and installation verified on Arch Linux. Graphical
+launch verification remains pending due to a local NVIDIA driver/library version
+mismatch. Other distribution paths, updates and removal are not yet runtime-tested.
 
-## Build & run manually
+## Run
 
 ```bash
-nix-shell --run 'cargo build --release'
-./run.sh --daemon   # start hidden; Mod+R toggles it
+hks-shell --daemon
 ```
 
-On NixOS, `run.sh` wraps the binary with the `LD_LIBRARY_PATH` from `shell.nix`
-(cached) and resolves the repo from its own location.
+Run `hks-shell` again to show or hide the launcher. If the command is not found,
+use `~/.local/bin/hks-shell` or add that directory to your graphical session's PATH.
+For startup, keybind and blur configuration in Niri, follow [INSTALL.md](INSTALL.md).
+The frosted-glass effect requires a compatible Niri version (previously validated
+against 26.04); other compositors may not offer equivalent effects.
+
+## Update
+
+```bash
+git pull --ff-only
+./install.sh
+```
+
+Restart the existing daemon to use the new binary (see [INSTALL.md](INSTALL.md)).
+
+## Uninstall
+
+Remove the launcher references from your compositor configuration first, then run:
+
+```bash
+./uninstall.sh
+```
+
+User configuration and history are retained. The installer does not remove build dependencies.
+
+## Development
+
+```bash
+cargo build --release --locked
+```
+
+On NixOS, use `nix-shell --run 'cargo build --release --locked'` instead.
+The compatibility `run.sh` wrapper runs the installed application.

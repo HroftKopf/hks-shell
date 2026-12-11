@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+data="${XDG_DATA_HOME:-$HOME/.local/share}/hks-shell"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/hks-shell"
+mkdir -p "$cache"
+valid() {
+    local entry
+    local -a paths
+    [[ -s "$cache/nix-library-path" ]] || return 1
+    IFS=: read -r -a paths < "$cache/nix-library-path" || return 1
+    for entry in "${paths[@]}"; do
+        [[ -z $entry || -d $entry ]] || return 1
+    done
+}
+if ! valid; then
+    tmp=$(mktemp "$cache/nix-library-path.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    nix-shell "$data/shell.nix" --run 'printf "%s\n" "$LD_LIBRARY_PATH"' > "$tmp"
+    mv -fT -- "$tmp" "$cache/nix-library-path"
+fi
+export LD_LIBRARY_PATH="$(cat "$cache/nix-library-path")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$data/hks-shell-bin" "$@"
