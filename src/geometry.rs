@@ -165,16 +165,21 @@ impl Curve {
     /// Same shape in a surface with a transparent shadow margin. `pad` is
     /// the actual physical padding converted back to design coordinates.
     pub fn region_padded(&self, design: (f32,f32), dest: (i32,i32), scale: (f32,f32), radius: f32, pad: f32) -> Vec<[i32;4]> {
+        self.region_padded_axes(design,dest,scale,radius,[pad,pad])
+    }
+
+    /// Convert independently rounded raster margins back to logical space.
+    pub fn region_padded_axes(&self, design: (f32,f32), dest: (i32,i32), scale: (f32,f32), radius: f32, pad: [f32;2]) -> Vec<[i32;4]> {
         let (w,h) = design;
         let (dw,dh) = dest;
         if dw <= 0 || dh <= 0 || w <= 0.0 || h <= 0.0 { return Vec::new(); }
         let (hw,hh,r) = self.panel(w,h,radius);
-        let viewport_x = dw as f32/(w+2.0*pad);
-        let viewport_y = dh as f32/(h+2.0*pad);
+        let viewport_x = dw as f32/(w+2.0*pad[0]);
+        let viewport_y = dh as f32/(h+2.0*pad[1]);
         let sx = scale.0 * viewport_x;
         let sy = scale.1 * viewport_y;
         let cx = dw as f32*0.5;
-        let cy = pad*viewport_y+h*0.5*sy;
+        let cy = pad[1]*viewport_y+h*0.5*sy;
         let mut out: Vec<[i32;4]> = Vec::new();
         for row in 0..dh {
             let y = ((row as f32-cy).abs().max((row as f32+1.0-cy).abs()))/sy;

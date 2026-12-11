@@ -202,3 +202,11 @@ The outer geometry and shader use logical dimensions, with independent
 actual x/y raster factors. Glyphon still uses its nominal uniform raster
 scale; full text/icon and per-axis padded blur alignment are follow-up work.
 No supersampling mode is enabled yet. Default corner_transition is 1.0.
+
+## Stage 3.2: shared raster transforms
+
+Text origins, caret layout and result clipping use logical coordinates and
+per-axis raster factors. Glyphon uses the vertical raster factor for its
+single glyph scale, so residual horizontal glyph-size differences from
+fractional buffer rounding are possible. Text viewport follows the intro
+transform. Blur uses independently converted x/y padding. No HiDPI yet.

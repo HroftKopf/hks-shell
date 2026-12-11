@@ -16,6 +16,10 @@ impl RenderContext {
     pub fn raster_scale(self)->[f32;2] {
         [self.buffer.0 as f32/self.logical.0 as f32,self.buffer.1 as f32/self.logical.1 as f32]
     }
+    pub fn logical_padding(self,pad:u32)->[f32;2] {
+        let [sx,sy]=self.raster_scale();
+        [pad as f32/sx,pad as f32/sy]
+    }
     pub fn resized(self,width:u32,height:u32)->Self {
         Self::new(width,height,self.display_scale,self.render_scale)
     }

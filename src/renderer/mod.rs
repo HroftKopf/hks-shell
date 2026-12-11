@@ -731,8 +731,8 @@ impl Renderer {
             has_calc_expr: false,
             chip_buffer,
             chip_width: 62.0,
-            chip_text_left: CHIP_LEFT * render_scale,
-            input_left: (CHIP_LEFT + 62.0 + CHIP_GAP) * render_scale,
+            chip_text_left: CHIP_LEFT,
+            input_left: CHIP_LEFT + 62.0 + CHIP_GAP,
             hint_buffer,
             sel_hint_buffer,
 
@@ -885,7 +885,7 @@ impl Renderer {
         // glyphon treats TextArea.left as PHYSICAL px (it doesn't scale `left`),
         // so the text sits at TEXT_LEFT / self.render_scale in the shader's logical
         // space. Match the caret to that, otherwise it drifts right by the scale.
-        let left = self.input_left / self.render_scale;
+        let left = self.input_left;
         let line_w = || {
             self.text_buffer
                 .layout_runs()
@@ -951,11 +951,11 @@ impl Renderer {
         self.chip_width = width;
         // glyphon TextArea.left is physical; the shader pill is logical — so
         // positions here are `logical * self.render_scale`.
-        self.chip_text_left = (CHIP_LEFT + (width - text_w) * 0.5) * self.render_scale;
-        self.input_left = (CHIP_LEFT + width + CHIP_GAP) * self.render_scale;
+        self.chip_text_left = CHIP_LEFT + (width - text_w) * 0.5;
+        self.input_left = CHIP_LEFT + width + CHIP_GAP;
         // Keep the caret glued to the (moving) input left edge, minus any scroll.
         self.caret_base_x =
-            self.input_left / self.render_scale + self.caret_offset - self.input_scroll;
+            self.input_left + self.caret_offset - self.input_scroll;
         self.write_uniforms();
     }
 
@@ -1255,12 +1255,12 @@ impl Renderer {
     /// Region is computed from the actual buffer geometry and viewport, not a
     /// second approximation of the requested design dimensions.
     pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
-        self.curve.region_padded(
+        self.curve.region_padded_axes(
             (self.context.logical.0 as f32,self.context.logical.1 as f32),
             destination,
             (self.content_scale_x, self.content_scale_y),
             self.params.radius,
-            self.pad_px as f32/self.context.raster_scale()[0],
+            self.context.logical_padding(self.pad_px),
         )
     }
 
@@ -1317,10 +1317,11 @@ impl Renderer {
         let icon_cache = self.icon_cache.borrow();
         // Results use the same inset viewport as the shader. Keep the final
         // nine logical pixels free of glyphs, icons and scrolled row highlights.
-        let scroll_shift = self.scroll_offset * self.render_scale;
-        let clip_bottom = (self.panel_px.1 as f32 - 9.0*self.render_scale).floor().max(0.0) as i32;
-        let clip_top = (((RESULTS_TOP-1.0)*self.render_scale).ceil() as i32).min(clip_bottom);
-        let clip_left = (12.0*self.render_scale).ceil() as i32;
+        let [sx,sy]=self.context.raster_scale();
+        let scroll_shift = self.scroll_offset * sy;
+        let clip_bottom = (self.panel_px.1 as f32 - 9.0*sy).floor().max(0.0) as i32;
+        let clip_top = (((RESULTS_TOP-1.0)*sy).ceil() as i32).min(clip_bottom);
+        let clip_left = (12.0*sx).ceil() as i32;
         let clip_right = (self.panel_px.0 as i32-clip_left).max(clip_left);
         self.text_renderer
             .prepare_with_custom(
@@ -1330,25 +1331,25 @@ impl Renderer {
                 &mut self.text_atlas,
                 &self.viewport,
                 {
-                    let row_top = RESULTS_TOP + NAME_DY - scroll_shift;
-                    let row_adv = ROW_H * self.render_scale; // physical per-row advance
-                    let title_right = (self.panel_px.0 as f32 - 92.0 * self.render_scale) as i32;
+                    let row_top = (RESULTS_TOP + NAME_DY)*sy - scroll_shift;
+                    let row_adv = ROW_H * sy; // physical per-row advance
+                    let title_right = (self.panel_px.0 as f32 - 92.0 * sx) as i32;
                     // Input scroll + clip: the query text shifts left by
                     // `input_scroll` when long and is clipped to the input area
                     // (between the chip and the mode buttons) so it never runs
                     // under the buttons. The caret follows via `caret_base_x`.
-                    let q_left = self.input_left - self.input_scroll * self.render_scale;
-                    let q_bounds_left = self.input_left as i32;
+                    let q_left = (self.input_left - self.input_scroll) * sx;
+                    let q_bounds_left = (self.input_left*sx) as i32;
                     let bar_w = self.context.logical.0 as f32;
                     let input_right = ((bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 6.0)
-                        * self.render_scale) as i32;
+                        * sx) as i32;
                     // Calculator answer/expression clip: stop before the copy
                     // button on the card's right so big numbers don't overlap it,
                     // and at the card's bottom edge so a low-sitting answer can't
                     // poke out under the plate.
-                    let calc_right = self.panel_px.0 as i32 - 64;
+                    let calc_right = self.panel_px.0 as i32 - (64.0*sx).round() as i32;
                     let calc_bottom =
-                        (((RESULTS_TOP + 55.5 + self.calc_grow) * self.render_scale) as i32).min(clip_bottom);
+                        (((RESULTS_TOP + 55.5 + self.calc_grow) * sy) as i32).min(clip_bottom);
                     // The answer sits below the (possibly wrapped) expression line.
                     let calc_answer_top = RESULTS_TOP
                         + 40.0
@@ -1364,8 +1365,8 @@ impl Renderer {
                         TextArea {
                             buffer: &self.text_buffer,
                             left: q_left,
-                            top: TEXT_TOP + 1.5,
-                            scale: self.render_scale,
+                            top: (TEXT_TOP + 1.5)*sy,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: q_bounds_left,
                                 top: 0,
@@ -1379,8 +1380,8 @@ impl Renderer {
                         TextArea {
                             buffer: &self.text_buffer,
                             left: q_left,
-                            top: TEXT_TOP,
-                            scale: self.render_scale,
+                            top: TEXT_TOP*sy,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: q_bounds_left,
                                 top: 0,
@@ -1393,9 +1394,9 @@ impl Renderer {
                         // Inline `in:<dir>` completion, dim, right after the query.
                         TextArea {
                             buffer: &self.ghost_buffer,
-                            left: q_left + self.query_line_w * self.render_scale,
-                            top: TEXT_TOP,
-                            scale: self.render_scale,
+                            left: q_left + self.query_line_w * sx,
+                            top: TEXT_TOP*sy,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: q_bounds_left,
                                 top: 0,
@@ -1410,9 +1411,9 @@ impl Renderer {
                         // is bundled).
                         TextArea {
                             buffer: &self.chip_buffer,
-                            left: self.chip_text_left + 0.7,
-                            top: CHIP_TOP,
-                            scale: self.render_scale,
+                            left: (self.chip_text_left + 0.7)*sx,
+                            top: CHIP_TOP*sy,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
@@ -1424,9 +1425,9 @@ impl Renderer {
                         },
                         TextArea {
                             buffer: &self.chip_buffer,
-                            left: self.chip_text_left,
-                            top: CHIP_TOP,
-                            scale: self.render_scale,
+                            left: self.chip_text_left*sx,
+                            top: CHIP_TOP*sy,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
@@ -1440,9 +1441,9 @@ impl Renderer {
                         // to 2px right as the selection lift ramps in.
                         TextArea {
                             buffer: &self.sel_hint_buffer,
-                            left: (-25.0 + 2.0 * self.sel_grow) * self.render_scale,
-                            top: RESULTS_TOP + NAME_DY - scroll_shift,
-                            scale: self.render_scale,
+                            left: (-25.0 + 2.0 * self.sel_grow) * sx,
+                            top: row_top,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: clip_left,
                                 top: clip_top,
@@ -1464,7 +1465,7 @@ impl Renderer {
                             buffer: &self.icon_anchor,
                             left: 0.0,
                             top: 0.0,
-                            scale: self.render_scale,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
@@ -1477,9 +1478,9 @@ impl Renderer {
                         // Small "expr =" line above the answer (empty otherwise).
                         TextArea {
                             buffer: &self.calc_expr_buffer,
-                            left: CALC_LEFT,
-                            top: RESULTS_TOP + 22.0,
-                            scale: self.render_scale,
+                            left: CALC_LEFT*sx,
+                            top: (RESULTS_TOP + 22.0)*sy,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
@@ -1492,9 +1493,9 @@ impl Renderer {
                         // Big calculator answer over the first row (empty otherwise).
                         TextArea {
                             buffer: &self.answer_buffer,
-                            left: CALC_LEFT,
-                            top: calc_answer_top,
-                            scale: self.render_scale,
+                            left: CALC_LEFT*sx,
+                            top: calc_answer_top*sy,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
@@ -1510,7 +1511,7 @@ impl Renderer {
                             buffer: &self.icon_anchor,
                             left: 0.0,
                             top: 0.0,
-                            scale: self.render_scale,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: clip_left,
                                 top: clip_top,
@@ -1531,9 +1532,9 @@ impl Renderer {
                         if top >= band_bot { continue; }
                         areas.push(TextArea {
                             buffer: &self.results_buffer,
-                            left: self.results_left,
+                            left: self.results_left*sx,
                             top: row_top,
-                            scale: self.render_scale,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: clip_left,
                                 top,
@@ -1545,9 +1546,9 @@ impl Renderer {
                         });
                         areas.push(TextArea {
                             buffer: &self.hint_buffer,
-                            left: -25.0 * self.render_scale,
+                            left: -25.0 * sx,
                             top: row_top,
-                            scale: self.render_scale,
+                            scale: sy,
                             bounds: TextBounds {
                                 left: clip_left,
                                 top,
@@ -1594,7 +1595,9 @@ impl Renderer {
 
             // Glyphon keeps panel-local coordinates. Translate its viewport,
             // not every text area or clip bound, into the padded swapchain.
-            pass.set_viewport(self.pad_px as f32,self.pad_px as f32,self.panel_px.0 as f32,self.panel_px.1 as f32,0.0,1.0);
+            let vw=self.panel_px.0 as f32*self.content_scale_x.max(0.001);
+            let vh=self.panel_px.1 as f32*self.content_scale_y.max(0.001);
+            pass.set_viewport(self.pad_px as f32+(self.panel_px.0 as f32-vw)*0.5,self.pad_px as f32,vw,vh,0.0,1.0);
             pass.set_scissor_rect(self.pad_px,self.pad_px,self.panel_px.0,self.panel_px.1);
             self.text_renderer
                 .render(&self.text_atlas, &self.viewport, &mut pass)
