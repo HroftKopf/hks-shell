@@ -65,3 +65,13 @@ analytic-background then glyph-batch order inside its original render pass.
 No arbitrary interleaving, independently positioned glass panels, or clipping
 hierarchy yet; those require a separate shape backend. No additional GPU passes
 or textures. The existing calibrated anchors are unchanged.
+
+## Sixth increment: opt-in positioned panel backend
+
+PanelRenderer prepares separately bound uniforms for positioned continuous-corner
+panels, then composites them back to front with premultiplied alpha. It reuses
+Curve support planes and the approved corner law; the existing radius clamp
+and half-pixel inset are retained. The standalone shader draws fill and outline
+only. Backdrop blur, shadows, nested clipping and batching optimization are
+not implemented here. Full-target triangle per panel is a prototype, not an
+optimized compositor. The launcher does not instantiate this backend.

@@ -1,0 +1,137 @@
+//! Opt-in independent panel backend for future settings windows.
+//! Not constructed by the launcher. Each prepared panel owns its uniform
+//! buffer, so multiple draws in a single submission cannot overwrite data.
+#![allow(dead_code)]
+use super::scale::RenderContext;
+use crate::geometry::{Curve, PLANES};
+use wgpu::util::DeviceExt;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Panel {
+    pub rect: [f32;4],
+    pub radius: f32,
+    pub transition: f32,
+    pub fill: [f32;4],
+    pub outline: [f32;4],
+    pub outline_width: f32,
+    pub opacity: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PanelUniform {
+    rect: [f32;4],
+    raster: [f32;4],
+    panel: [f32;4],
+    fill: [f32;4],
+    outline: [f32;4],
+    style: [f32;4],
+    planes: [[f32;4]; PLANES],
+}
+impl PanelUniform {
+    fn resolve(panel: Panel, context: RenderContext) -> Option<Self> {
+        if !panel.rect.iter().all(|v| v.is_finite())
+            || panel.rect[2] < 1.0 || panel.rect[3] < 1.0 { return None; }
+        let [_,_,w,h]=panel.rect;
+        let curve=Curve::for_height(panel.transition,panel.radius,h);
+        let (hw,hh,r)=curve.panel(w,h,panel.radius);
+        let [sx,sy]=context.raster_scale();
+        Some(Self { rect:panel.rect, raster:[sx,sy,0.0,0.0],
+            panel:[hw,hh,r,curve.span], fill:panel.fill, outline:panel.outline,
+            style:[panel.outline_width,panel.opacity,0.0,0.0], planes:curve.planes })
+    }
+}
+
+pub struct PreparedPanel {
+    _uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+pub struct PanelRenderer {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+}
+impl PanelRenderer {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label:Some("positioned panels"),
+            source:wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/panel.wgsl").into()),
+        });
+        let layout=device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label:Some("panel layout"),
+            entries:&[wgpu::BindGroupLayoutEntry {
+                binding:0, visibility:wgpu::ShaderStages::FRAGMENT,
+                ty:wgpu::BindingType::Buffer { ty:wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset:false,min_binding_size:None }, count:None,
+            }],
+        });
+        let pipeline_layout=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label:Some("panel pipeline layout"),bind_group_layouts:&[Some(&layout)],immediate_size:0,
+        });
+        let pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label:Some("panel pipeline"),layout:Some(&pipeline_layout),
+            vertex:wgpu::VertexState {module:&shader,entry_point:Some("vs_main"),
+                buffers:&[],compilation_options:Default::default()},
+            fragment:Some(wgpu::FragmentState {module:&shader,entry_point:Some("fs_main"),
+                targets:&[Some(wgpu::ColorTargetState {format,
+                    blend:Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
+            primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
+            multiview_mask:None,cache:None,
+        });
+        Self {layout,pipeline}
+    }
+
+    pub fn prepare(&self,device:&wgpu::Device,panel:Panel,context:RenderContext)->Option<PreparedPanel> {
+        let uniform=PanelUniform::resolve(panel,context)?;
+        let buffer=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:Some("panel uniform"),contents:bytemuck::bytes_of(&uniform),
+            usage:wgpu::BufferUsages::UNIFORM,
+        });
+        let bind_group=device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label:Some("panel binding"),layout:&self.layout,
+            entries:&[wgpu::BindGroupEntry {binding:0,resource:buffer.as_entire_binding()}],
+        });
+        Some(PreparedPanel{_uniform:buffer,bind_group})
+    }
+
+    /// Caller supplies a full-target viewport/scissor. Slice order is back to front.
+    pub fn draw(&self,pass:&mut wgpu::RenderPass<'_>,panels:&[PreparedPanel]) {
+        pass.set_pipeline(&self.pipeline);
+        for panel in panels {
+            pass.set_bind_group(0,&panel.bind_group,&[]);
+            pass.draw(0..3,0..1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn panel()->Panel {
+        Panel {rect:[20.0,40.0,220.0,400.0],radius:27.0,transition:1.0,
+            fill:[0.02,0.02,0.02,0.3],outline:[1.0,1.0,1.0,0.35],
+            outline_width:0.9,opacity:1.0}
+    }
+    #[test]
+    fn geometry_is_independent_of_target_scale_and_position() {
+        let p=panel();
+        let a=PanelUniform::resolve(p,RenderContext::new(900,600,1.0,1.0)).unwrap();
+        let mut moved=p;
+        moved.rect[0]=300.0;
+        let b=PanelUniform::resolve(moved,RenderContext::new(900,600,1.4,1.4)).unwrap();
+        assert_eq!(a.panel,b.panel);
+        assert_eq!(a.planes,b.planes);
+        assert_eq!(b.rect[0],300.0);
+        assert_eq!(b.raster[0],1.4);
+    }
+    #[test]
+    fn rejects_invalid_bounds() {
+        let mut p=panel();
+        p.rect[2]=0.0;
+        assert!(PanelUniform::resolve(p,RenderContext::new(900,600,1.0,1.0)).is_none());
+    }
+    #[test]
+    fn uniform_layout_matches_wgsl() {
+        assert_eq!(std::mem::size_of::<PanelUniform>(), (6+PLANES)*16);
+    }
+}
