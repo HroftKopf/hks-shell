@@ -21,7 +21,7 @@ use glyphon::{
 mod icons;
 mod scale;
 mod scene;
-use scene::Presentation;
+use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
 use scale::{LogicalPx, RenderContext};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -200,33 +200,18 @@ impl Uniforms {
     fn new(
         params: &GlassParams,
         context: RenderContext,
-        sel_top: f32,
-        sel_height: f32,
-        row_count: f32,
-        caret_x: f32,
-        caret_alpha: f32,
-        scrollbar_top: f32,
-        scrollbar_height: f32,
-        scroll_offset: f32,
-        mode_pos: f32,
-        mode_stretch: f32,
-        chip_width: f32,
-        sel_grow: f32,
-        reveal_t: f32,
-        content_scale_x: f32,
-        content_scale_y: f32,
-        content_fade: f32,
-        separator_top: f32,
-        hide_bar_divider: f32,
-        sb_track_top: f32,
-        copy_hover: f32,
-        calc_grow: f32,
-        hover_top: f32,
+        scene: Scene,
         curve: &crate::geometry::Curve,
         continuous: bool,
         pad_px: u32,
         destination: Option<(i32,i32)>,
     ) -> Self {
+        let SelectionPaint { sel_top, sel_height, row_count, sel_grow, hover_top } = scene.selection;
+        let SearchPaint { caret_x, caret_alpha, mode_pos, mode_stretch, chip_width } = scene.search;
+        let ResultsPaint { scrollbar_top, scrollbar_height, scroll_offset, reveal_t, separator_top, hide_bar_divider, sb_track_top } = scene.results;
+        let CalculatorPaint { copy_hover, calc_grow } = scene.calculator;
+        let [content_scale_x, content_scale_y] = scene.presentation.scale;
+        let content_fade = scene.presentation.opacity;
         let (width,height)=context.buffer;
         let (lw,lh)=(context.logical.0 as f32,context.logical.1 as f32);
         let [sx,sy]=context.raster_scale();
@@ -571,28 +556,36 @@ impl Renderer {
         let uniforms = Uniforms::new(
             &params,
             context,
-            0.0,
-            0.0,
-            0.0,
-            -1.0,
-            1.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            RESULTS_TOP,
-            1.0,
-            REVEAL_IDLE,
-            1.0,  // content_scale_x
-            1.0,  // content_scale_y
-            1.0,  // content_fade (solid)
-            0.0,  // separator_top (none)
-            0.0,  // hide_bar_divider
-            RESULTS_TOP + 1.0, // sb_track_top
-            0.0,  // copy_hover
-            0.0,  // calc_grow
-            0.0,  // hover_top
+            Scene {
+                selection: SelectionPaint {
+                    sel_top: 0.0,
+                    sel_height: 0.0,
+                    row_count: 0.0,
+                    sel_grow: 1.0,
+                    hover_top: 0.0,
+                },
+                search: SearchPaint {
+                    caret_x: -1.0,
+                    caret_alpha: 1.0,
+                    mode_pos: 0.0,
+                    mode_stretch: 0.0,
+                    chip_width: RESULTS_TOP,
+                },
+                results: ResultsPaint {
+                    scrollbar_top: 0.0,
+                    scrollbar_height: 0.0,
+                    scroll_offset: 0.0,
+                    reveal_t: REVEAL_IDLE,
+                    separator_top: 0.0,
+                    hide_bar_divider: 0.0,
+                    sb_track_top: RESULTS_TOP + 1.0,
+                },
+                calculator: CalculatorPaint {
+                    copy_hover: 0.0,
+                    calc_grow: 0.0,
+                },
+                presentation: Presentation::default(),
+            },
             &curve,
             continuous,
             pad_px,
@@ -1092,32 +1085,45 @@ impl Renderer {
         self.write_uniforms();
     }
 
+    /// Sample the current model/presentation without changing the backend.
+    fn paint_scene(&self) -> Scene {
+        Scene {
+                selection: SelectionPaint {
+                    sel_top: self.sel_top,
+                    sel_height: self.sel_height,
+                    row_count: self.row_count,
+                    sel_grow: self.sel_grow,
+                    hover_top: self.hover_top,
+                },
+                search: SearchPaint {
+                    caret_x: self.caret_base_x,
+                    caret_alpha: self.caret_alpha,
+                    mode_pos: self.mode_pos,
+                    mode_stretch: self.mode_stretch,
+                    chip_width: self.chip_width,
+                },
+                results: ResultsPaint {
+                    scrollbar_top: self.scrollbar_top,
+                    scrollbar_height: self.scrollbar_height,
+                    scroll_offset: self.scroll_offset,
+                    reveal_t: self.reveal_t,
+                    separator_top: self.separator_top,
+                    hide_bar_divider: self.hide_bar_divider,
+                    sb_track_top: self.sb_track_top,
+                },
+                calculator: CalculatorPaint {
+                    copy_hover: self.copy_hover,
+                    calc_grow: self.calc_grow,
+                },
+                presentation: self.presentation,
+            }
+    }
+
     fn write_uniforms(&self) {
         let uniforms = Uniforms::new(
             &self.params,
             self.context,
-            self.sel_top,
-            self.sel_height,
-            self.row_count,
-            self.caret_base_x,
-            self.caret_alpha,
-            self.scrollbar_top,
-            self.scrollbar_height,
-            self.scroll_offset,
-            self.mode_pos,
-            self.mode_stretch,
-            self.chip_width,
-            self.sel_grow,
-            self.reveal_t,
-            self.presentation.scale[0],
-            self.presentation.scale[1],
-            self.presentation.opacity,
-            self.separator_top,
-            self.hide_bar_divider,
-            self.sb_track_top,
-            self.copy_hover,
-            self.calc_grow,
-            self.hover_top,
+            self.paint_scene(),
             &self.curve,
             self.continuous,
             self.pad_px,

@@ -25,3 +25,12 @@ dynamic scale handling as a separate task, not part of this refactor.
 References:
 - https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/CoreAnimation_guide/CoreAnimationBasics/CoreAnimationBasics.html
 - https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/painting.rs
+
+## Second increment: immutable paint snapshot
+
+Scene now groups selection, search, result-list, calculator and animated
+presentation state. The existing uniform encoder consumes this value instead
+of 22 separate state arguments. Initialization preserves the legacy initial
+uniform values. The snapshot is stack-only and has no GPU resources; no
+new render passes, shader changes, allocation or scheduling changes.
+This is a paint-state boundary, not yet a general layer compositor.
