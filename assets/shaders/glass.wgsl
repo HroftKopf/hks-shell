@@ -176,17 +176,17 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var shadow_alpha = 0.0;
     if (u.panel.w > 0.0 && u.effects.y > 0.0) {
         let sigma = clamp(u.effects.z, 1.0, 18.0);
-        // No visible shadow deep inside translucent glass. Fade it smoothly
-        // inside, rather than punching a hard hole with (1 - coverage).
-        // Skip the second distance-field evaluation far from the shadow.
-        if (dist > -sigma && dist < 3.25*sigma+abs(u.effects.w)) {
+        // Strict exterior mask: never darken the translucent panel interior.
+        // Fade in over the first exterior pixel(s), with no interior feather.
+        // Concentrate the shadow below the panel and its lower corner arcs.
+        let lower = smootherstep(u.panel.y-u.panel.z, u.panel.y, p.y-half.y);
+        if (dist > 0.0 && dist < 3.25*sigma+abs(u.effects.w) && lower > 0.0) {
             let shadow_d = sd_continuous_panel(p-half-vec2<f32>(0.0,u.effects.w));
             let z = shadow_d/sigma;
             let falloff = gaussian_shadow_edge(z);
-            // Fade the already tiny tail to zero before the surface boundary.
             let tail = 1.0-smootherstep(2.75,3.25,z);
-            let interior = smootherstep(-sigma,0.0,dist);
-            shadow_alpha = falloff * tail * interior * u.effects.y;
+            let outside = smootherstep(0.0,max(2.0*aa,1.0),dist);
+            shadow_alpha = falloff * tail * outside * lower * clamp(u.effects.y,0.0,1.0);
         }
     }
     if (coverage <= 0.0) {

@@ -93,3 +93,8 @@ Shadow softness is now Gaussian sigma in logical pixels (1–18); the tail
 fades to zero before the 64px transparent margin. The signed-distance Gaussian
 is a local approximation, not a full two-dimensional convolution. For an
 especially subtle shadow try opacity 0.12, softness 14, offset_y 3.
+
+The client shadow is masked strictly outside the glass contour and concentrated
+below the panel. It does not contribute to any sample inside the silhouette.
+The lower corners and exterior falloff are smoothly weighted; the upper edge
+has no client shadow. Keep Niri's shadow disabled for the continuous namespace.
