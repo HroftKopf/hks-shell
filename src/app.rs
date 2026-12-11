@@ -1,4 +1,4 @@
-use crate::animation::keyframe;
+use crate::animation::{keyframe,cubic_bezier,smoothstep,progress};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -70,10 +70,6 @@ fn caret_alpha(elapsed: Duration) -> f32 {
     (1.0 - dip).clamp(0.0, 1.0)
 }
 
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 fn file_mtime(path: PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
@@ -82,22 +78,6 @@ fn file_mtime(path: PathBuf) -> Option<SystemTime> {
 /// Evaluate a CSS cubic-bezier(x1,y1,x2,y2) easing at time `t` in 0..1.
 /// Solves bez_x(u)=t by bisection, then returns bez_y(u) (can exceed 1 for an
 /// overshoot when y1/y2 > 1). Returns exactly 1.0 at t=1.
-fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
-    let bez = |a: f32, b: f32, u: f32| {
-        let mu = 1.0 - u;
-        3.0 * mu * mu * u * a + 3.0 * mu * u * u * b + u * u * u
-    };
-    let (mut lo, mut hi, mut u) = (0.0_f32, 1.0_f32, t);
-    for _ in 0..20 {
-        u = 0.5 * (lo + hi);
-        if bez(x1, x2, u) < t {
-            lo = u;
-        } else {
-            hi = u;
-        }
-    }
-    bez(y1, y2, u)
-}
 
 /// Open/close stretch geometry. The panel first appears stretched
 /// Launcher spawn animation: the whole panel opens slightly larger and fully
@@ -809,7 +789,7 @@ impl App {
         if self.ui.is_none() {
             return;
         }
-        let p = (self.sel_anim.elapsed().as_secs_f32() / SEL_GROW_DUR).clamp(0.0, 1.0);
+        let p = progress(self.sel_anim.elapsed().as_secs_f32(),SEL_GROW_DUR);
         // Slight overshoot (same family as the mode indicator).
         let g = cubic_bezier(0.34, 1.2, 0.5, 1.0, p);
         if (g - self.sel_grow).abs() > 0.0005 {
@@ -946,7 +926,7 @@ impl App {
         if t >= dur && (self.mode_pos - self.mode_to).abs() < 0.001 {
             return; // settled
         }
-        let p = (t / dur).clamp(0.0, 1.0);
+        let p = progress(t,dur);
         // Indicator: springy overshoot (spec cubic-bezier(0.34, 1.3, 0.5, 1)),
         // pure translate — no stretch. Chip width: plain ease (no overshoot).
         let ease_pos = cubic_bezier(0.34, 1.3, 0.5, 1.0, p);
@@ -1514,7 +1494,7 @@ impl App {
         }
         let dur = 0.19_f32;
         let t = self.panel_anim.elapsed().as_secs_f32();
-        let p = (t / dur).clamp(0.0, 1.0);
+        let p = progress(t,dur);
         let ease = cubic_bezier(0.22, 0.61, 0.36, 1.0, p);
         self.panel_h = self.panel_from + (self.panel_to - self.panel_from) * ease;
         if p >= 1.0 {

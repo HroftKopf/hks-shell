@@ -14,6 +14,8 @@ pub struct GroupRenderer {
     size:(u32,u32),
     targets:Vec<Target>,
     text_used:usize,
+    panel_slots:Vec<super::panels::PreparedPanel>,
+    curves:super::resources::CurveCache,
 }
 impl GroupRenderer {
     pub fn new(device:&wgpu::Device,queue:&wgpu::Queue,format:wgpu::TextureFormat)->Self {
@@ -46,7 +48,7 @@ impl GroupRenderer {
                     write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview_mask:None,cache:None,
         });
-        Self{panels:PanelRenderer::new(device,format),text:super::scene_text::SceneText::new(device,queue,format),layout,pipeline,format,size:(0,0),targets:Vec::new(),text_used:0}
+        Self{panels:PanelRenderer::new(device,format),text:super::scene_text::SceneText::new(device,queue,format),layout,pipeline,format,size:(0,0),targets:Vec::new(),text_used:0,panel_slots:Vec::new(),curves:super::resources::CurveCache::default()}
     }
     fn ensure_targets(&mut self,device:&wgpu::Device,size:(u32,u32),depth:usize) {
         if self.size!=size {self.targets.clear();self.size=size;}
@@ -82,6 +84,7 @@ impl GroupRenderer {
         let mut groups=Vec::new();
         self.text.start(queue,context);
         let mut text_slot=0;
+        let mut panel_slot=0;
         for command in commands {
             match command {
                 CompositeCommand::Begin{opacity,mask,clip}=>{
@@ -89,11 +92,14 @@ impl GroupRenderer {
                     groups.push((opacity,mask,clip));
                 }
                 CompositeCommand::Draw(panel,clip)=>{
-                    if let Some(uniform)=PanelUniform::resolve_clipped(panel,context,clip) {
-                        let prepared=self.panels.prepare_uniform(device,uniform);
+                    let curve=self.curves.get(panel.transition,panel.radius,panel.rect[3]);
+                    if let Some(uniform)=PanelUniform::resolve_with_curve(panel,context,clip,&curve) {
+                        if let Some(slot)=self.panel_slots.get_mut(panel_slot) {self.panels.update_uniform(queue,slot,uniform);}
+                        else {self.panel_slots.push(self.panels.prepare_uniform(device,uniform));}
                         let view=self.view(destination,groups.len());
                         let mut pass=begin(encoder,view,wgpu::LoadOp::Load);
-                        self.panels.draw_one(&mut pass,&prepared);
+                        self.panels.draw_one(&mut pass,&self.panel_slots[panel_slot]);
+                        panel_slot+=1;
                     }
                 }
                 CompositeCommand::Text(label,clip)=>{
@@ -104,12 +110,20 @@ impl GroupRenderer {
                         text_slot+=1;
                     }
                 }
+                CompositeCommand::Icon(icon,clip)=>{
+                    if self.text.prepare_icon(device,queue,text_slot,&icon,clip,context) {
+                        let view=self.view(destination,groups.len());
+                        let mut pass=begin(encoder,view,wgpu::LoadOp::Load);
+                        self.text.draw(text_slot,&mut pass);text_slot+=1;
+                    }
+                }
                 CompositeCommand::End=>{
                     let (opacity,mask,clip)=groups.pop().expect("balanced group plan");
                     let masked=mask.is_some();
                     let p=mask.unwrap_or(Panel{rect:rect.0,radius:1.0,transition:0.0,
                         fill:[0.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0});
-                    let Some(mut uniform)=PanelUniform::resolve_clipped(p,context,clip) else {continue;};
+                    let curve=self.curves.get(p.transition,p.radius,p.rect[3]);
+                    let Some(mut uniform)=PanelUniform::resolve_with_curve(p,context,clip,&curve) else {continue;};
                     uniform.style[1]=opacity;
                     uniform.style[2]=if masked {1.0}else{0.0};
                     let buffer=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -132,6 +146,7 @@ impl GroupRenderer {
             }
         }
         self.text_used=text_slot;
+        self.panel_slots.truncate(panel_slot);
     }
     pub fn finish_text(&mut self) {self.text.finish(self.text_used);}
     fn view<'a>(&'a self,destination:&'a wgpu::TextureView,depth:usize)->&'a wgpu::TextureView {

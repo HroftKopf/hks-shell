@@ -36,8 +36,12 @@ impl PanelUniform {
     pub(super) fn resolve_clipped(panel: Panel, context: RenderContext, clip: Rect) -> Option<Self> {
         if !panel.rect.iter().all(|v| v.is_finite())
             || panel.rect[2] < 1.0 || panel.rect[3] < 1.0 { return None; }
+        let curve=Curve::for_height(panel.transition,panel.radius,panel.rect[3]);
+        Self::resolve_with_curve(panel,context,clip,&curve)
+    }
+    pub(super) fn resolve_with_curve(panel:Panel,context:RenderContext,clip:Rect,curve:&Curve)->Option<Self> {
+        if !panel.rect.iter().all(|v|v.is_finite()) || panel.rect[2]<1.0 || panel.rect[3]<1.0 {return None;}
         let [_,_,w,h]=panel.rect;
-        let curve=Curve::for_height(panel.transition,panel.radius,h);
         let (hw,hh,r)=curve.panel(w,h,panel.radius);
         let [sx,sy]=context.raster_scale();
         Some(Self { rect:panel.rect, raster:[sx,sy,0.0,0.0],
@@ -103,6 +107,9 @@ impl PanelRenderer {
         PreparedPanel{uniform:buffer,snapshot:uniform,bind_group}
     }
 
+    pub(super) fn update_uniform(&self,queue:&wgpu::Queue,prepared:&mut PreparedPanel,uniform:PanelUniform) {
+        if prepared.snapshot!=uniform {queue.write_buffer(&prepared.uniform,0,bytemuck::bytes_of(&uniform));prepared.snapshot=uniform;}
+    }
     pub fn prepare_tree(&self,device:&wgpu::Device,root:&LayerNode,context:RenderContext)->Vec<PreparedPanel> {
         let target=Rect([0.0,0.0,context.logical.0 as f32,context.logical.1 as f32]);
         let mut out=Vec::new();

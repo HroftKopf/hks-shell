@@ -55,3 +55,32 @@ mod track_tests {
         assert_eq!(t.sample(mid+duration),(0.0,true));
     }
 }
+
+pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    let bez = |a: f32, b: f32, u: f32| {
+        let mu = 1.0 - u;
+        3.0 * mu * mu * u * a + 3.0 * mu * u * u * b + u * u * u
+    };
+    let (mut lo, mut hi, mut u) = (0.0_f32, 1.0_f32, t);
+    for _ in 0..20 {
+        u = 0.5 * (lo + hi);
+        if bez(x1, x2, u) < t {
+            lo = u;
+        } else {
+            hi = u;
+        }
+    }
+    bez(y1, y2, u)
+}
+
+
+// Shared normalized progress helper for launcher tracks.
+pub fn progress(elapsed:f32,duration:f32)->f32 {(elapsed/duration).clamp(0.0,1.0)}
+#[cfg(test)]
+mod easing_tests {
+    use super::*;
+    #[test] fn original_bezier_endpoints() {
+        assert!(cubic_bezier(0.22,0.61,0.36,1.0,0.0).abs()<0.00001);
+        assert!((cubic_bezier(0.22,0.61,0.36,1.0,1.0)-1.0).abs()<0.00001);
+    }
+}

@@ -130,3 +130,14 @@ with a continuous logical region and uses a retargetable elapsed-time opacity
 track. Text shaping is still per draw; image/custom glyph icons and migration
 of launcher animation tracks remain follow-up work. Preview only, no launcher
 visual changes. No GPU timing measurements or compile verification here.
+
+## Twelfth increment: icons and active resource reuse
+
+Scene icons use the existing freedesktop IconCache and Glyphon custom glyphs,
+ordered alongside labels and panels. Missing themed icons are skipped. Text
+shape buffers are retained by draw slot and reshaped only when text or metrics
+change. GroupRenderer now uses the bounded exact CurveCache and persistent
+panel uniform slots. Group-composite uniforms remain per draw. Existing
+launcher easing functions move unchanged to the animation module; panel,
+selection and mode progress share the normalized helper, but legacy scroll
+and per-feature track ownership remain. No visual or compile validation here.
