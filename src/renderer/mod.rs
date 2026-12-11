@@ -124,7 +124,7 @@ impl Default for GlassParams {
     fn default() -> Self {
         // Glass Launcher spec material.
         Self {
-            radius: 27.5,
+            radius: 28.0,
             edge_feather: 2.5,
             material_fade_width: 16.0,
             edge_alpha_scale: 1.0,
@@ -565,7 +565,7 @@ impl Renderer {
             ),
         });
 
-        let curve = crate::geometry::Curve::fixed(params.corner_transition,params.radius);
+        let curve = crate::geometry::Curve::fixed_at_scale(params.corner_transition,params.radius,render_scale);
         let uniforms = Uniforms::new(
             &params,
             panel_px.0,
@@ -1177,9 +1177,10 @@ impl Renderer {
     }
 
     fn rebuild_panel_curve(&mut self) {
-        self.curve = crate::geometry::Curve::fixed(
+        self.curve = crate::geometry::Curve::fixed_at_scale(
             self.params.corner_transition,
             self.params.radius,
+            self.render_scale,
         );
     }
 

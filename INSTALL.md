@@ -146,3 +146,13 @@ The compact panel is now 56 logical px tall. Its centre is 28px and the
 fixed corner extent is at most 27.5px with the existing half-pixel inset.
 At 56% smoothing the maximum effective arc radius is 25.5px. The curve
 is still fixed across panel heights.
+
+## Current 56px geometry
+
+`corner_radius = 28.0` now denotes the full smoothed corner extent, not the
+radius of the middle circular arc. With `corner_transition = 0.56` the middle
+arc is approximately 22.02px. The full symmetric HTML transition is retained.
+The curve and size are fixed during panel resize; fractional-scale buffer
+rounding is accounted for once at curve creation. Existing configurations
+must set corner_radius to 28.0 explicitly. Earlier radius definitions are
+superseded.
