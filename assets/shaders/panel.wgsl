@@ -6,6 +6,7 @@ struct Panel {
     fill: vec4<f32>,
     outline: vec4<f32>,
     style: vec4<f32>, // outline width, opacity, unused
+    clip: vec4<f32>, // inherited logical clip rectangle
     planes: array<vec4<f32>, 128>,
 };
 @group(0) @binding(0) var<uniform> u: Panel;
@@ -43,6 +44,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let p = frag.xy / u.raster.xy - u.rect.xy - u.rect.zw * 0.5;
     let d = sd_continuous_panel(p);
     let aa = max(0.5 * length(vec2<f32>(dpdx(d), dpdy(d))), 0.0001);
+    let logical = frag.xy / u.raster.xy;
+    let visible = all(logical >= u.clip.xy) && all(logical < u.clip.xy + u.clip.zw);
+    if (!visible) { return vec4<f32>(0.0); }
     let coverage = 1.0 - smoothstep(-aa, aa, d);
     let inner = 1.0 - smoothstep(-aa, aa, d + max(u.style.x, 0.0));
     let ring = max(coverage - inner, 0.0);

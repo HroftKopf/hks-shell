@@ -24,6 +24,7 @@ mod scene;
 mod layers;
 mod composition;
 mod panels;
+mod hierarchy;
 use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
@@ -264,6 +265,7 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
+    uniforms_dirty: std::cell::Cell<bool>,
     bind_group: wgpu::BindGroup,
     params: GlassParams,
     curve: crate::geometry::Curve,
@@ -651,6 +653,7 @@ impl Renderer {
             config,
             pipeline,
             uniform_buffer,
+            uniforms_dirty: std::cell::Cell::new(false),
             bind_group,
             params,
             curve,
@@ -1033,6 +1036,32 @@ impl Renderer {
         self.write_uniforms();
     }
 
+    /// Change only raster density; preserve logical layout and animation state.
+    pub fn set_render_scale(&mut self, scale: f32) -> bool {
+        if !scale.is_finite() || scale <= 0.0 || scale == self.render_scale {
+            return false;
+        }
+        let (w,h)=self.context.logical;
+        let next=RenderContext::new(w,h,scale,scale);
+        let pad=if self.continuous {physical(crate::geometry::SHADOW_PAD as u32,scale)} else {0};
+        let limit=self.device.limits().max_texture_dimension_2d;
+        let Some(width)=next.buffer.0.checked_add(pad.saturating_mul(2)) else {return false;};
+        let Some(height)=next.buffer.1.checked_add(pad.saturating_mul(2)) else {return false;};
+        if width>limit || height>limit {return false;}
+        let ratio=scale/self.render_scale;
+        self.chip_text_left*=ratio;
+        self.input_left*=ratio;
+        self.render_scale=scale;
+        self.context=next;
+        self.panel_px=next.buffer;
+        self.pad_px=pad;
+        self.config.width=width;
+        self.config.height=height;
+        self.surface.configure(&self.device,&self.config);
+        self.write_uniforms();
+        true
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -1110,6 +1139,11 @@ impl Renderer {
     }
 
     fn write_uniforms(&self) {
+        self.uniforms_dirty.set(true);
+    }
+
+    fn flush_uniforms(&self) {
+        if !self.uniforms_dirty.replace(false) {return;}
         let uniforms = Uniforms::new(
             &self.params,
             self.context,
@@ -1276,17 +1310,18 @@ impl Renderer {
         self.write_uniforms();
     }
 
-    pub fn render(&mut self) {
+    pub fn render(&mut self) -> bool {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                return;
+                return false;
             }
-            _ => return,
+            _ => return false,
         };
 
+        self.flush_uniforms();
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -1592,5 +1627,6 @@ impl Renderer {
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
         self.text_atlas.trim();
+        true
     }
 }

@@ -75,3 +75,15 @@ and half-pixel inset are retained. The standalone shader draws fill and outline
 only. Backdrop blur, shadows, nested clipping and batching optimization are
 not implemented here. Full-target triangle per panel is a prototype, not an
 optimized compositor. The launcher does not instantiate this backend.
+
+## Seventh increment: tree, frame and live-scale foundations
+
+LayerNode traverses parent-first, then children in insertion order. Local
+translation, positive uniform scale, inherited opacity and rectangular clip
+are resolved into positioned panels. The optional panel backend consumes the
+tree. Rounded ancestor masks, group isolation, and arbitrary text/shape
+interleaving are not implemented. Uniform updates are coalesced at present;
+existing animation tick ordering and timing remain unchanged. A current
+surface's preferred scale is applied at the next flush, preserving logical
+layout and recalculating raster padding and physical text anchors. A failed
+surface acquisition retains the redraw request. Supersampling is deferred.

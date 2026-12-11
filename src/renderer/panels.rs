@@ -2,7 +2,7 @@
 //! Not constructed by the launcher. Each prepared panel owns its uniform
 //! buffer, so multiple draws in a single submission cannot overwrite data.
 #![allow(dead_code)]
-use super::scale::RenderContext;
+use super::{scale::RenderContext, hierarchy::{LayerNode, Rect}};
 use crate::geometry::{Curve, PLANES};
 use wgpu::util::DeviceExt;
 
@@ -26,10 +26,14 @@ struct PanelUniform {
     fill: [f32;4],
     outline: [f32;4],
     style: [f32;4],
+    clip: [f32;4],
     planes: [[f32;4]; PLANES],
 }
 impl PanelUniform {
     fn resolve(panel: Panel, context: RenderContext) -> Option<Self> {
+        Self::resolve_clipped(panel,context,Rect([0.0,0.0,context.logical.0 as f32,context.logical.1 as f32]))
+    }
+    fn resolve_clipped(panel: Panel, context: RenderContext, clip: Rect) -> Option<Self> {
         if !panel.rect.iter().all(|v| v.is_finite())
             || panel.rect[2] < 1.0 || panel.rect[3] < 1.0 { return None; }
         let [_,_,w,h]=panel.rect;
@@ -38,7 +42,7 @@ impl PanelUniform {
         let [sx,sy]=context.raster_scale();
         Some(Self { rect:panel.rect, raster:[sx,sy,0.0,0.0],
             panel:[hw,hh,r,curve.span], fill:panel.fill, outline:panel.outline,
-            style:[panel.outline_width,panel.opacity,0.0,0.0], planes:curve.planes })
+            style:[panel.outline_width,panel.opacity,0.0,0.0], clip:clip.0, planes:curve.planes })
     }
 }
 
@@ -83,6 +87,10 @@ impl PanelRenderer {
 
     pub fn prepare(&self,device:&wgpu::Device,panel:Panel,context:RenderContext)->Option<PreparedPanel> {
         let uniform=PanelUniform::resolve(panel,context)?;
+        Some(self.prepare_uniform(device,uniform))
+    }
+
+    fn prepare_uniform(&self,device:&wgpu::Device,uniform:PanelUniform)->PreparedPanel {
         let buffer=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:Some("panel uniform"),contents:bytemuck::bytes_of(&uniform),
             usage:wgpu::BufferUsages::UNIFORM,
@@ -91,7 +99,18 @@ impl PanelRenderer {
             label:Some("panel binding"),layout:&self.layout,
             entries:&[wgpu::BindGroupEntry {binding:0,resource:buffer.as_entire_binding()}],
         });
-        Some(PreparedPanel{_uniform:buffer,bind_group})
+        PreparedPanel{_uniform:buffer,bind_group}
+    }
+
+    pub fn prepare_tree(&self,device:&wgpu::Device,root:&LayerNode,context:RenderContext)->Vec<PreparedPanel> {
+        let target=Rect([0.0,0.0,context.logical.0 as f32,context.logical.1 as f32]);
+        let mut out=Vec::new();
+        root.visit(target,&mut |panel,clip| {
+            if let Some(u)=PanelUniform::resolve_clipped(panel,context,clip) {
+                out.push(self.prepare_uniform(device,u));
+            }
+        });
+        out
     }
 
     /// Caller supplies a full-target viewport/scissor. Slice order is back to front.
@@ -132,6 +151,6 @@ mod tests {
     }
     #[test]
     fn uniform_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<PanelUniform>(), (6+PLANES)*16);
+        assert_eq!(std::mem::size_of::<PanelUniform>(), (7+PLANES)*16);
     }
 }

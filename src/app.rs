@@ -232,7 +232,7 @@ pub struct App {
     background_manager: Option<ExtBackgroundEffectManagerV1>,
     blur_supported: bool,
     /// Last output scale reported by the compositor (`None` until the first
-    /// `preferred_scale`). Diagnostic-only in step 2.2.1 — not yet fed to render.
+    /// `preferred_scale`). Applied at initialization or the next frame.
     preferred_scale: Option<f32>,
     /// Diagnostic: whether the current show has seen its first configure yet, so
     /// we can log the ordering of `preferred_scale` vs the first `configure`.
@@ -569,6 +569,7 @@ impl App {
         // preferred_scale event drives `self.preferred_scale`; step 2.2.1 only
         // logs it — the renderer is untouched here.
         self.first_configure_seen = false;
+        self.preferred_scale = None;
         let fractional_scale = self
             .fractional_scale_manager
             .as_ref()
@@ -1622,6 +1623,25 @@ impl App {
         (x as f32*UI_SCALE,y as f32*UI_SCALE)
     }
 
+    /// Animation sampling order is unchanged, with a single subsequent present.
+    pub fn tick_animations(&mut self) {
+        self.tick_key_repeat();
+        self.tick_scroll();
+        self.tick_mode();
+        self.tick_sel_grow();
+        self.tick_panel();
+        self.tick_reveal();
+        self.tick_intro();
+        self.tick_geometry();
+    }
+
+    pub fn needs_animation_frames(&self) -> bool {
+        self.key_held() || self.scrolling() || self.mode_animating()
+            || self.sel_grow_animating() || self.panel_animating()
+            || self.reveal_animating() || self.ui_intro_animating()
+            || self.geometry_animating()
+    }
+
     /// True if a redraw was requested since the last call (and clears it).
     pub fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
@@ -1630,6 +1650,10 @@ impl App {
     /// Present one frame now (vsync-paced by the renderer's Fifo present).
     pub fn flush_render(&mut self, qh: &QueueHandle<Self>) {
         if let Some(ui) = self.ui.as_mut() && let Some(r) = ui.renderer.as_mut() {
+            if let Some(scale)=self.preferred_scale && r.set_render_scale(scale) {
+                ui.blur_key=None;
+                eprintln!("[scale] live raster scale = {scale}");
+            }
             r.set_surface_destination(ui.destination);
             if let Some(effect) = &ui.background_effect {
                 let key = r.blur_geometry_key(ui.destination);
@@ -1648,7 +1672,7 @@ impl App {
                     ui.blur_key = Some(key);
                 }
             }
-            r.render();
+            if !r.render() { self.dirty=true; }
         }
     }
 
@@ -2198,15 +2222,19 @@ impl Dispatch<WpFractionalScaleManagerV1, ()> for App {
 impl Dispatch<WpFractionalScaleV1, ()> for App {
     fn event(
         state: &mut Self,
-        _proxy: &WpFractionalScaleV1,
+        proxy: &WpFractionalScaleV1,
         event: <WpFractionalScaleV1 as Proxy>::Event,
         _data: &(),
         _connection: &Connection,
         _queue_handle: &QueueHandle<Self>,
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            if scale == 0 || !state.ui.as_ref().and_then(|u|u.fractional_scale.as_ref()).is_some_and(|active| active == proxy) {
+                return;
+            }
             let render_scale = render_scale_from_preferred(scale);
             state.preferred_scale = Some(render_scale);
+            state.dirty = true;
             // Diagnostic (2.2.1): raw numerator, computed f32, and whether this
             // arrived before or after the first configure of the current show.
             eprintln!(

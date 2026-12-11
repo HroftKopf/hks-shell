@@ -124,15 +124,7 @@ fn main() {
         // While animating, don't block in poll — let the Fifo (vsync) present in
         // render() pace frames to the monitor's refresh instead of a fixed 15ms
         // cap (which pinned animations to ~66fps regardless of refresh rate).
-        if app.key_held()
-            || app.scrolling()
-            || app.mode_animating()
-            || app.sel_grow_animating()
-            || app.panel_animating()
-            || app.reveal_animating()
-            || app.ui_intro_animating()
-            || app.geometry_animating()
-        {
+        if app.needs_animation_frames() {
             remaining = remaining.min(Duration::from_millis(2));
         }
         let timeout = Timespec {
@@ -158,14 +150,7 @@ fn main() {
             .dispatch_pending(&mut app)
             .expect("Wayland event dispatch error");
 
-        app.tick_key_repeat();
-        app.tick_scroll();
-        app.tick_mode();
-        app.tick_sel_grow();
-        app.tick_panel();
-        app.tick_reveal();
-        app.tick_intro();
-        app.tick_geometry();
+        app.tick_animations();
 
         // Drain toggle requests. Only a connection that actually sends the
         // toggle message counts: `ipc::try_become_daemon` probes liveness with a
