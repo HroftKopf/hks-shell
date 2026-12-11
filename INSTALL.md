@@ -210,3 +210,11 @@ per-axis raster factors. Glyphon uses the vertical raster factor for its
 single glyph scale, so residual horizontal glyph-size differences from
 fractional buffer rounding are possible. Text viewport follows the intro
 transform. Blur uses independently converted x/y padding. No HiDPI yet.
+
+## Stage 3.3: scale regression tests
+
+Test the shared coordinate inverse and conservative blur regions with
+`cargo test --locked`. Coverage includes 1.0, 1.1, 1.2, 1.25, 1.5, 2.0,
+compact and expanded heights and intro transforms. Numerical model checks
+are not a replacement for compiling Rust or exercising the actual GPU and
+Wayland compositor. HiDPI remains disabled.

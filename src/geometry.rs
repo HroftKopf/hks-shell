@@ -356,6 +356,38 @@ mod tests {
     }
 
     #[test]
+    fn fractional_padding_and_intro_regions_stay_inside_contour() {
+        for scale in [1.0_f32,1.1,1.2,1.25,1.5,2.0] {
+            for height in [54,55,56,65,75,90,100,124,177,230,336,442,548,660,720] {
+                let (w,h)=(580.0_f32,height as f32);
+                let bw=(w*scale).round();
+                let bh=(h*scale).round();
+                let p=(SHADOW_PAD as f32*scale).round();
+                let pads=[p/(bw/w),p/(bh/h)];
+                let c=Curve::for_height(1.0,27.0,h);
+                let (hw,hh,r)=c.panel(w,h,27.0);
+                let dest=(580+2*SHADOW_PAD,height+2*SHADOW_PAD);
+                for (ax,ay) in [(1.0,1.0),(0.98,0.97),(0.95,0.9)] {
+                    let vx=dest.0 as f32/(w+2.0*pads[0]);
+                    let vy=dest.1 as f32/(h+2.0*pads[1]);
+                    let cy=pads[1]*vy+h*0.5*ay*vy;
+                    let rects=c.region_padded_axes((w,h),dest,(ax,ay),27.0,pads);
+                    assert!(!rects.is_empty());
+                    for [x,y,rw,rh] in rects {
+                        assert_eq!(2*x+rw,dest.0);
+                        for yy in [y as f32,(y+rh) as f32] {
+                            let dy=(yy-cy).abs()/(ay*vy);
+                            assert!(dy<=hh+0.001);
+                            let edge=c.extent(hw,hh,r,dy.min(hh));
+                            assert!((x as f32-dest.0 as f32*0.5).abs()/(ax*vx)<=edge+0.001);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shadow_tail_fits_surface_padding() {
         assert!(SHADOW_PAD as f32 >= 3.25*MAX_SHADOW_SIGMA+MAX_SHADOW_OFFSET);
     }

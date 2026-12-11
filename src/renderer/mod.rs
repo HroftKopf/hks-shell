@@ -1237,12 +1237,9 @@ impl Renderer {
 
     /// Map Wayland surface coordinates back into the unpadded panel space.
     pub fn panel_position(&self, x:f64,y:f64,dest:(i32,i32)) -> (f32,f32) {
-        let px=x as f32*self.config.width as f32/dest.0.max(1) as f32-self.pad_px as f32;
-        let py=y as f32*self.config.height as f32/dest.1.max(1) as f32-self.pad_px as f32;
-        let cx=self.panel_px.0 as f32*0.5;
-        let [sx,sy]=self.context.raster_scale();
-        ((cx+(px-cx)/self.content_scale_x.max(0.001))/sx,
-         py/self.content_scale_y.max(0.001)/sy)
+        let [x,y]=self.context.surface_to_logical([x as f32,y as f32],dest,self.pad_px,
+            [self.content_scale_x,self.content_scale_y]);
+        (x,y)
     }
 
     /// Skip rebuilding the region during caret, scrolling and text-only redraws.

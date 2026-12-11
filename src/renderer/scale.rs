@@ -20,6 +20,14 @@ impl RenderContext {
         let [sx,sy]=self.raster_scale();
         [pad as f32/sx,pad as f32/sy]
     }
+    /// Exact inverse of the shader's raster-to-design transform.
+    pub fn surface_to_logical(self,point:[f32;2],destination:(i32,i32),pad:u32,animation:[f32;2])->[f32;2] {
+        let [sx,sy]=self.raster_scale();
+        let px=point[0]*(self.buffer.0+2*pad) as f32/destination.0.max(1) as f32-pad as f32;
+        let py=point[1]*(self.buffer.1+2*pad) as f32/destination.1.max(1) as f32-pad as f32;
+        let cx=self.buffer.0 as f32*0.5;
+        [(cx+(px-cx)/animation[0].max(0.001))/sx,py/animation[1].max(0.001)/sy]
+    }
     pub fn resized(self,width:u32,height:u32)->Self {
         Self::new(width,height,self.display_scale,self.render_scale)
     }
@@ -27,6 +35,29 @@ impl RenderContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inverse_matches_shader_for_all_scales_heights_and_intro_transforms() {
+        for scale in [1.0,1.1,1.2,1.25,1.5,2.0] {
+            for h in 54..=720 {
+                let c=RenderContext::new(580,h,scale,scale);
+                let pad=(96.0*scale).round() as u32;
+                let [sx,sy]=c.raster_scale();
+                for animation in [[1.0,1.0],[0.98,0.97],[0.95,0.9]] {
+                    let dest=(772,h as i32+192);
+                    for p in [[0.0,0.0],[290.0,h as f32*0.5],[580.0,h as f32]] {
+                        let bx=pad as f32+(290.0+(p[0]-290.0)*animation[0])*sx;
+                        let by=pad as f32+p[1]*animation[1]*sy;
+                        let screen=[bx*dest.0 as f32/(c.buffer.0+2*pad) as f32,
+                                    by*dest.1 as f32/(c.buffer.1+2*pad) as f32];
+                        let result=c.surface_to_logical(screen,dest,pad,animation);
+                        assert!((result[0]-p[0]).abs()<0.001);
+                        assert!((result[1]-p[1]).abs()<0.001);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn rounding_never_changes_design() {
         for scale in [1.0,1.1,1.2,1.25,1.5,2.0] {
