@@ -20,6 +20,8 @@ use glyphon::{
 
 mod icons;
 mod scale;
+mod scene;
+use scene::Presentation;
 use scale::{LogicalPx, RenderContext};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -319,13 +321,8 @@ pub struct Renderer {
     /// List stagger-reveal time (s since the list appeared; `REVEAL_IDLE` = off).
     /// Fades result rows in one after another (text alpha + icon bucket + tile).
     reveal_t: f32,
-    /// Open-flourish uniforms: sub-pixel content scale per axis (1.0 = none; the
-    /// surface resizes in integer px so blur follows, this scales the crisp
-    /// content in-buffer so its edges move smoothly between the integer steps),
-    /// and `content_fade` opacity (1.0 = solid).
-    content_scale_x: f32,
-    content_scale_y: f32,
-    content_fade: f32,
+    /// Current animated presentation, distinct from design geometry.
+    presentation: Presentation,
     /// Browse-section separator line y (logical px; `<= 0` => no line).
     separator_top: f32,
     /// When set, the search-row divider (under the bar) is hidden — used so the
@@ -690,9 +687,7 @@ impl Renderer {
             results_left: RESULT_LEFT,
             sel_grow: 1.0,
             reveal_t: REVEAL_IDLE,
-            content_scale_x: 1.0,
-            content_scale_y: 1.0,
-            content_fade: 1.0,
+            presentation: Presentation::default(),
             separator_top: 0.0,
             hide_bar_divider: 0.0,
             sb_track_top: RESULTS_TOP + 1.0,
@@ -755,7 +750,7 @@ impl Renderer {
             };
             // Faded by the spawn opacity (1.0 = solid); the colored icon's alpha
             // is baked into the composed glyph (default_color can't fade it).
-            let id = IconCache::compose(base, self.content_fade);
+            let id = IconCache::compose(base, self.presentation.opacity);
             let cx = control_left + (i as f32 + 0.5) * MODE_SEG_W;
             self.mode_glyphs.push(CustomGlyph {
                 id,
@@ -1114,9 +1109,9 @@ impl Renderer {
             self.chip_width,
             self.sel_grow,
             self.reveal_t,
-            self.content_scale_x,
-            self.content_scale_y,
-            self.content_fade,
+            self.presentation.scale[0],
+            self.presentation.scale[1],
+            self.presentation.opacity,
             self.separator_top,
             self.hide_bar_divider,
             self.sb_track_top,
@@ -1163,10 +1158,7 @@ impl Renderer {
     /// opacity fade (all 1.0 = neutral). Writing is enough; the next `render()`
     /// picks them up.
     pub fn set_intro(&mut self, scale_x: f32, scale_y: f32, fade: f32) {
-        self.content_scale_x = scale_x;
-        self.content_scale_y = scale_y;
-        let fade_changed = (self.content_fade - fade).abs() > f32::EPSILON;
-        self.content_fade = fade;
+        let fade_changed = self.presentation.update(scale_x, scale_y, fade);
         // Colored mode icons bake their alpha into the composed glyph, so refade
         // them when the opacity changes (cheap — composes are cached by bucket).
         if fade_changed {
@@ -1238,14 +1230,14 @@ impl Renderer {
     /// Map Wayland surface coordinates back into the unpadded panel space.
     pub fn panel_position(&self, x:f64,y:f64,dest:(i32,i32)) -> (f32,f32) {
         let [x,y]=self.context.surface_to_logical([x as f32,y as f32],dest,self.pad_px,
-            [self.content_scale_x,self.content_scale_y]);
+            [self.presentation.scale[0],self.presentation.scale[1]]);
         (x,y)
     }
 
     /// Skip rebuilding the region during caret, scrolling and text-only redraws.
     pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;9] {
         [self.context.logical.0, self.context.logical.1, destination.0 as u32, destination.1 as u32,
-         self.render_scale.to_bits(), self.content_scale_x.to_bits(), self.content_scale_y.to_bits(),
+         self.render_scale.to_bits(), self.presentation.scale[0].to_bits(), self.presentation.scale[1].to_bits(),
          self.params.radius.to_bits(), self.params.corner_transition.to_bits()]
     }
 
@@ -1255,7 +1247,7 @@ impl Renderer {
         self.curve.region_padded_axes(
             (self.context.logical.0 as f32,self.context.logical.1 as f32),
             destination,
-            (self.content_scale_x, self.content_scale_y),
+            (self.presentation.scale[0], self.presentation.scale[1]),
             self.params.radius,
             self.context.logical_padding(self.pad_px),
         )
@@ -1358,7 +1350,7 @@ impl Renderer {
                         + (self.expr_lines.saturating_sub(1)) as f32 * (CALC_EXPR_FONT + 3.0);
                     // Spawn fade: scale every text alpha by the open-flourish
                     // opacity (1.0 = solid). Colored icons fade via `compose`.
-                    let cf = self.content_fade.clamp(0.0, 1.0);
+                    let cf = self.presentation.opacity.clamp(0.0, 1.0);
                     let fade = |c: TextColor| {
                         TextColor::rgba(c.r(), c.g(), c.b(), (c.a() as f32 * cf) as u8)
                     };
