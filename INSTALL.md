@@ -218,3 +218,11 @@ Test the shared coordinate inverse and conservative blur regions with
 compact and expanded heights and intro transforms. Numerical model checks
 are not a replacement for compiling Rust or exercising the actual GPU and
 Wayland compositor. HiDPI remains disabled.
+
+## Visual regression rollback
+
+The stage 3.2 Glyphon text layout and animated viewport changes caused visual
+regressions on the actual compositor. Restore the previously approved glyph
+placement and viewport path verbatim, including the original physical anchor
+conventions. Keep the logical glass geometry and coordinate/blur tests for
+isolated verification. Do not enable supersampling before visual acceptance.
