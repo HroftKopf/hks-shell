@@ -113,3 +113,7 @@ The collapsed and expanded launcher use the same V3 geometry, outline and
 exterior shadow. Expanding preserves corner extents while smoothly
 easing the curve into the growing vertical sides. Shadow softness, opacity
 and offset follow the current displayed area, not the result mode.
+
+The latest Spotlight geometry uses a true 25px circular arc radius by default,
+with symmetric curvature ramps on expanded panels and fitted ramps in the
+compact panel. Earlier fixed-extents V3 geometry is superseded.

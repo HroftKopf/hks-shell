@@ -22,9 +22,7 @@ vertical_anchor = 0.45
 tint = "#05050A"
 # Base material alpha — how strongly the backdrop is darkened.
 opacity = 0.30
-# Shared corner size. V3 maps the legacy 25 to 27 logical px vertically
-# and caps it to the search-bar height; every panel state uses the same corner.
-# Match geometry-corner-radius for legacy fallback only.
+# True circular arc radius; smoothing adds corner extent.
 corner_radius = 25.0
 # Edge softness of the silhouette (px).
 edge_feather = 0.75

@@ -121,3 +121,12 @@ size-dependent softness/opacity and strict zero shadow inside the glass.
 The outline uses disjoint inner/ring coverage and isotropic derivative AA.
 The results viewport keeps a 9px bottom inset; glyphon uses a matching safe
 rectangle for result text and icons. This is not a full curved glyph mask.
+
+## Spotlight reference geometry
+
+Supersedes earlier fixed-extents V3 descriptions: `corner_radius = 25.0` is
+now the actual radius of the circular middle arc. `corner_transition = 0.56`
+uses the approved Spotlight HTML symmetric curvature ramps (0.45 * smoothing
+per end) when there is enough room. The compact panel fits the transition
+lengths to its height without anisotropic scaling. At 25 / 0.56 the expanded
+corner extends about 31.78 logical px in each direction including smoothing.

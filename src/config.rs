@@ -33,7 +33,7 @@ pub struct Glass {
     pub tint: String,
     /// Base material alpha (how strongly the backdrop is darkened).
     pub opacity: f32,
-    /// Shared corner size; legacy 25 maps to the approved 27px V3 corner.
+    /// True radius of the circular middle arc; smoothing adds extent.
     pub corner_radius: f32,
     pub edge_feather: f32,
     pub material_fade_width: f32,
@@ -74,7 +74,7 @@ impl Default for Glass {
         Self {
             tint: "#05050A".to_string(),
             opacity: 0.30,
-            corner_radius: 25.0, // approved shared V3 size; legacy Niri radius is 25
+            corner_radius: 25.0, // true circular arc radius
             edge_feather: 0.75,
             material_fade_width: 20.0,
             edge_alpha_scale: 1.0, // keep material uniform up to the edge
