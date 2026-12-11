@@ -122,14 +122,13 @@ fn keyframe(p: f32, kfs: &[(f32, f32)]) -> f32 {
     kfs.last().map_or(1.0, |&(_, v)| v)
 }
 
-/// Uniform spawn scale over normalized time: 1.035 → 0.992 (pull-in past rest)
+/// Horizontal spawn scale over normalized time: 1.035 → 0.992 (pull-in past rest)
 /// → 1.002 (tiny settle out) → 1.0. Total delta kept ≤ 4%.
 fn intro_scale(p: f32) -> f32 {
     keyframe(p, &[(0.0, 1.035), (0.60, 0.992), (0.82, 1.002), (1.0, 1.0)])
 }
 
-/// Extra horizontal factor on top of the uniform scale — deliberately almost
-/// nil (≤ 1%), so the pop reads as uniform, not a stretch.
+/// Extra horizontal factor on top of the main horizontal scale (≤ 1%).
 fn intro_scale_x_extra(p: f32) -> f32 {
     keyframe(p, &[(0.0, 1.01), (0.60, 0.997), (0.82, 1.001), (1.0, 1.0)])
 }
@@ -1409,11 +1408,11 @@ impl App {
         let t = self.intro_t()?;
         let ui = self.ui.as_ref()?;
         let p = t / INTRO_DUR;
-        let u = intro_scale(p); // uniform pop scale, -> 1.0
+        let u = intro_scale(p); // horizontal pop scale, -> 1.0
         let hx = intro_scale_x_extra(p); // tiny extra horizontal, -> 1.0
         let bw = on_screen(ui.surface_width) as f32;
         let bh = on_screen(ui.surface_height) as f32;
-        Some((bw * u * hx, bh * u))
+        Some((bw * u * hx, bh))
     }
 
     /// On-screen size offset of the open flourish, in on-screen px:
