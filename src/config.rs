@@ -33,7 +33,7 @@ pub struct Glass {
     pub tint: String,
     /// Base material alpha (how strongly the backdrop is darkened).
     pub opacity: f32,
-    /// True radius of the circular middle arc; smoothing adds extent.
+    /// Requested circular arc radius; bounded by compact height and smoothing.
     pub corner_radius: f32,
     pub edge_feather: f32,
     pub material_fade_width: f32,

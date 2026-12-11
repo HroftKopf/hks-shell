@@ -161,8 +161,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);
 
     // One outer silhouette for every mode, every result count and every frame.
-    // The CPU supplies true-radius curvature-ramp planes matching Spotlight HTML
-    // in the expanded panel, fitted to the available space in compact panels. The legacy fallback uses a circular radius.
+    // The CPU supplies fixed symmetric Spotlight curvature-ramp planes,
+    // fitted once to the compact bar and reused at every panel height. The legacy fallback uses a circular radius.
     var dist = sd_squircle(p - half, half, r, 0.0);
     if (u.panel.w > 0.0) {
         dist = sd_continuous_panel(p-half);

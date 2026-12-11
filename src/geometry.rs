@@ -14,11 +14,15 @@ pub struct Curve {
     pub span: f32,
     // Vertical corner extent per unit of actual circular arc radius.
     extent_per_radius: f32,
+    // Fixed design-space corner extent, computed once from the compact bar.
+    corner_extent: f32,
     // Unit outward normal (x, y), support distance, padding.
     pub planes: [[f32; 4]; PLANES],
 }
 
 const DEFAULT_ARC_RADIUS: f32 = 25.0;
+// 55px search bar minus the existing 0.5px inset on both sides.
+const COMPACT_EXTENT: f32 = 27.0;
 
 /// Smoothly scale the approved compact shadow from actual displayed area.
 /// Inputs are logical pixels, excluding the transparent shadow margin.
@@ -40,53 +44,32 @@ impl Curve {
         f64::from(if s.is_finite() {s.clamp(0.0,1.0)} else {0.56})
     }
 
-    /// The approved HTML uses f = smoothing * .45 on both sides.
-    #[cfg(test)]
-    pub fn new(smoothing: f32) -> Self {
-        let f=0.45*Self::smoothing(smoothing);
-        Self::integrate(f,f)
-    }
-
-    /// Fit the true-radius curve to the available panel height. Keep the
-    /// compact horizontal transition close to V3; progressively introduce the
-    /// symmetric HTML shape as more vertical room becomes available.
-    pub fn for_panel(smoothing: f32, width: f32, height: f32, radius: f32) -> Self {
+    /// One symmetric corner for every panel height. Keep the true circular
+    /// middle arc, and find the longest HTML curvature ramps that fit the
+    /// compact search bar. No width/height-dependent morph or axis stretching.
+    pub fn fixed(smoothing: f32, radius: f32) -> Self {
         let s=Self::smoothing(smoothing);
         let full=0.45*s;
-        let target=Self::integrate(full,full);
-        let hw=(width*0.5-0.5).max(0.5);
-        let hh=(height*0.5-0.5).max(0.5);
-        let radius=if radius.is_finite() {radius.max(0.5)} else {DEFAULT_ARC_RADIUS};
-        let available=hh.min(hw)/radius;
-        if target.extent_per_radius <= available || s==0.0 {return target;}
-        // At the compact end use a longer horizontal ramp, as in V3,
-        // and fit the vertical ramp without stretching either axis.
-        let t=((available-1.0)/(target.extent_per_radius-1.0).max(1e-6)).clamp(0.0,1.0);
-        let ease=f64::from(t*t*(3.0-2.0*t));
-        let horizontal=0.85*s+(full-0.85*s)*ease;
-        let mut lo=0.0;
-        let mut hi=full;
-        let mut best=Self::integrate(horizontal,0.0);
-        if best.extent_per_radius>hh/radius {
-            // Very short panels: shorten the horizontal ramp as well.
-            hi=horizontal;
+        // A 27px arc alone fills the half-height. Reserve up to 2px for
+        // meaningful smoothing at the approved 56%, continuously as s rises.
+        let max_radius=COMPACT_EXTENT-2.0*(s as f32/0.56).clamp(0.0,1.0);
+        let nominal=if radius.is_finite() {radius} else {DEFAULT_ARC_RADIUS};
+        let arc_radius=nominal.clamp(0.5,max_radius);
+        let mut best=Self::integrate(full,full);
+        if best.extent_per_radius*arc_radius>COMPACT_EXTENT {
+            let mut lo=0.0;
+            let mut hi=full;
             best=Self::integrate(0.0,0.0);
-            for _ in 0..14 {
+            for _ in 0..18 {
                 let mid=(lo+hi)*0.5;
-                let candidate=Self::integrate(mid,0.0);
-                if candidate.extent_per_radius<=hh/radius {lo=mid;best=candidate;} else {hi=mid;}
+                let candidate=Self::integrate(mid,mid);
+                if candidate.extent_per_radius*arc_radius<=COMPACT_EXTENT {
+                    lo=mid;
+                    best=candidate;
+                } else {hi=mid;}
             }
-            return best;
         }
-        // Keep f+g below one, so a genuine circular middle segment remains.
-        hi=hi.min((0.99-horizontal).max(0.0));
-        for _ in 0..14 {
-            let mid=(lo+hi)*0.5;
-            let candidate=Self::integrate(horizontal,mid);
-            if candidate.extent_per_radius<=hh/radius && candidate.extent_per_radius*candidate.span<=hw/radius {
-                lo=mid;best=candidate;
-            } else {hi=mid;}
-        }
+        best.corner_extent=(best.extent_per_radius*arc_radius).min(COMPACT_EXTENT);
         best
     }
 
@@ -125,18 +108,15 @@ impl Curve {
             let ny = dx/len;
             planes[i] = [nx as f32, ny as f32, (nx*a[0]+ny*a[1]) as f32, 0.0];
         }
-        Self { span, extent_per_radius, planes }
+        Self { span, extent_per_radius, corner_extent: 0.0, planes }
     }
 
-    /// The configured radius is the radius of the constant-curvature arc.
-    /// The ramps add extent; clamp only when the surface cannot contain it.
-    pub fn panel(&self, width: f32, height: f32, radius: f32) -> (f32,f32,f32) {
+    /// Only the straight side lengths change during normal panel resizing.
+    /// Defensive clamp is solely for surfaces smaller than the compact bar.
+    pub fn panel(&self, width: f32, height: f32, _radius: f32) -> (f32,f32,f32) {
         let hw = (width*0.5-0.5).max(0.5);
         let hh = (height*0.5-0.5).max(0.5);
-        let nominal = if radius.is_finite() { radius.max(0.5) } else { DEFAULT_ARC_RADIUS };
-        let r = (nominal * self.extent_per_radius)
-            .min(hh)
-            .min(hw/self.span);
+        let r = self.corner_extent.min(hh).min(hw/self.span);
         (hw,hh,r)
     }
 
@@ -200,17 +180,19 @@ impl Curve {
 mod tests {
     use super::*;
     #[test]
-    fn html_reference_and_true_radius() {
-        let c=Curve::new(0.56);
+    fn fixed_corner_has_symmetric_curvature_ramps() {
+        let c=Curve::fixed(0.56,27.0);
         assert!((c.span-1.0).abs()<1e-5);
-        assert!((c.extent_per_radius*25.0-31.78238).abs()<0.001);
-        assert!((Curve::new(0.0).extent_per_radius-1.0).abs()<1e-5);
+        assert!((c.corner_extent-27.0).abs()<0.001);
+        assert!((c.corner_extent/c.extent_per_radius-25.0).abs()<0.001);
         assert!(c.planes[0][0]<0.001);
         assert!(c.planes[PLANES-1][1]<0.001);
+        let circle=Curve::fixed(0.0,25.0);
+        assert!((circle.corner_extent-25.0).abs()<0.001);
     }
     #[test]
     fn region_is_symmetric_and_inside_at_multiple_scales() {
-        let c = Curve::new(0.56);
+        let c = Curve::fixed(0.56,25.0);
         for (w,h) in [(580,55),(580,102),(580,410),(120,55)] {
             let (hw,hh,r)=c.panel(w as f32,h as f32,25.0);
             let rects=c.region((w as f32,h as f32),(w,h),(1.0,1.0),25.0);
@@ -228,16 +210,22 @@ mod tests {
         }
     }
     #[test]
-    fn same_arc_radius_in_compact_and_expanded_panels() {
-        for h in 55..=720 {
-            let c=Curve::for_panel(0.56,580.0,h as f32,25.0);
-            let (_,hh,r)=c.panel(580.0,h as f32,25.0);
-            assert!(r<=hh);
-            assert!((r/c.extent_per_radius-25.0).abs()<0.001);
-            assert!(c.planes.iter().flatten().all(|v|v.is_finite()));
+    fn same_corner_shape_and_extent_at_every_height() {
+        for smoothing in [0.0,0.15,0.56,1.0] {
+            for radius in [10.0,25.0,27.0,35.0] {
+                let c=Curve::fixed(smoothing,radius);
+                let (hw,hh,r)=c.panel(580.0,55.0,radius);
+                for h in 55..=720 {
+                    let (ew,eh,er)=c.panel(580.0,h as f32,radius);
+                    assert_eq!(hw,ew);
+                    assert_eq!(r,er);
+                    for n in 0..=16 {
+                        let y=r*n as f32/16.0;
+                        assert!((c.extent(hw,hh,r,hh-y)-c.extent(ew,eh,er,eh-y)).abs()<0.01);
+                    }
+                }
+            }
         }
-        let full=Curve::for_panel(0.56,580.0,200.0,25.0);
-        assert_eq!(full.planes,Curve::new(0.56).planes);
     }
 
     #[test]
@@ -267,7 +255,7 @@ mod tests {
                     let w=(580.0*scale).round()/scale;
                     let h=(height as f32*scale).round()/scale;
                     let pad=(SHADOW_PAD as f32*scale).round()/scale;
-                    let c=Curve::for_panel(smooth,w,h,25.0);
+                    let c=Curve::fixed(smooth,25.0);
                     let (hw,hh,r)=c.panel(w,h,25.0);
                     let dest=(580+2*SHADOW_PAD,height+2*SHADOW_PAD);
                     let rects=c.region_padded((w,h),dest,(1.0,1.0),25.0,pad);
@@ -295,7 +283,7 @@ mod tests {
     }
     #[test]
     fn padded_region_excludes_shadow_margin() {
-        let c=Curve::new(0.56);
+        let c=Curve::fixed(0.56,25.0);
         let pad=SHADOW_PAD;
         let rects=c.region_padded((580.0,55.0),(580+2*pad,55+2*pad),(1.0,1.0),25.0,pad as f32);
         assert!(!rects.is_empty());
@@ -305,7 +293,7 @@ mod tests {
     }
     #[test]
     fn animation_transform_stays_inside_destination() {
-        let c=Curve::new(0.56);
+        let c=Curve::fixed(0.56,25.0);
         let rects=c.region((580.0,55.0),(601,57),(0.998,0.986),25.0);
         assert!(!rects.is_empty());
         for [x,y,w,h] in rects {

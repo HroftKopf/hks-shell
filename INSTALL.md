@@ -130,3 +130,14 @@ uses the approved Spotlight HTML symmetric curvature ramps (0.45 * smoothing
 per end) when there is enough room. The compact panel fits the transition
 lengths to its height without anisotropic scaling. At 25 / 0.56 the expanded
 corner extends about 31.78 logical px in each direction including smoothing.
+
+## Fixed corners (current)
+
+The symmetric Spotlight corner is now fitted once to the compact 55px search
+bar, then reused at every panel height. The requested arc radius is capped by
+27px minus up to 2px of smoothing room (25px at 56% smoothing). The longest
+symmetric HTML ramps within the requested smoothing and available extent are
+selected by bisection. No curve rebuild on resize; only config changes rebuild
+it. Previous adaptive-height descriptions are superseded. The shadow remains
+area-dependent. Surfaces unexpectedly smaller than the compact bar may still
+require defensive uniform corner scaling.

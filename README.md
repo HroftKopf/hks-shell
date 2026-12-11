@@ -117,3 +117,6 @@ and offset follow the current displayed area, not the result mode.
 The latest Spotlight geometry uses a true 25px circular arc radius by default,
 with symmetric curvature ramps on expanded panels and fitted ramps in the
 compact panel. Earlier fixed-extents V3 geometry is superseded.
+
+Current corner geometry is fixed across all panel heights; the symmetric
+Spotlight ramps are fitted once to the compact bar, with no resize morph.
