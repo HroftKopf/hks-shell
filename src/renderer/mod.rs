@@ -19,6 +19,8 @@ use glyphon::{
 };
 
 mod icons;
+mod scale;
+use scale::RenderContext;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -135,7 +137,7 @@ impl Default for GlassParams {
             // Continuous (squircle) corners: moderate on the panel so it stays
             // rectangular, softer/oval on the selected row and calculator card.
             corner_smoothing_panel: 0.6,
-            corner_transition: 0.64,
+            corner_transition: 1.0,
             outline_width: 0.9,
             outline_opacity: 0.35,
             outline_rgb: [1.0;3],
@@ -195,8 +197,7 @@ impl Uniforms {
     #[allow(clippy::too_many_arguments)]
     fn new(
         params: &GlassParams,
-        width: u32,
-        height: u32,
+        context: RenderContext,
         sel_top: f32,
         sel_height: f32,
         row_count: f32,
@@ -219,25 +220,27 @@ impl Uniforms {
         copy_hover: f32,
         calc_grow: f32,
         hover_top: f32,
-        render_scale: f32,
         curve: &crate::geometry::Curve,
         continuous: bool,
         pad_px: u32,
         destination: Option<(i32,i32)>,
     ) -> Self {
+        let (width,height)=context.buffer;
+        let (lw,lh)=(context.logical.0 as f32,context.logical.1 as f32);
+        let [sx,sy]=context.raster_scale();
         // Use the surface's actual current logical size, minus padding, rather
         // than the requested target or a collapsed/expanded mode flag.
         let (vw,vh) = destination.map(|(dw,dh)|(
             dw.max(1) as f32*width as f32/(width+2*pad_px) as f32,
             dh.max(1) as f32*height as f32/(height+2*pad_px) as f32,
-        )).unwrap_or((width as f32/render_scale,height as f32/render_scale));
+        )).unwrap_or((lw,lh));
         let [shadow_opacity,shadow_sigma,shadow_offset] = crate::geometry::shadow_profile(
             vw*content_scale_x,vh*content_scale_y,
             params.shadow_opacity,params.shadow_softness,params.shadow_offset_y,
         );
-        let (hw, hh, r) = curve.panel(width as f32/render_scale, height as f32/render_scale, params.radius);
+        let (hw, hh, r) = curve.panel(lw,lh,params.radius);
         Self {
-            resolution: [width as f32, height as f32],
+            resolution: [lw,lh],
             radius: params.radius,
             edge_feather: params.edge_feather,
             material_fade_width: params.material_fade_width,
@@ -267,7 +270,7 @@ impl Uniforms {
             ],
             // extra.z carries the logical→physical render scale for the shader's
             // physical→logical conversion; extra.w stays reserved (0).
-            extra: [calc_grow, hover_top, render_scale, 0.0],
+            extra: [calc_grow, hover_top, sx, sy],
             panel: [hw, hh, r, if continuous { curve.span } else { 0.0 }],
             outline: [params.outline_rgb[0],params.outline_rgb[1],params.outline_rgb[2],params.outline_opacity],
             effects: [params.outline_width, if continuous {shadow_opacity} else {0.0},shadow_sigma,shadow_offset],
@@ -289,6 +292,7 @@ pub struct Renderer {
     curve: crate::geometry::Curve,
     continuous: bool,
     panel_px: (u32,u32),
+    context: RenderContext,
     pad_px: u32,
     destination: Option<(i32,i32)>,
     geometry_tween: Option<(std::time::Instant,[f32;2],[f32;2])>,
@@ -481,7 +485,8 @@ impl Renderer {
             .find(|m| *m == wgpu::CompositeAlphaMode::PreMultiplied)
             .unwrap_or(caps.alpha_modes[0]);
 
-        let panel_px = (physical(width, render_scale), physical(height, render_scale));
+        let context=RenderContext::new(width,height,render_scale,render_scale);
+        let panel_px=context.buffer;
         let pad_px = if continuous { physical(crate::geometry::SHADOW_PAD as u32,render_scale) } else { 0 };
         let mut config = surface
             .get_default_config(
@@ -565,11 +570,10 @@ impl Renderer {
             ),
         });
 
-        let curve = crate::geometry::Curve::for_height(params.corner_transition,params.radius,render_scale,panel_px.1 as f32/render_scale);
+        let curve = crate::geometry::Curve::for_height(params.corner_transition,params.radius,height as f32);
         let uniforms = Uniforms::new(
             &params,
-            panel_px.0,
-            panel_px.1,
+            context,
             0.0,
             0.0,
             0.0,
@@ -592,7 +596,6 @@ impl Renderer {
             0.0,  // copy_hover
             0.0,  // calc_grow
             0.0,  // hover_top
-            render_scale,
             &curve,
             continuous,
             pad_px,
@@ -673,6 +676,7 @@ impl Renderer {
             curve,
             continuous,
             panel_px,
+            context,
             pad_px,
             destination: None,
             geometry_tween: None,
@@ -742,7 +746,7 @@ impl Renderer {
     /// Build the mode-selector icon glyphs at their fixed positions on the right
     /// of the search bar (depends on the surface width).
     fn rebuild_mode_glyphs(&mut self) {
-        let bar_w = self.panel_px.0 as f32 / self.render_scale; // logical
+        let bar_w = self.context.logical.0 as f32; // logical
         let control_left = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W;
         self.mode_glyphs.clear();
         for (i, &icon) in MODE_ICONS.iter().enumerate().take(MODE_COUNT) {
@@ -783,7 +787,7 @@ impl Renderer {
         let font = if emphasize { base * 1.15 } else { base };
         // Size the buffers to hold every row: tying height to the (still-growing)
         // panel would leave `shape_until_scroll` clipping the lower rows' text.
-        let lw = self.panel_px.0 as f32 / self.render_scale;
+        let lw = self.context.logical.0 as f32;
         let bh = (titles.len() as f32 + 1.0) * ROW_H;
         self.results_buffer.set_size(Some(lw), Some(bh));
         self.subs_buffer.set_size(Some(lw), Some(bh));
@@ -904,7 +908,7 @@ impl Renderer {
         };
         // Horizontal scroll: when the caret would run under the mode buttons on
         // the right, shift the whole input left so the caret/tail stays visible.
-        let bar_w = self.panel_px.0 as f32 / self.render_scale;
+        let bar_w = self.context.logical.0 as f32;
         let avail_right = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 8.0;
         self.input_scroll = (raw_caret - avail_right).max(0.0);
         // Caret offset is measured unshifted (so set_chip can re-derive it as the
@@ -970,7 +974,7 @@ impl Renderer {
         let align = Some(glyphon::cosmic_text::Align::Right);
         // Size to fit every row (see set_results); otherwise the lower rows'
         // hints get clipped by the buffer height while the panel is short.
-        let lw = self.panel_px.0 as f32 / self.render_scale;
+        let lw = self.context.logical.0 as f32;
         let bh = (hints.len() as f32 + 1.0) * ROW_H;
         self.hint_buffer.set_size(Some(lw), Some(bh));
         self.sel_hint_buffer.set_size(Some(lw), Some(bh));
@@ -991,7 +995,7 @@ impl Renderer {
         // Wrap a very long number so the card grows downward instead of clipping
         // it. Wrap width = the answer area (left pad → before the copy button),
         // in buffer units (rendered at self.render_scale); matches the render clip.
-        let wrap_w = ((self.panel_px.0 as f32 - 98.0) / self.render_scale).max(1.0);
+        let wrap_w = (self.context.logical.0 as f32 - 98.0).max(1.0);
         self.answer_buffer.set_size(Some(wrap_w), Some(160.0));
         self.answer_buffer
             .set_wrap(glyphon::cosmic_text::Wrap::Glyph);
@@ -1029,7 +1033,7 @@ impl Renderer {
         self.has_calc_expr = text.is_some();
         // Wrap at the same width as the answer (left pad → before the copy
         // button) so a long expression flows onto more lines instead of clipping.
-        let wrap_w = ((self.panel_px.0 as f32 - 98.0) / self.render_scale).max(1.0);
+        let wrap_w = (self.context.logical.0 as f32 - 98.0).max(1.0);
         self.calc_expr_buffer.set_size(Some(wrap_w), Some(160.0));
         self.calc_expr_buffer.set_text(
             text.unwrap_or(""),
@@ -1055,17 +1059,16 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
-        let (pw, ph) = (
-            physical(width, self.render_scale),
-            physical(height, self.render_scale),
-        );
+        let next=self.context.resized(width,height);
+        let (pw,ph)=next.buffer;
         // Skip the costly swapchain reconfigure + buffer reshape when the
         // design size is unchanged (e.g. every frame of the open stretch, which
         // only breathes the on-screen viewport, not the design-space buffer).
-        if self.panel_px.0 == pw && self.panel_px.1 == ph {
+        if self.context == next {
             return;
         }
-        let height_changed = self.panel_px.1 != ph;
+        let height_changed = self.context.logical.1 != height;
+        self.context=next;
         self.panel_px = (pw,ph);
         if height_changed && self.continuous && self.params.corner_transition > 0.0 {
             self.rebuild_panel_curve();
@@ -1097,8 +1100,7 @@ impl Renderer {
     fn write_uniforms(&self) {
         let uniforms = Uniforms::new(
             &self.params,
-            self.panel_px.0,
-            self.panel_px.1,
+            self.context,
             self.sel_top,
             self.sel_height,
             self.row_count,
@@ -1121,7 +1123,6 @@ impl Renderer {
             self.copy_hover,
             self.calc_grow,
             self.hover_top,
-            self.render_scale,
             &self.curve,
             self.continuous,
             self.pad_px,
@@ -1184,8 +1185,7 @@ impl Renderer {
         self.curve = crate::geometry::Curve::for_height(
             self.params.corner_transition,
             self.params.radius,
-            self.render_scale,
-            self.panel_px.1 as f32/self.render_scale,
+            self.context.logical.1 as f32,
         );
     }
 
@@ -1240,13 +1240,14 @@ impl Renderer {
         let px=x as f32*self.config.width as f32/dest.0.max(1) as f32-self.pad_px as f32;
         let py=y as f32*self.config.height as f32/dest.1.max(1) as f32-self.pad_px as f32;
         let cx=self.panel_px.0 as f32*0.5;
-        ((cx+(px-cx)/self.content_scale_x.max(0.001))/self.render_scale,
-         py/self.content_scale_y.max(0.001)/self.render_scale)
+        let [sx,sy]=self.context.raster_scale();
+        ((cx+(px-cx)/self.content_scale_x.max(0.001))/sx,
+         py/self.content_scale_y.max(0.001)/sy)
     }
 
     /// Skip rebuilding the region during caret, scrolling and text-only redraws.
     pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;9] {
-        [self.panel_px.0, self.panel_px.1, destination.0 as u32, destination.1 as u32,
+        [self.context.logical.0, self.context.logical.1, destination.0 as u32, destination.1 as u32,
          self.render_scale.to_bits(), self.content_scale_x.to_bits(), self.content_scale_y.to_bits(),
          self.params.radius.to_bits(), self.params.corner_transition.to_bits()]
     }
@@ -1255,11 +1256,11 @@ impl Renderer {
     /// second approximation of the requested design dimensions.
     pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
         self.curve.region_padded(
-            (self.panel_px.0 as f32/self.render_scale, self.panel_px.1 as f32/self.render_scale),
+            (self.context.logical.0 as f32,self.context.logical.1 as f32),
             destination,
             (self.content_scale_x, self.content_scale_y),
             self.params.radius,
-            self.pad_px as f32/self.render_scale,
+            self.pad_px as f32/self.context.raster_scale()[0],
         )
     }
 
@@ -1338,7 +1339,7 @@ impl Renderer {
                     // under the buttons. The caret follows via `caret_base_x`.
                     let q_left = self.input_left - self.input_scroll * self.render_scale;
                     let q_bounds_left = self.input_left as i32;
-                    let bar_w = self.panel_px.0 as f32 / self.render_scale;
+                    let bar_w = self.context.logical.0 as f32;
                     let input_right = ((bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 6.0)
                         * self.render_scale) as i32;
                     // Calculator answer/expression clip: stop before the copy

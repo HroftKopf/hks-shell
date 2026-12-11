@@ -142,8 +142,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Buffer is rendered at extra.z× (physical); work in logical px so the layout
     // constants stay 1:1 while AA is computed at full physical density. extra.z is
     // the compositor's output scale, fed from Rust (was a hardcoded 1.2).
-    let render_scale = u.extra.z;
-    let res = u.resolution / render_scale;
+    let raster_scale = u.extra.zw;
+    let res = u.resolution;
     // Open flourish: the surface resizes in integer px (blur follows), but here
     // we shrink the drawn content toward the centre by the per-axis sub-pixel
     // scale (anim.y = x, anim.z = y) so that, after the integer surface resize,
@@ -155,7 +155,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let csx = max(u.anim.y, 0.001);
     let csy = max(u.anim.z, 0.001);
     let cx = res.x * 0.5;
-    let local = (frag.xy-u.margin.xy)/render_scale;
+    let local = (frag.xy-u.margin.xy)/raster_scale;
     let p = vec2<f32>(cx + (local.x-cx)/csx, local.y/csy);
     let half = res * 0.5;
     let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);

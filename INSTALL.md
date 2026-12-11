@@ -194,3 +194,11 @@ the vertical ramp grows smoothly with available height and matches the
 horizontal length at full expansion. A small horizontal extent increase is
 necessary to preserve the circle without a curvature overshoot. This replaces
 the quintic side splice. The configured 27px / 64% defaults are unchanged.
+
+## Logical coordinate migration (stage 3.1)
+
+RenderContext retains design dimensions separately from raster buffer sizes.
+The outer geometry and shader use logical dimensions, with independent
+actual x/y raster factors. Glyphon still uses its nominal uniform raster
+scale; full text/icon and per-axis padded blur alignment are follow-up work.
+No supersampling mode is enabled yet. Default corner_transition is 1.0.

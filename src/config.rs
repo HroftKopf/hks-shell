@@ -81,7 +81,7 @@ impl Default for Glass {
             border_width: 10.0,
             highlight_strength: 0.0, // no directional glow by default
             corner_smoothing: 0.6,
-            corner_transition: 0.64,
+            corner_transition: 1.0,
             outline_width: 0.9,
             outline_opacity: 0.35,
             outline_color: "#FFFFFF".to_string(),

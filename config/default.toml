@@ -39,7 +39,7 @@ highlight_strength = 0.0
 # (the inflated/oval Spotlight look) without changing the element's size. Set all
 # to 0 to restore the old plain rounded rectangles. Values are size-independent.
 corner_smoothing = 0.6         # retained for compatibility with old configs
-corner_transition = 0.64       # V3 continuous curvature, outer panel
+corner_transition = 1.0       # V3 continuous curvature, outer panel
 # Independent inner stroke, without a glow.
 outline_width = 0.9
 outline_opacity = 0.35

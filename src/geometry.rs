@@ -42,7 +42,7 @@ pub fn shadow_profile(width: f32, height: f32, opacity: f32, sigma: f32, offset:
 
 impl Curve {
     fn smoothing(s: f32) -> f64 {
-        f64::from(if s.is_finite() {s.clamp(0.0,1.0)} else {0.64})
+        f64::from(if s.is_finite() {s.clamp(0.0,1.0)} else {1.0})
     }
 
     /// One symmetric Spotlight corner for every panel height. Radius now
@@ -53,17 +53,16 @@ impl Curve {
     }
 
     #[cfg(test)]
-    pub fn fixed_at_scale(smoothing: f32, radius: f32, render_scale: f32) -> Self {
-        Self::for_height(smoothing,radius,render_scale,(COMPACT_HEIGHT*render_scale).round()/render_scale)
+    pub fn fixed_at_scale(smoothing: f32, radius: f32, _render_scale: f32) -> Self {
+        Self::for_height(smoothing,radius,COMPACT_HEIGHT)
     }
 
     /// Same horizontal curvature ramp and circular radius at every height.
     /// The vertical ramp uses the identical smoothstep curvature law, with
     /// its length growing only as the straight side becomes available.
-    pub fn for_height(smoothing: f32, radius: f32, render_scale: f32, height: f32) -> Self {
+    pub fn for_height(smoothing: f32, radius: f32, height: f32) -> Self {
         let f=0.45*Self::smoothing(smoothing);
-        let scale=render_scale.max(0.001);
-        let compact_half=(COMPACT_HEIGHT*scale).round()/scale*0.5;
+        let compact_half=COMPACT_HEIGHT*0.5;
         let nominal=if radius.is_finite() {radius} else {DEFAULT_CORNER_RADIUS};
         let extent=nominal.clamp(0.5,COMPACT_EXTENT).min(compact_half);
         let available=(height*0.5-compact_half).max(0.0);
@@ -207,7 +206,7 @@ mod tests {
         assert!(c.corner_extent/c.extent_per_radius>25.0);
         assert!(c.planes[0][0]<0.001);
         assert!(c.planes[PLANES-1][1]>0.001);
-        let expanded=Curve::for_height(0.56,27.0,1.0,100.0);
+        let expanded=Curve::for_height(0.56,27.0,100.0);
         assert!((expanded.span*expanded.corner_extent-c.span*c.corner_extent).abs()<1.0);
         assert!((expanded.corner_extent/expanded.extent_per_radius-c.corner_extent/c.extent_per_radius).abs()<0.001);
         assert!(expanded.planes[PLANES-1][1]<0.001);
@@ -256,9 +255,9 @@ mod tests {
     fn fractional_scale_does_not_morph_corner() {
         for scale in [1.0_f32,1.1,1.2,1.25,1.5,2.0] {
             let c=Curve::fixed_at_scale(0.56,27.0,scale);
-            let (_,_,r)=c.panel(580.0,(54.0*scale).round()/scale,28.0);
+            let (_,_,r)=c.panel(580.0,54.0,28.0);
             for h in 54..=720 {
-                let (_,_,next)=c.panel(580.0,(h as f32*scale).round()/scale,28.0);
+                let (_,_,next)=c.panel(580.0,h as f32,28.0);
                 assert_eq!(r,next);
             }
         }
@@ -266,18 +265,18 @@ mod tests {
 
     #[test]
     fn side_ramp_appears_gradually_without_radius_change() {
-        let compact=Curve::for_height(0.56,27.0,1.0,54.0);
+        let compact=Curve::for_height(0.56,27.0,54.0);
         let mut previous=compact.corner_extent;
         for h in 55..=100 {
-            let c=Curve::for_height(0.56,27.0,1.0,h as f32);
+            let c=Curve::for_height(0.56,27.0,h as f32);
             assert!((c.span*c.corner_extent-compact.span*compact.corner_extent).abs()<1.0);
             assert!((c.corner_extent/c.extent_per_radius-compact.corner_extent/compact.extent_per_radius).abs()<0.001);
             assert!(c.corner_extent<=h as f32*0.5);
             assert!(c.corner_extent>=previous-1e-5);
             previous=c.corner_extent;
         }
-        let a=Curve::for_height(0.0,27.0,1.0,54.0);
-        let b=Curve::for_height(0.0,27.0,1.0,100.0);
+        let a=Curve::for_height(0.0,27.0,54.0);
+        let b=Curve::for_height(0.0,27.0,100.0);
         assert_eq!(a.planes,b.planes);
     }
 
@@ -285,9 +284,9 @@ mod tests {
     fn matched_curvature_ramps_stay_convex_and_preserve_arc() {
         for step in 0..=100 {
             let smooth=step as f32/100.0;
-            let base=Curve::for_height(smooth,27.0,1.0,54.0);
+            let base=Curve::for_height(smooth,27.0,54.0);
             for h in 54..=110 {
-                let c=Curve::for_height(smooth,27.0,1.0,h as f32);
+                let c=Curve::for_height(smooth,27.0,h as f32);
                 assert!((c.span*c.corner_extent-base.span*base.corner_extent).abs()<1.0);
                 assert!((c.corner_extent/c.extent_per_radius-base.corner_extent/base.extent_per_radius).abs()<0.001);
                 assert!(c.corner_extent<=h as f32*0.5+0.001);
@@ -297,7 +296,7 @@ mod tests {
                 }
             }
         }
-        let c=Curve::for_height(0.64,27.0,1.0,100.0);
+        let c=Curve::for_height(0.64,27.0,100.0);
         assert!(c.corner_extent>33.0);
         assert!((c.span-1.0).abs()<1e-5);
     }
@@ -326,10 +325,10 @@ mod tests {
         for height in heights {
             for scale in [1.0_f32,1.2,1.5,2.0] {
                 for smooth in [0.0,0.56,1.0] {
-                    let w=(580.0*scale).round()/scale;
-                    let h=(height as f32*scale).round()/scale;
+                    let w=580.0;
+                    let h=height as f32;
                     let pad=(SHADOW_PAD as f32*scale).round()/scale;
-                    let c=Curve::for_height(smooth,27.0,scale,h);
+                    let c=Curve::for_height(smooth,27.0,h);
                     let (hw,hh,r)=c.panel(w,h,25.0);
                     let dest=(580+2*SHADOW_PAD,height+2*SHADOW_PAD);
                     let rects=c.region_padded((w,h),dest,(1.0,1.0),25.0,pad);
