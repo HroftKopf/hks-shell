@@ -22,7 +22,7 @@ pub struct Curve {
 
 const DEFAULT_CORNER_RADIUS: f32 = COMPACT_HEIGHT * 0.5;
 // Shared logical height, with a 0.5px inset on both sides.
-pub const COMPACT_HEIGHT: f32 = 56.0;
+pub const COMPACT_HEIGHT: f32 = 54.0;
 const COMPACT_EXTENT: f32 = COMPACT_HEIGHT * 0.5;
 
 /// Smoothly scale the approved compact shadow from actual displayed area.
@@ -42,11 +42,12 @@ pub fn shadow_profile(width: f32, height: f32, opacity: f32, sigma: f32, offset:
 
 impl Curve {
     fn smoothing(s: f32) -> f64 {
-        f64::from(if s.is_finite() {s.clamp(0.0,1.0)} else {0.56})
+        f64::from(if s.is_finite() {s.clamp(0.0,1.0)} else {0.0})
     }
 
     /// One symmetric Spotlight corner for every panel height. Radius now
     /// means total corner extent, including the curvature transitions.
+    #[cfg(test)]
     pub fn fixed(smoothing: f32, radius: f32) -> Self {
         Self::fixed_at_scale(smoothing,radius,1.0)
     }
@@ -171,10 +172,10 @@ mod tests {
     use super::*;
     #[test]
     fn fixed_corner_has_symmetric_curvature_ramps() {
-        let c=Curve::fixed(0.56,28.0);
+        let c=Curve::fixed(0.56,27.0);
         assert!((c.span-1.0).abs()<1e-5);
-        assert!((c.corner_extent-28.0).abs()<0.001);
-        assert!((c.corner_extent/c.extent_per_radius-22.02478).abs()<0.01);
+        assert!((c.corner_extent-27.0).abs()<0.001);
+        assert!((c.corner_extent/c.extent_per_radius-21.23818).abs()<0.01);
         assert!(c.planes[0][0]<0.001);
         assert!(c.planes[PLANES-1][1]<0.001);
         let circle=Curve::fixed(0.0,25.0);
@@ -183,7 +184,7 @@ mod tests {
     #[test]
     fn region_is_symmetric_and_inside_at_multiple_scales() {
         let c = Curve::fixed(0.56,25.0);
-        for (w,h) in [(580,56),(580,102),(580,410),(120,56)] {
+        for (w,h) in [(580,54),(580,102),(580,410),(120,54)] {
             let (hw,hh,r)=c.panel(w as f32,h as f32,25.0);
             let rects=c.region((w as f32,h as f32),(w,h),(1.0,1.0),25.0);
             assert!(!rects.is_empty());
@@ -204,8 +205,8 @@ mod tests {
         for smoothing in [0.0,0.15,0.56,1.0] {
             for radius in [10.0,25.0,27.0,35.0] {
                 let c=Curve::fixed(smoothing,radius);
-                let (hw,hh,r)=c.panel(580.0,56.0,radius);
-                for h in 56..=720 {
+                let (hw,hh,r)=c.panel(580.0,54.0,radius);
+                for h in 54..=720 {
                     let (ew,eh,er)=c.panel(580.0,h as f32,radius);
                     assert_eq!(hw,ew);
                     assert_eq!(r,er);
@@ -221,9 +222,9 @@ mod tests {
     #[test]
     fn fractional_scale_does_not_morph_corner() {
         for scale in [1.0_f32,1.1,1.2,1.25,1.5,2.0] {
-            let c=Curve::fixed_at_scale(0.56,28.0,scale);
-            let (_,_,r)=c.panel(580.0,(56.0*scale).round()/scale,28.0);
-            for h in 56..=720 {
+            let c=Curve::fixed_at_scale(0.56,27.0,scale);
+            let (_,_,r)=c.panel(580.0,(54.0*scale).round()/scale,28.0);
+            for h in 54..=720 {
                 let (_,_,next)=c.panel(580.0,(h as f32*scale).round()/scale,28.0);
                 assert_eq!(r,next);
             }
@@ -232,32 +233,32 @@ mod tests {
 
     #[test]
     fn shadow_scales_continuously_with_current_area() {
-        let base=shadow_profile(580.0,56.0,0.12,14.0,3.0);
+        let base=shadow_profile(580.0,54.0,0.12,14.0,3.0);
         assert_eq!(base,[0.12,14.0,3.0]);
         let mut last=base;
-        for h in 57..=720 {
+        for h in 55..=720 {
             let next=shadow_profile(580.0,h as f32,0.12,14.0,3.0);
             assert!(next[0]<=last[0] && next[1]>=last[1] && next[2]>=last[2]);
             assert!((next[1]-last[1]).abs()<0.1);
             assert!(next[1]<=MAX_SHADOW_SIGMA && next[2]<=MAX_SHADOW_OFFSET);
             last=next;
         }
-        assert!(shadow_profile(800.0,56.0,0.12,14.0,3.0)[1]>base[1]);
+        assert!(shadow_profile(800.0,54.0,0.12,14.0,3.0)[1]>base[1]);
         assert_eq!(shadow_profile(580.0,600.0,0.0,14.0,3.0)[0],0.0);
     }
 
     #[test]
     fn all_panel_heights_keep_blur_and_input_inside_glass() {
-        // 56px search bar; intermediate frames; one to ten result rows;
+        // 54px search bar; intermediate frames; one to ten result rows;
         // extra heights for wrapped calculator answers.
-        let heights=[56,57,58,65,75,90,100,124,177,230,283,336,389,442,495,548,601,660,720];
+        let heights=[54,55,56,65,75,90,100,124,177,230,283,336,389,442,495,548,601,660,720];
         for height in heights {
             for scale in [1.0_f32,1.2,1.5,2.0] {
                 for smooth in [0.0,0.56,1.0] {
                     let w=(580.0*scale).round()/scale;
                     let h=(height as f32*scale).round()/scale;
                     let pad=(SHADOW_PAD as f32*scale).round()/scale;
-                    let c=Curve::fixed_at_scale(smooth,28.0,scale);
+                    let c=Curve::fixed_at_scale(smooth,27.0,scale);
                     let (hw,hh,r)=c.panel(w,h,25.0);
                     let dest=(580+2*SHADOW_PAD,height+2*SHADOW_PAD);
                     let rects=c.region_padded((w,h),dest,(1.0,1.0),25.0,pad);
@@ -287,16 +288,16 @@ mod tests {
     fn padded_region_excludes_shadow_margin() {
         let c=Curve::fixed(0.56,25.0);
         let pad=SHADOW_PAD;
-        let rects=c.region_padded((580.0,56.0),(580+2*pad,56+2*pad),(1.0,1.0),25.0,pad as f32);
+        let rects=c.region_padded((580.0,54.0),(580+2*pad,54+2*pad),(1.0,1.0),25.0,pad as f32);
         assert!(!rects.is_empty());
         for [x,y,w,h] in rects {
-            assert!(x>=pad && y>=pad && x+w<=580+pad && y+h<=56+pad);
+            assert!(x>=pad && y>=pad && x+w<=580+pad && y+h<=54+pad);
         }
     }
     #[test]
     fn animation_transform_stays_inside_destination() {
         let c=Curve::fixed(0.56,25.0);
-        let rects=c.region((580.0,56.0),(601,57),(0.998,0.986),25.0);
+        let rects=c.region((580.0,54.0),(601,57),(0.998,0.986),25.0);
         assert!(!rects.is_empty());
         for [x,y,w,h] in rects {
             assert!(x>=0 && y>=0 && x+w<=601 && y+h<=57);

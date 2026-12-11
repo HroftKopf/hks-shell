@@ -156,3 +156,10 @@ The curve and size are fixed during panel resize; fractional-scale buffer
 rounding is accounted for once at curve creation. Existing configurations
 must set corner_radius to 28.0 explicitly. Earlier radius definitions are
 superseded.
+
+## Current circular baseline
+
+The compact search bar is 54 logical px tall. Default corner_radius is 27.0
+and corner_transition is 0.0 (ordinary circular rounding, with pixel AA
+retained). Existing user configurations should set these values explicitly.
+This supersedes earlier compact-height and smoothing defaults.

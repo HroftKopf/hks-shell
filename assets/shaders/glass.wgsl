@@ -224,11 +224,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let edge_alpha = a;
     // The result viewport ends 9 logical px above the panel bottom.
     // A one-pixel transition keeps moving plates from producing a hard seam.
-    let result_clip = smootherstep(61.0,62.0,p.y)
+    let result_clip = smootherstep(59.0,60.0,p.y)
         * (1.0-smootherstep(res.y-10.0,res.y-9.0,p.y));
 
-    // Magnifier icon on the left (centered at x=28, row center y=28.0).
-    let icon_center = vec2<f32>(28.0, 28.0);
+    // Magnifier icon on the left (centered at x=28, row center y=27.0).
+    let icon_center = vec2<f32>(28.0, 27.0);
     let ip = p - icon_center;
     let ring = abs(length(ip) - 6.5) - 1.3;
     let handle = sd_segment(ip, vec2<f32>(4.6, 4.6), vec2<f32>(9.3, 9.3)) - 1.3;
@@ -241,7 +241,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     {
         let chip_left = 48.0;
         let chip_w = u.mode_sel.z;
-        let cc = vec2<f32>(chip_left + chip_w * 0.5, 28.0);
+        let cc = vec2<f32>(chip_left + chip_w * 0.5, 27.0);
         let ch = vec2<f32>(chip_w * 0.5, 14.5); // 29 tall
         let cd = sd_squircle(p - cc, ch, 10.0, u.corners.w);
         // Fill.
@@ -255,13 +255,13 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Mode buttons on the right: a sliding indicator circle behind the active
-    // one. Geometry matches renderer MODE_* (stride 42, margin 11, cy 28.0).
+    // one. Geometry matches renderer MODE_* (stride 42, margin 11, cy 27.0).
     {
         let seg_w = 42.0;
         let count = 4.0;
         let margin = 11.0;
         let cont_left = res.x - margin - count * seg_w;
-        let cy = 28.0;
+        let cy = 27.0;
         let seg_cx = cont_left + (u.mode_sel.x + 0.5) * seg_w;
         // Ellipse: horizontally stretched by mode_sel.y during the move.
         let rx = 19.5 + u.mode_sel.y;
@@ -279,7 +279,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.
     if (u.caret_x > 0.5) {
-        let cd = sd_squircle(p - vec2<f32>(u.caret_x, 28.0), vec2<f32>(0.9, 11.3), 0.9, u.corners.w);
+        let cd = sd_squircle(p - vec2<f32>(u.caret_x, 27.0), vec2<f32>(0.9, 11.3), 0.9, u.corners.w);
         let ccov = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage * u.caret_alpha;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), ccov);
         a = max(a, ccov);
@@ -312,7 +312,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Clip a partially-scrolled selection 6px below the divider (top only).
         let clip = result_clip;
         // Fade the plate in with its row during the stagger-reveal.
-        let sel_row = round((u.sel_top - 63.0 + u.scroll_offset) / 53.0);
+        let sel_row = round((u.sel_top - 61.0 + u.scroll_offset) / 53.0);
         let hl_cov = (1.0 - smootherstep(-0.75, 0.75, hl_d)) * coverage * clip * reveal_a(sel_row);
         // Suppress the normal highlight on the calculator field row (it gets its
         // own bordered plate below).
@@ -323,9 +323,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Calculator field: a distinct plate for row 0 (darker fill + 2px border),
     // shown when a calc answer is present (u.misc.y > 0.5).
-    if (u.misc.y > 0.5 && res.y > 66.0) {
+    if (u.misc.y > 0.5 && res.y > 64.0) {
         let inset = 12.0;
-        let top = 63.0 - u.scroll_offset;
+        let top = 61.0 - u.scroll_offset;
         // The card grows downward (top edge fixed) to fit a tall/wrapped answer.
         let grow = max(u.extra.x, 0.0);
         let c = vec2<f32>(res.x * 0.5, top + 28.5 + grow * 0.5);
@@ -366,15 +366,15 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Rounded tile behind each result icon (34px, radius 10; column center 37).
-    // RESULTS_TOP=63, ROW_H=53. Rows scroll by scroll_offset; clipped at divider.
+    // RESULTS_TOP=61, ROW_H=53. Rows scroll by scroll_offset; clipped at divider.
     if (u.row_count > 0.5 && result_clip > 0.0) {
-        let row = floor((p.y - 63.0 + u.scroll_offset) / 53.0);
+        let row = floor((p.y - 61.0 + u.scroll_offset) / 53.0);
         // No icon tile on the calculator field row.
         if (row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
-            let row_top = 63.0 + row * 53.0 - u.scroll_offset;
+            let row_top = 61.0 + row * 53.0 - u.scroll_offset;
             let tile_center = vec2<f32>(37.0, row_top + 26.5);
             // Selected row's tile grows with the lift (mode_sel.w = sel_grow).
-            let sel_row = round((u.sel_top - 63.0 + u.scroll_offset) / 53.0);
+            let sel_row = round((u.sel_top - 61.0 + u.scroll_offset) / 53.0);
             let is_sel = u.sel_height > 0.5 && abs(row - sel_row) < 0.5;
             let grow = select(0.0, 2.5 * u.mode_sel.w, is_sel);
             let td = sd_squircle(p - tile_center, vec2<f32>(17.0 + grow, 17.0 + grow), 12.0 + grow * 0.5, u.corners.w);
@@ -385,11 +385,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    // Divider under the search row (y=56): inset 12px from each side (matching
+    // Divider under the search row (y=54): inset 12px from each side (matching
     // the selection plate), with a soft 2px fade at the ends so it reads as a
     // short separator, not a solid edge-to-edge rule. Brightness matches the glow.
-    if (res.y > 66.0 && u.misc.y < 0.5) {
-        let dy = abs(p.y - 56.0);
+    if (res.y > 64.0 && u.misc.y < 0.5) {
+        let dy = abs(p.y - 54.0);
         let inset = 12.0;
         let x_fade = smootherstep(0.0, 2.0, p.x - inset)
             * smootherstep(0.0, 2.0, (res.x - inset) - p.x);
@@ -404,7 +404,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // the rows (subtract scroll_offset) and clipped to the results area.
     if (u.misc.x > 0.5) {
         let sy = u.misc.x - u.scroll_offset;
-        if (sy > 63.0 && sy < res.y - 9.0) {
+        if (sy > 61.0 && sy < res.y - 9.0) {
             // Identical to the search-row rule: 0.8px soft half-width, same
             // 12px inset with a 2px end-fade, same brightness.
             let inset = 12.0;

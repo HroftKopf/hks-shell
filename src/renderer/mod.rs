@@ -24,15 +24,15 @@ use std::rc::Rc;
 
 pub use icons::{IconCache, RESULT_ICON_SIZES};
 
-// Search-row text layout (logical px). Row is BAR_H=56 tall (native, no downscale).
-const TEXT_TOP: f32 = 18.5;
+// Search-row text layout (logical px). Row is BAR_H=54 tall (native, no downscale).
+const TEXT_TOP: f32 = 17.5;
 const FONT_SIZE: f32 = 18.5; // input font
 const LINE_HEIGHT: f32 = 24.0;
 // Mode chip (shows the current scope, before the input).
 const CHIP_LEFT: f32 = 48.0; // after the magnifier (height 29 hardcoded in shader)
 const CHIP_GAP: f32 = 11.0; // gap chip -> input
 const CHIP_FONT: f32 = 12.0;
-const CHIP_TOP: f32 = 18.5; // baseline nudge to center in the row
+const CHIP_TOP: f32 = 17.5; // baseline nudge to center in the row
 const HINT_FONT: f32 = 10.0; // right-aligned row hint
 // Mode buttons on the right (3 circular buttons, 42 stride).
 const MODE_SEG_W: f32 = 42.0; // per-button stride
@@ -124,7 +124,7 @@ impl Default for GlassParams {
     fn default() -> Self {
         // Glass Launcher spec material.
         Self {
-            radius: 28.0,
+            radius: 27.0,
             edge_feather: 2.5,
             material_fade_width: 16.0,
             edge_alpha_scale: 1.0,
@@ -135,7 +135,7 @@ impl Default for GlassParams {
             // Continuous (squircle) corners: moderate on the panel so it stays
             // rectangular, softer/oval on the selected row and calculator card.
             corner_smoothing_panel: 0.6,
-            corner_transition: 0.56,
+            corner_transition: 0.0,
             outline_width: 0.9,
             outline_opacity: 0.35,
             outline_rgb: [1.0;3],

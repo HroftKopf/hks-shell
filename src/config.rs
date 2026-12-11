@@ -74,14 +74,14 @@ impl Default for Glass {
         Self {
             tint: "#05050A".to_string(),
             opacity: 0.30,
-            corner_radius: 28.0, // total smoothed corner extent
+            corner_radius: 27.0, // total smoothed corner extent
             edge_feather: 0.75,
             material_fade_width: 20.0,
             edge_alpha_scale: 1.0, // keep material uniform up to the edge
             border_width: 10.0,
             highlight_strength: 0.0, // no directional glow by default
             corner_smoothing: 0.6,
-            corner_transition: 0.56,
+            corner_transition: 0.0,
             outline_width: 0.9,
             outline_opacity: 0.35,
             outline_color: "#FFFFFF".to_string(),
