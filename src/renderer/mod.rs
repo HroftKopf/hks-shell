@@ -1311,15 +1311,13 @@ impl Renderer {
             },
         );
         let icon_cache = self.icon_cache.borrow();
-        // Results scroll up by scroll_offset (logical); glyphon tops are physical
-        // (unscaled), so shift by scroll_offset * scale. Clip partial rows only at
-        // the TOP, at the divider (y=50) — not at RESULTS_TOP (58), which would
-        // clip full rows (glyphon places row text a few px above its nominal top).
-        // No bottom clip: rows run to the panel's bottom edge.
+        // Results use the same inset viewport as the shader. Keep the final
+        // nine logical pixels free of glyphs, icons and scrolled row highlights.
         let scroll_shift = self.scroll_offset * self.render_scale;
-        // Clip results 6px below the divider (y=55) so scrolled partial rows
-        // leave a small gap under the separator instead of touching it.
-        let clip_top = (61.0 * self.render_scale) as i32;
+        let clip_bottom = (self.panel_px.1 as f32 - 9.0*self.render_scale).floor().max(0.0) as i32;
+        let clip_top = ((61.0*self.render_scale).ceil() as i32).min(clip_bottom);
+        let clip_left = (12.0*self.render_scale).ceil() as i32;
+        let clip_right = (self.panel_px.0 as i32-clip_left).max(clip_left);
         self.text_renderer
             .prepare_with_custom(
                 &self.device,
@@ -1346,7 +1344,7 @@ impl Renderer {
                     // poke out under the plate.
                     let calc_right = self.panel_px.0 as i32 - 64;
                     let calc_bottom =
-                        ((RESULTS_TOP + 55.5 + self.calc_grow) * self.render_scale) as i32;
+                        (((RESULTS_TOP + 55.5 + self.calc_grow) * self.render_scale) as i32).min(clip_bottom);
                     // The answer sits below the (possibly wrapped) expression line.
                     let calc_answer_top = RESULTS_TOP
                         + 40.0
@@ -1442,10 +1440,10 @@ impl Renderer {
                             top: RESULTS_TOP + NAME_DY - scroll_shift,
                             scale: self.render_scale,
                             bounds: TextBounds {
-                                left: 0,
+                                left: clip_left,
                                 top: clip_top,
-                                right: self.panel_px.0 as i32,
-                                bottom: self.panel_px.1 as i32,
+                                right: clip_right,
+                                bottom: clip_bottom,
                             },
                             default_color: TextColor::rgba(
                                 255,
@@ -1510,10 +1508,10 @@ impl Renderer {
                             top: 0.0,
                             scale: self.render_scale,
                             bounds: TextBounds {
-                                left: 0,
+                                left: clip_left,
                                 top: clip_top,
-                                right: self.panel_px.0 as i32,
-                                bottom: self.panel_px.1 as i32,
+                                right: clip_right,
+                                bottom: clip_bottom,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             custom_glyphs: &self.icon_glyphs,
@@ -1524,17 +1522,18 @@ impl Renderer {
                     // via their glyph id; tiles + selection fade in the shader.)
                     for i in 0..self.n_rows {
                         let a = reveal_alpha(self.reveal_t, i);
-                        let band_bot = (row_top + (i as f32 + 1.0) * row_adv) as i32;
+                        let band_bot = ((row_top + (i as f32 + 1.0) * row_adv) as i32).min(clip_bottom);
                         let top = ((row_top + i as f32 * row_adv) as i32).max(clip_top);
+                        if top >= band_bot { continue; }
                         areas.push(TextArea {
                             buffer: &self.results_buffer,
                             left: self.results_left,
                             top: row_top,
                             scale: self.render_scale,
                             bounds: TextBounds {
-                                left: 0,
+                                left: clip_left,
                                 top,
-                                right: title_right,
+                                right: title_right.min(clip_right).max(clip_left),
                                 bottom: band_bot,
                             },
                             default_color: TextColor::rgba(255, 255, 255, (235.0 * a) as u8),
@@ -1546,9 +1545,9 @@ impl Renderer {
                             top: row_top,
                             scale: self.render_scale,
                             bounds: TextBounds {
-                                left: 0,
+                                left: clip_left,
                                 top,
-                                right: self.panel_px.0 as i32,
+                                right: clip_right,
                                 bottom: band_bot,
                             },
                             default_color: TextColor::rgba(255, 255, 255, (140.0 * a) as u8),

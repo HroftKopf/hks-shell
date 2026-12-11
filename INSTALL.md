@@ -94,14 +94,13 @@ fades to zero before the 96px transparent margin. The signed-distance Gaussian
 is a local approximation, not a full two-dimensional convolution. For an
 especially subtle shadow try opacity 0.12, softness 14, offset_y 3.
 
-The client shadow is masked strictly outside the glass contour and concentrated
-below the panel. It does not contribute to any sample inside the silhouette.
-The lower corners and exterior falloff are smoothly weighted; the upper edge
-has no client shadow. Keep Niri's shadow disabled for the continuous namespace.
+The client shadow is masked strictly outside the glass contour, with greater
+intensity below the panel. It never contributes inside the silhouette.
+Keep Niri's shadow disabled for the continuous namespace.
 
 ## All launcher states
 
-The outer V3 contour, independent outline, exterior-only lower shadow and
+The outer V3 contour, independent outline, exterior-only shadow and
 client blur/input region are shared by the empty search bar, browse and search
 results (apps, files, clipboard, recent), no-results messages and calculator
 panels, including wrapped answers and animated resizing. The collapsed V3
@@ -113,5 +112,12 @@ blur region use the same sampled curve. The shadow is calculated from the
 actual current displayed area on each frame, never from a mode or target
 height. Its configured softness/offset/opacity describe the compact reference;
 larger areas smoothly add up to 7px sigma and 2px offset, reducing opacity by
-up to 18%. It remains outside and below the contour. Internal
+up to 18%. It remains outside the contour, strongest below. Internal
 chips, row highlights and calculator card keep their existing separate style.
+
+The exterior shadow now follows the entire perimeter with continuous
+normal-dependent weighting (top 0.18, sides 0.42, bottom 1.0), retaining the
+size-dependent softness/opacity and strict zero shadow inside the glass.
+The outline uses disjoint inner/ring coverage and isotropic derivative AA.
+The results viewport keeps a 9px bottom inset; glyphon uses a matching safe
+rectangle for result text and icons. This is not a full curved glyph mask.

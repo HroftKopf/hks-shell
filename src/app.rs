@@ -1784,8 +1784,8 @@ impl App {
         let total = rows.len();
         let (sb_top, sb_h) = if total > MAX_ROWS {
             let track_top = sb_track_top;
-            let track_h = ((surface_height as f32 - 8.0) - track_top).max(1.0);
-            let thumb_h = (MAX_ROWS as f32 / total as f32 * track_h).max(24.0);
+            let track_h = ((surface_height as f32 - 16.0) - track_top).max(1.0);
+            let thumb_h = (MAX_ROWS as f32 / total as f32 * track_h).max(24.0).min(track_h);
             let frac = if max_scroll > 0.0 {
                 (self.scroll_px / max_scroll).clamp(0.0, 1.0)
             } else {

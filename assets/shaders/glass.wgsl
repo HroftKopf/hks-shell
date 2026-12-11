@@ -167,29 +167,36 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.panel.w > 0.0) {
         dist = sd_continuous_panel(p-half);
     }
-    // Geometric anti-aliasing, not a luminous feather. Cap the old configurable
-    // feather on the new path so an existing config cannot reintroduce a halo.
-    // Derivative-based AA tracks actual pixel footprint at fractional scale.
-    // Evaluate derivatives before the early return (uniform control flow).
-    let aa = max(0.5*fwidth(dist),0.0001);
+    // Isotropic AA: Euclidean gradient length, rather than fwidth's L1 norm
+    // which widens the feather at diagonal edges. Derivatives must be taken
+    // before per-fragment branches. Convert the gradient to a design-space
+    // normal for the continuous directional shadow.
+    let grad = vec2<f32>(dpdx(dist),dpdy(dist));
+    let aa = max(0.5*length(grad),0.0001);
+    let normal = grad*vec2<f32>(csx,csy);
+    let ny = clamp(normal.y/max(length(normal),0.0001),-1.0,1.0);
     let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0);
     let coverage = 1.0 - smoothstep(-feather,feather,dist);
+    let inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
     var shadow_alpha = 0.0;
     if (u.panel.w > 0.0 && u.effects.y > 0.0) {
         // Dynamic sigma is bounded by geometry::MAX_SHADOW_SIGMA; the
         // transparent margin accommodates the maximum tail and y offset.
         let sigma = clamp(u.effects.z, 1.0, 25.0);
-        // Strict exterior mask: never darken the translucent panel interior.
-        // Fade in over the first exterior pixel(s), with no interior feather.
-        // Concentrate the shadow below the panel and its lower corner arcs.
-        let lower = smootherstep(u.panel.y-u.panel.z, u.panel.y, p.y-half.y);
-        if (dist > 0.0 && dist < 3.25*sigma+abs(u.effects.w) && lower > 0.0) {
+        // One soft exterior shadow on the entire perimeter. Weight by the
+        // outward normal, not vertical position: long sides stay consistent,
+        // and the intensity changes gradually around each curved corner.
+        let directional = 0.42
+            + 0.58*smootherstep(0.0,1.0,max(ny,0.0))
+            - 0.24*smootherstep(0.0,1.0,max(-ny,0.0));
+        if (dist > 0.0 && dist < 3.25*sigma+abs(u.effects.w)) {
             let shadow_d = sd_continuous_panel(p-half-vec2<f32>(0.0,u.effects.w));
             let z = shadow_d/sigma;
             let falloff = gaussian_shadow_edge(z);
             let tail = 1.0-smootherstep(2.75,3.25,z);
+            // Strictly zero on and inside the contour, no shadow under glass.
             let outside = smootherstep(0.0,max(2.0*aa,1.0),dist);
-            shadow_alpha = falloff * tail * outside * lower * clamp(u.effects.y,0.0,1.0);
+            shadow_alpha = falloff * tail * outside * directional * clamp(u.effects.y,0.0,1.0);
         }
     }
     if (coverage <= 0.0) {
@@ -211,6 +218,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     var a = clamp(u.base_alpha * edge_material_scale + border_highlight * 0.12, 0.0, 0.65);
 
+    // Keep an unmodified material sample for the outline ring. Inner controls
+    // and row plates must not brighten or thicken the perimeter.
+    let edge_rgb = rgb;
+    let edge_alpha = a;
+    // The result viewport ends 9 logical px above the panel bottom.
+    // A one-pixel transition keeps moving plates from producing a hard seam.
+    let result_clip = smootherstep(60.0,61.0,p.y)
+        * (1.0-smootherstep(res.y-10.0,res.y-9.0,p.y));
 
     // Magnifier icon on the left (centered at x=28, row center y=27.5).
     let icon_center = vec2<f32>(28.0, 27.5);
@@ -278,7 +293,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let hv_center = vec2<f32>(res.x * 0.5, u.extra.y + 53.0 * 0.5);
         let hv_half = vec2<f32>(res.x * 0.5 - inset, 53.0 * 0.5 - 2.5);
         let hv_d = sd_squircle(p - hv_center, hv_half, 20.5, u.corners.y);
-        let clip = step(61.0, p.y);
+        let clip = result_clip;
         let hv_cov = (1.0 - smootherstep(-0.75, 0.75, hv_d)) * coverage * clip;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), hv_cov * 0.22);
         a = max(a, hv_cov * 0.22);
@@ -295,7 +310,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let hl_half = vec2<f32>(res.x * 0.5 - inset, u.sel_height * 0.5 - 2.5);
         let hl_d = sd_squircle(p - hl_center, hl_half, 20.5, u.corners.y);
         // Clip a partially-scrolled selection 6px below the divider (top only).
-        let clip = step(61.0, p.y);
+        let clip = result_clip;
         // Fade the plate in with its row during the stagger-reveal.
         let sel_row = round((u.sel_top - 62.0 + u.scroll_offset) / 53.0);
         let hl_cov = (1.0 - smootherstep(-0.75, 0.75, hl_d)) * coverage * clip * reveal_a(sel_row);
@@ -316,7 +331,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let c = vec2<f32>(res.x * 0.5, top + 28.5 + grow * 0.5);
         let half = vec2<f32>(res.x * 0.5 - inset, 27.0 + grow * 0.5);
         let d = sd_squircle(p - c, half, 23.5, u.corners.z);
-        let clip = step(61.0, p.y);
+        let clip = result_clip;
         // Same fill as the mode chip ("All" pill): a light translucent plate.
         let fill = (1.0 - smootherstep(-0.75, 0.75, d)) * coverage * clip;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), fill * 0.40);
@@ -352,7 +367,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Rounded tile behind each result icon (34px, radius 10; column center 37).
     // RESULTS_TOP=62, ROW_H=53. Rows scroll by scroll_offset; clipped at divider.
-    if (u.row_count > 0.5 && p.y > 61.0) {
+    if (u.row_count > 0.5 && result_clip > 0.0) {
         let row = floor((p.y - 62.0 + u.scroll_offset) / 53.0);
         // No icon tile on the calculator field row.
         if (row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
@@ -364,7 +379,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let grow = select(0.0, 2.5 * u.mode_sel.w, is_sel);
             let td = sd_squircle(p - tile_center, vec2<f32>(17.0 + grow, 17.0 + grow), 12.0 + grow * 0.5, u.corners.w);
             // Fade the tile in with its row during the stagger-reveal.
-            let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage * reveal_a(row);
+            let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage * result_clip * reveal_a(row);
             rgb = mix(rgb, vec3<f32>(0.78, 0.78, 0.81), tcov * 0.85);
             a = max(a, tcov * 0.85);
         }
@@ -389,7 +404,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // the rows (subtract scroll_offset) and clipped to the results area.
     if (u.misc.x > 0.5) {
         let sy = u.misc.x - u.scroll_offset;
-        if (sy > 62.0 && sy < res.y - 2.0) {
+        if (sy > 62.0 && sy < res.y - 9.0) {
             // Identical to the search-row rule: 0.8px soft half-width, same
             // 12px inset with a 2px end-fade, same brightness.
             let inset = 12.0;
@@ -400,7 +415,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 // Dim to match the search-row rule's *look* on the darker results
                 // area (a white line reads brighter there than the same values on
                 // the lit bar glass, so the multipliers are much lower).
-                let dcov = (1.0 - smootherstep(0.0, 1.7, dyl)) * coverage * x_fade2;
+                let dcov = (1.0 - smootherstep(0.0, 1.7, dyl)) * coverage * result_clip * x_fade2;
                 rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), dcov * 0.28);
                 a = max(a, dcov * 0.22);
             }
@@ -409,10 +424,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Scrollbar on the right edge: a faint full-height track plus a brighter
     // rounded thumb (hidden when the list fits). RESULTS_TOP = 58.
-    if (u.scrollbar_height > 0.5) {
+    if (u.scrollbar_height > 0.5 && res.y-16.0 > u.misc.z) {
         let sb_x = res.x - 8.0;
         let track_top = u.misc.z;
-        let track_bot = res.y - 8.0;
+        let track_bot = res.y - 16.0;
         let track_c = vec2<f32>(sb_x, (track_top + track_bot) * 0.5);
         let track_d = sd_squircle(p - track_c, vec2<f32>(1.5, (track_bot - track_top) * 0.5), 1.5, u.corners.w);
         let track_cov = (1.0 - smootherstep(-0.75, 0.75, track_d)) * coverage;
@@ -421,20 +436,21 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
         let thumb_c = vec2<f32>(sb_x, u.scrollbar_top + u.scrollbar_height * 0.5);
         let thumb_d = sd_squircle(p - thumb_c, vec2<f32>(2.5, u.scrollbar_height * 0.5 - 1.0), 2.5, u.corners.w);
-        let thumb_cov = (1.0 - smootherstep(-0.75, 0.75, thumb_d)) * coverage;
+        let thumb_cov = (1.0 - smootherstep(-0.75, 0.75, thumb_d)) * coverage * result_clip;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), thumb_cov * 0.5);
         a = max(a, thumb_cov * 0.5);
     }
 
-    // Coverage difference is a real inner stroke, not light added to tint.
-    // Outer AA and the inner edge both use the same distance field.
-    let inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
-    let stroke = max(coverage-inner_cov,0.0)*clamp(u.outline.a,0.0,1.0);
-    let material_alpha = a*coverage;
-    // Composite the independently opaque stroke over the glass. The stroke
-    // is already coverage-weighted, so never multiply it by coverage again.
-    let panel_alpha = stroke+material_alpha*(1.0-stroke);
-    let panel_rgb = u.outline.rgb*stroke+rgb*material_alpha*(1.0-stroke);
+    // Partition the silhouette into two disjoint coverage weights. Blend the
+    // outline over plain glass first, then weight by the ring coverage. The
+    // content sample is restricted to the inner region. This avoids applying
+    // edge coverage twice and makes the ring independent of the result list.
+    let ring = max(coverage-inner_cov,0.0);
+    let outline_alpha = clamp(u.outline.a,0.0,1.0);
+    let ring_alpha = outline_alpha+edge_alpha*(1.0-outline_alpha);
+    let ring_rgb = u.outline.rgb*outline_alpha+edge_rgb*edge_alpha*(1.0-outline_alpha);
+    let panel_alpha = a*inner_cov+ring_alpha*ring;
+    let panel_rgb = rgb*a*inner_cov+ring_rgb*ring;
     let final_alpha = panel_alpha+shadow_alpha*(1.0-panel_alpha);
     return vec4<f32>(panel_rgb,final_alpha)*u.anim.w;
 }
