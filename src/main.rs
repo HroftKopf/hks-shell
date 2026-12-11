@@ -1,6 +1,7 @@
 mod app;
 mod clipboard;
 mod config;
+mod geometry;
 mod ipc;
 mod reap;
 mod renderer;
@@ -71,6 +72,9 @@ fn main() {
     let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
         globals.bind(&queue_handle, 1..=1, ()).ok();
 
+    let background_manager: Option<wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1> =
+        globals.bind(&queue_handle, 1..=1, ()).ok();
+
     let mut app = App::new(
         registry_state,
         seat_state,
@@ -80,6 +84,7 @@ fn main() {
         viewporter,
         cursor_shape_manager,
         fractional_scale_manager,
+        background_manager,
         search::Search::new(),
         config::Config::load(),
     );
@@ -189,7 +194,7 @@ fn main() {
         // dirty flag rather than each presenting, so overlapping animations don't
         // divide the effective framerate.
         if app.take_dirty() {
-            app.flush_render();
+            app.flush_render(&queue_handle);
         }
     }
 }

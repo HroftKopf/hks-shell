@@ -33,7 +33,7 @@ pub struct Glass {
     pub tint: String,
     /// Base material alpha (how strongly the backdrop is darkened).
     pub opacity: f32,
-    /// Corner radius of the client silhouette (matches the compositor clip).
+    /// Expanded panel radius; match the Niri clip only in legacy fallback.
     pub corner_radius: f32,
     pub edge_feather: f32,
     pub material_fade_width: f32,
@@ -43,6 +43,8 @@ pub struct Glass {
     /// Continuous-corner smoothing per element (0 = plain circular arc, ~0.6–0.8
     /// = soft oval "squircle" corners like macOS Spotlight). Size-independent.
     pub corner_smoothing: f32,
+    /// V3 curvature-ramp smoothing for the outer contour (independent of legacy squircles).
+    pub corner_transition: f32,
     pub corner_smoothing_row: f32,
     pub corner_smoothing_card: f32,
     pub corner_smoothing_small: f32,
@@ -67,12 +69,13 @@ impl Default for Glass {
             tint: "#05050A".to_string(),
             opacity: 0.30,
             corner_radius: 25.0, // keep in sync with geometry-corner-radius in the niri fragment
-            edge_feather: 3.5,
+            edge_feather: 0.75,
             material_fade_width: 20.0,
-            edge_alpha_scale: 0.7, // <1 leaves a slightly brighter rim
+            edge_alpha_scale: 1.0, // keep material uniform up to the edge
             border_width: 10.0,
-            highlight_strength: 0.03, // subtle top inner highlight
+            highlight_strength: 0.0, // no directional glow by default
             corner_smoothing: 0.6,
+            corner_transition: 0.56,
             corner_smoothing_row: 0.7,
             corner_smoothing_card: 0.8,
             corner_smoothing_small: 0.4,
@@ -112,6 +115,7 @@ impl Config {
             highlight_strength: self.glass.highlight_strength,
             tint_rgb: parse_hex(&self.glass.tint).unwrap_or([0.02, 0.02, 0.04]),
             corner_smoothing_panel: self.glass.corner_smoothing,
+            corner_transition: self.glass.corner_transition,
             corner_smoothing_row: self.glass.corner_smoothing_row,
             corner_smoothing_card: self.glass.corner_smoothing_card,
             corner_smoothing_small: self.glass.corner_smoothing_small,

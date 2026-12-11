@@ -39,6 +39,12 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::{self, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+};
+use wayland_client::{WEnum, protocol::wl_region};
+
 use crate::config::Config;
 use crate::renderer::{BAR_H, GlassParams, IconCache, RESULTS_TOP, ROW_H, Renderer};
 use crate::search::{Action, Mode, ResultSource, Scope, Search, SearchRequest, SearchResult};
@@ -196,6 +202,10 @@ struct Ui {
     /// `None` if the compositor lacks the protocol. Destroyed explicitly in
     /// `hide()` before the wl_surface goes away.
     fractional_scale: Option<WpFractionalScaleV1>,
+    background_effect: Option<ExtBackgroundEffectSurfaceV1>,
+    blur_rects: Vec<[i32;4]>,
+    blur_key: Option<[u32;9]>,
+    destination: (i32,i32),
     layer_surface: LayerSurface,
     surface_width: i32,
     surface_height: i32,
@@ -218,6 +228,8 @@ pub struct App {
     /// Optional fractional-scale manager (absent → we can't learn the output
     /// scale and fall back to 1.0). Used to create a per-surface scale object.
     fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
+    background_manager: Option<ExtBackgroundEffectManagerV1>,
+    blur_supported: bool,
     /// Last output scale reported by the compositor (`None` until the first
     /// `preferred_scale`). Diagnostic-only in step 2.2.1 — not yet fed to render.
     preferred_scale: Option<f32>,
@@ -368,6 +380,7 @@ impl App {
         viewporter: WpViewporter,
         cursor_shape_manager: Option<WpCursorShapeManagerV1>,
         fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
+        background_manager: Option<ExtBackgroundEffectManagerV1>,
         search: Search,
         config: Config,
     ) -> Self {
@@ -390,6 +403,8 @@ impl App {
             layer_shell,
             viewporter,
             fractional_scale_manager,
+            background_manager,
+            blur_supported: false,
             preferred_scale: None,
             first_configure_seen: false,
             icon_cache,
@@ -487,6 +502,7 @@ impl App {
             && let Some(renderer) = ui.renderer.as_mut()
         {
             renderer.set_glass_params(glass_params);
+            self.dirty = true;
         }
     }
 
@@ -530,11 +546,16 @@ impl App {
         self.intro_armed = true;
 
         let surface = self.compositor.create_surface(queue_handle, ());
+        let background_effect = self.background_manager.as_ref().filter(|_| self.blur_supported)
+            .map(|manager| manager.get_background_effect(&surface, queue_handle, ()));
+        // Separate namespace prevents an old forced rounded blur/shadow rule
+        // from overriding our client-defined shape.
+        let namespace = if background_effect.is_some() { "hks-shell-continuous" } else { "hks-shell" };
         let layer_surface = self.layer_shell.create_layer_surface(
             queue_handle,
             surface,
             Layer::Overlay,
-            Some("hks-shell"),
+            Some(namespace),
             None,
         );
         let width = self.surface_width; // design space
@@ -571,6 +592,10 @@ impl App {
             renderer: None,
             viewport,
             fractional_scale,
+            background_effect,
+            blur_rects: Vec::new(),
+            blur_key: None,
+            destination: (on_w,on_h),
             layer_surface,
             surface_width: width,
             surface_height: open_h,
@@ -585,6 +610,7 @@ impl App {
         self.held_key = None;
         self.intro_active = false;
         if let Some(ui) = self.ui.take() {
+            if let Some(effect) = &ui.background_effect { effect.destroy(); }
             ui.viewport.destroy();
             if let Some(fs) = &ui.fractional_scale {
                 fs.destroy(); // release before the wl_surface goes away
@@ -618,6 +644,7 @@ impl App {
             render_scale,
             glass_params,
             icon_cache,
+            ui.background_effect.is_some(),
         ));
     }
 
@@ -1578,8 +1605,23 @@ impl App {
     }
 
     /// Present one frame now (vsync-paced by the renderer's Fifo present).
-    pub fn flush_render(&mut self) {
-        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
+    pub fn flush_render(&mut self, qh: &QueueHandle<Self>) {
+        if let Some(ui) = self.ui.as_mut() && let Some(r) = ui.renderer.as_mut() {
+            if let Some(effect) = &ui.background_effect {
+                let key = r.blur_geometry_key(ui.destination);
+                if ui.blur_key != Some(key) {
+                    let rects = r.blur_region(ui.destination);
+                    if rects != ui.blur_rects {
+                        let region = self.compositor.create_region(qh, ());
+                        for &[x,y,w,h] in &rects { region.add(x,y,w,h); }
+                        effect.set_blur_region(Some(&region));
+                        // Commit with the next wgpu Wayland buffer, not separately.
+                        region.destroy();
+                        ui.blur_rects = rects;
+                    }
+                    ui.blur_key = Some(key);
+                }
+            }
             r.render();
         }
     }
@@ -1804,7 +1846,7 @@ impl LayerShellHandler for App {
     ) {
         // Compositor destroyed our surface — drop our state and stay a hidden
         // daemon rather than exiting.
-        self.ui = None;
+        self.hide();
     }
 
     fn configure(
@@ -1835,8 +1877,8 @@ impl LayerShellHandler for App {
                 renderer.resize(w as u32, h as u32);
             }
             // Viewport maps the design-space buffer down to the on-screen size.
-            ui.viewport
-                .set_destination((on_screen(w) + dw).max(1), (on_screen(h) + dh).max(1));
+            ui.destination = ((on_screen(w) + dw).max(1), (on_screen(h) + dh).max(1));
+            ui.viewport.set_destination(ui.destination.0, ui.destination.1);
         }
         self.refresh(); // sets the dirty flag; one coalesced present per loop
     }
@@ -2100,6 +2142,21 @@ impl Dispatch<WpViewport, ()> for App {
         _queue_handle: &QueueHandle<Self>,
     ) {
     }
+}
+
+// The background-effect capability is advertised on bind and may change.
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for App {
+    fn event(state: &mut Self, _: &ExtBackgroundEffectManagerV1, event: ext_background_effect_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let ext_background_effect_manager_v1::Event::Capabilities { flags } = event {
+            state.blur_supported = matches!(flags, WEnum::Value(value) if value.contains(ext_background_effect_manager_v1::Capability::Blur));
+        }
+    }
+}
+impl Dispatch<ExtBackgroundEffectSurfaceV1, ()> for App {
+    fn event(_: &mut Self, _: &ExtBackgroundEffectSurfaceV1, _: <ExtBackgroundEffectSurfaceV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<wl_region::WlRegion, ()> for App {
+    fn event(_: &mut Self, _: &wl_region::WlRegion, _: wl_region::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 // The fractional-scale manager carries no events.

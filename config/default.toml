@@ -22,24 +22,25 @@ vertical_anchor = 0.45
 tint = "#05050A"
 # Base material alpha — how strongly the backdrop is darkened.
 opacity = 0.30
-# Corner radius of the client silhouette (keep in sync with the compositor
-# geometry-corner-radius in config/niri/hks-shell.kdl).
+# Expanded panel radius; the collapsed V3 panel uses half its height.
+# Match geometry-corner-radius for legacy fallback only.
 corner_radius = 25.0
 # Edge softness of the silhouette (px).
-edge_feather = 3.5
+edge_feather = 0.75
 # Width of the material fade at the edge (px).
 material_fade_width = 20.0
 # 1.0 = uniform darkening to the edge; lower leaves a brighter rim.
-edge_alpha_scale = 0.7
+edge_alpha_scale = 1.0
 # Client rim/border width (px).
 border_width = 10.0
 # Top-left highlight strength (0 = none).
-highlight_strength = 0.03
+highlight_strength = 0.0
 # Continuous ("squircle") corner smoothing. 0 = the classic circular arc; higher
 # values make the corner leave the straight edge earlier and curve continuously
 # (the inflated/oval Spotlight look) without changing the element's size. Set all
 # to 0 to restore the old plain rounded rectangles. Values are size-independent.
-corner_smoothing = 0.6         # outer launcher panel (stays fairly rectangular)
+corner_smoothing = 0.6         # retained for compatibility with old configs
+corner_transition = 0.56       # V3 continuous curvature, outer panel
 corner_smoothing_row = 0.7     # selected-result plate (softer, more elongated)
 corner_smoothing_card = 0.8    # calculator card (most pronounced oval corners)
 corner_smoothing_small = 0.4   # chips, mode segments, icon tiles, caret, scrollbar

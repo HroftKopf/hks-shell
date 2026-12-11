@@ -108,6 +108,7 @@ pub struct GlassParams {
     /// `_row` the selected-result plate; `_card` the calculator plate; `_small`
     /// the chips, mode segments, icon tiles, caret and scrollbar.
     pub corner_smoothing_panel: f32,
+    pub corner_transition: f32,
     pub corner_smoothing_row: f32,
     pub corner_smoothing_card: f32,
     pub corner_smoothing_small: f32,
@@ -128,6 +129,7 @@ impl Default for GlassParams {
             // Continuous (squircle) corners: moderate on the panel so it stays
             // rectangular, softer/oval on the selected row and calculator card.
             corner_smoothing_panel: 0.6,
+            corner_transition: 0.56,
             corner_smoothing_row: 0.7,
             corner_smoothing_card: 0.8,
             corner_smoothing_small: 0.4,
@@ -169,6 +171,9 @@ struct Uniforms {
     /// z = logical→physical render scale (physical→logical conversion in WGSL);
     /// w padding.
     extra: [f32; 4],
+    // half width, half height, radius, span ratio (zero = legacy path).
+    panel: [f32; 4],
+    planes: [[f32; 4]; crate::geometry::PLANES],
 }
 
 impl Uniforms {
@@ -200,7 +205,10 @@ impl Uniforms {
         calc_grow: f32,
         hover_top: f32,
         render_scale: f32,
+        curve: &crate::geometry::Curve,
+        continuous: bool,
     ) -> Self {
+        let (hw, hh, r) = curve.panel(width as f32/render_scale, height as f32/render_scale, params.radius);
         Self {
             resolution: [width as f32, height as f32],
             radius: params.radius,
@@ -233,6 +241,8 @@ impl Uniforms {
             // extra.z carries the logical→physical render scale for the shader's
             // physical→logical conversion; extra.w stays reserved (0).
             extra: [calc_grow, hover_top, render_scale, 0.0],
+            panel: [hw, hh, r, if continuous { curve.span } else { 0.0 }],
+            planes: curve.planes,
         }
     }
 }
@@ -246,6 +256,8 @@ pub struct Renderer {
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     params: GlassParams,
+    curve: crate::geometry::Curve,
+    continuous: bool,
     /// Logical→physical scale this renderer draws at (buffer size, glyphon text
     /// scale, and the WGSL physical→logical conversion all share this one value).
     /// Seeded from the compositor's preferred output scale (fallback 1.0).
@@ -375,6 +387,7 @@ impl Renderer {
         render_scale: f32,
         params: GlassParams,
         icon_cache: Rc<RefCell<IconCache>>,
+        continuous: bool,
     ) -> Self {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -516,6 +529,7 @@ impl Renderer {
             ),
         });
 
+        let curve = crate::geometry::Curve::new(params.corner_transition);
         let uniforms = Uniforms::new(
             &params,
             config.width,
@@ -543,6 +557,8 @@ impl Renderer {
             0.0,  // calc_grow
             0.0,  // hover_top
             render_scale,
+            &curve,
+            continuous,
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -616,6 +632,8 @@ impl Renderer {
             uniform_buffer,
             bind_group,
             params,
+            curve,
+            continuous,
             render_scale,
             sel_top: 0.0,
             sel_height: 0.0,
@@ -1057,6 +1075,8 @@ impl Renderer {
             self.calc_grow,
             self.hover_top,
             self.render_scale,
+            &self.curve,
+            self.continuous,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
@@ -1113,9 +1133,29 @@ impl Renderer {
 
     /// Replace the glass appearance and redraw (used by config live-reload).
     pub fn set_glass_params(&mut self, params: GlassParams) {
+        if self.params.corner_transition != params.corner_transition {
+            self.curve = crate::geometry::Curve::new(params.corner_transition);
+        }
         self.params = params;
         self.write_uniforms();
-        self.render();
+    }
+
+    /// Skip rebuilding the region during caret, scrolling and text-only redraws.
+    pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;9] {
+        [self.config.width, self.config.height, destination.0 as u32, destination.1 as u32,
+         self.render_scale.to_bits(), self.content_scale_x.to_bits(), self.content_scale_y.to_bits(),
+         self.params.radius.to_bits(), self.params.corner_transition.to_bits()]
+    }
+
+    /// Region is computed from the actual buffer geometry and viewport, not a
+    /// second approximation of the requested design dimensions.
+    pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
+        self.curve.region(
+            (self.config.width as f32/self.render_scale, self.config.height as f32/self.render_scale),
+            destination,
+            (self.content_scale_x, self.content_scale_y),
+            self.params.radius,
+        )
     }
 
     /// Set the caret opacity (0..1) for the smooth blink.

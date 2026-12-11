@@ -1,8 +1,6 @@
 // hks-shell glass mask — GPU port of the former SHM render_glass().
-// Draws the surface silhouette (rounded rect, circular corners) with a light
-// tint and a directional top-left rim, output as PREMULTIPLIED alpha so the
-// compositor's liquid-glass effect (blur/refraction) shows through where alpha
-// is low. This is only the CLIENT mask; blur/refraction are compositor-side.
+// Draws the V3 continuous contour and a restrained inner edge, output as
+// PREMULTIPLIED alpha. Background blur is requested separately through Wayland.
 
 struct Uniforms {
     resolution: vec2<f32>,
@@ -30,6 +28,8 @@ struct Uniforms {
     corners: vec4<f32>,
     // x = calculator card downward growth (logical px) for tall/wrapped answers.
     extra: vec4<f32>,
+    panel: vec4<f32>,
+    planes: array<vec4<f32>, 128>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -98,17 +98,22 @@ fn sd_squircle(p: vec2<f32>, half: vec2<f32>, r: f32, smoothing: f32) -> f32 {
     return inner + (norm - rc) / gmag;
 }
 
-// Approximate signed distance to a rounded rectangle with ELLIPTICAL corners
-// (radii `rx` horizontal, `ry` vertical). When rx == ry this is a circular
-// rounded rect; rx > ry gives oval / egg-shaped ends (used to keep the collapsed
-// search bar a pill while making its end caps read as ovals, not plain circles).
-fn sd_oval_rect(p: vec2<f32>, half: vec2<f32>, rx: f32, ry: f32) -> f32 {
-    let q = abs(p) - half + vec2<f32>(rx, ry);
-    let inner = min(max(q.x, q.y), 0.0);
-    let s = max(q, vec2<f32>(0.0, 0.0));
-    // Distance in the ellipse's normalised space, scaled back to ~pixels.
-    let e = length(s / vec2<f32>(rx, ry));
-    return inner + (e - 1.0) * min(rx, ry);
+// V3 convex outline: same support half-planes as geometry.rs. Straight edges
+// cost only a few ALU ops; the table is evaluated only in the corner boxes.
+fn sd_continuous_panel(p: vec2<f32>) -> f32 {
+    let half = u.panel.xy;
+    let r = u.panel.z;
+    let span = r * u.panel.w;
+    let pos = abs(p);
+    let q = pos - half + vec2<f32>(span, r);
+    var d = max(pos.x-half.x, pos.y-half.y);
+    if (q.x > 0.0 && q.y > 0.0) {
+        for (var i = 0u; i < 128u; i += 1u) {
+            let plane = u.planes[i];
+            d = max(d, dot(plane.xy, q) - plane.z*r);
+        }
+    }
+    return d;
 }
 
 // Signed distance to a line segment a-b.
@@ -141,16 +146,15 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let half = res * 0.5;
     let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);
 
-    // Panel outline. When expanded, a squircle (continuous, oval corners). When
-    // collapsed to just the search bar it is a pill (r == half height), where a
-    // squircle would square off the caps — so there we blend to an ELLIPTICAL
-    // pill instead, giving oval (not plain-circular) end caps.
-    let squircle_d = sd_squircle(p - half, half, r, u.corners.x);
-    let oval_d = sd_oval_rect(p - half, half, r * 1.1, r);
-    let collapse = 1.0 - smootherstep(58.0, 100.0, res.y);
-    let dist = mix(squircle_d, oval_d, collapse);
-
-    let feather = max(u.edge_feather, 0.5);
+    // The fallback is an ordinary circular corner to agree with legacy Niri
+    // geometry-corner-radius. The protocol path uses the approved V3 shape.
+    var dist = sd_squircle(p - half, half, r, 0.0);
+    if (u.panel.w > 0.0) {
+        dist = sd_continuous_panel(p-half);
+    }
+    // Geometric anti-aliasing, not a luminous feather. Cap the old configurable
+    // feather on the new path so an existing config cannot reintroduce a halo.
+    let feather = select(max(u.edge_feather, 0.5), clamp(u.edge_feather, 0.35, 0.85), u.panel.w > 0.0);
     let coverage = 1.0 - smootherstep(-feather, feather, dist);
     if (coverage <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -171,12 +175,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     var a = clamp(u.base_alpha * edge_material_scale + border_highlight * 0.12, 0.0, 0.65);
 
-    // Client-side edge line: a luminous rim around the perimeter, with a soft
-    // C2 (smootherstep) inner falloff so the rim edge reads smooth, not crisp.
-    // Half-width rim (falloff 0.25..1.25 vs 0.5..2.5) → ~2x thinner glow.
-    let glow = coverage * (1.0 - smootherstep(0.25, 1.25, inside));
-    rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), glow * 0.85);
-    a = clamp(a + glow * 0.65, 0.0, 0.95);
+    // A restrained inner line, not an emissive white rim. No extra alpha halo.
+    let rim = coverage * (1.0 - smootherstep(0.15, 1.0, inside));
+    rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), rim * 0.12);
 
     // Magnifier icon on the left (centered at x=28, row center y=27.5).
     let icon_center = vec2<f32>(28.0, 27.5);

@@ -59,3 +59,15 @@ bash uninstall.sh
 ```
 
 The user configuration and history are preserved. Compatibility wrapper `run.sh` delegates to the installed program.
+
+## Continuous-corner preview
+
+The new outer contour uses `[glass] corner_transition = 0.56` (V3). Existing
+configs are preserved: for the cleanest edge also set `edge_alpha_scale = 1.0`,
+`highlight_strength = 0.0`, and `edge_feather = 0.75`. Niri 26.04+ should
+advertise `ext-background-effect-v1`; the client requests its own blur region.
+Update the included Niri fragment to the installed version, and remove any
+inline forced blur or shadow rule matching the new `hks-shell-continuous`
+namespace. Without the protocol, the old circular Niri rule is the fallback.
+The custom-path compositor shadow is deliberately disabled in this preview;
+client-side contour-matched shadow rendering remains future work.
