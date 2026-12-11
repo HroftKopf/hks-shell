@@ -25,6 +25,7 @@ mod layers;
 mod composition;
 pub(crate) mod panels;
 pub(crate) mod groups;
+mod scene_text;
 pub(crate) mod hierarchy;
 mod resources;
 pub(crate) mod layout;

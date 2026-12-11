@@ -34,6 +34,7 @@ pub struct LayerNode {
     pub transform:Transform,
     pub clip:Option<Rect>,
     pub panel:Option<Panel>,
+    pub label:Option<Label>,
     /// Clip this entire subtree by its panel's continuous outline.
     pub mask_to_panel:bool,
     pub children:Vec<LayerNode>,
@@ -68,7 +69,7 @@ mod tests {
     #[test]
     fn child_inherits_transform_opacity_clip_and_order() {
         let root=LayerNode{transform:Transform{origin:[10.0,20.0],scale:2.0,opacity:0.5},
-            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,
+            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,label:None,
             children:vec![LayerNode{transform:Transform{origin:[5.0,6.0],scale:1.0,opacity:0.5},
                 panel:Some(panel()),..Default::default()}]};
         let mut out=Vec::new();
@@ -84,9 +85,12 @@ mod tests {
 // An isolated group is rendered into transparent storage before its opacity
 // and optional continuous mask are applied. Unlike visit(), overlap within
 // the group does not get the group alpha applied separately to each child.
+#[derive(Clone,Debug)]
+pub struct Label {pub text:String,pub rect:Rect,pub font_size:f32,pub color:[u8;4]}
 #[derive(Debug)]
 pub enum CompositeCommand {
     Draw(Panel, Rect),
+    Text(Label,Rect),
     Begin {opacity:f32, mask:Option<Panel>, clip:Rect},
     End,
 }
@@ -114,11 +118,17 @@ impl LayerNode {
             p
         });
         let mask=if self.mask_to_panel {panel} else {None};
-        let isolate=mask.is_some() || (opacity<1.0 && !self.children.is_empty());
+        let isolate=mask.is_some() || (opacity<1.0 && (!self.children.is_empty() || (self.panel.is_some() && self.label.is_some())));
         if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip});}
         if let Some(mut p)=panel {
             if !isolate {p.opacity*=opacity;}
             out.push(CompositeCommand::Draw(p,clip));
+        }
+        if let Some(mut label)=self.label.clone() {
+            label.rect=t.rect(label.rect);
+            label.font_size*=t.scale;
+            if !isolate {label.color[3]=(label.color[3] as f32*opacity).round() as u8;}
+            out.push(CompositeCommand::Text(label,clip));
         }
         for child in &self.children {child.plan(t,clip,out);}
         if isolate {out.push(CompositeCommand::End);}

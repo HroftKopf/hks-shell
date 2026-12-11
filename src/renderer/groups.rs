@@ -7,14 +7,16 @@ use wgpu::util::DeviceExt;
 struct Target { texture:wgpu::Texture, view:wgpu::TextureView }
 pub struct GroupRenderer {
     panels:PanelRenderer,
+    text:super::scene_text::SceneText,
     layout:wgpu::BindGroupLayout,
     pipeline:wgpu::RenderPipeline,
     format:wgpu::TextureFormat,
     size:(u32,u32),
     targets:Vec<Target>,
+    text_used:usize,
 }
 impl GroupRenderer {
-    pub fn new(device:&wgpu::Device,format:wgpu::TextureFormat)->Self {
+    pub fn new(device:&wgpu::Device,queue:&wgpu::Queue,format:wgpu::TextureFormat)->Self {
         let shader=device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label:Some("isolated groups"),
             source:wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/group.wgsl").into()),
@@ -44,7 +46,7 @@ impl GroupRenderer {
                     write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview_mask:None,cache:None,
         });
-        Self{panels:PanelRenderer::new(device,format),layout,pipeline,format,size:(0,0),targets:Vec::new()}
+        Self{panels:PanelRenderer::new(device,format),text:super::scene_text::SceneText::new(device,queue,format),layout,pipeline,format,size:(0,0),targets:Vec::new(),text_used:0}
     }
     fn ensure_targets(&mut self,device:&wgpu::Device,size:(u32,u32),depth:usize) {
         if self.size!=size {self.targets.clear();self.size=size;}
@@ -62,7 +64,7 @@ impl GroupRenderer {
         }
     }
     /// Clear and encode the entire tree. The caller owns submission/present.
-    pub fn encode(&mut self,device:&wgpu::Device,encoder:&mut wgpu::CommandEncoder,
+    pub fn encode(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,
                   destination:&wgpu::TextureView,root:&LayerNode,context:RenderContext) {
         let rect=Rect([0.0,0.0,context.logical.0 as f32,context.logical.1 as f32]);
         let commands=root.composition(rect);
@@ -78,6 +80,8 @@ impl GroupRenderer {
         self.ensure_targets(device,context.buffer,max_depth);
         clear(encoder,destination);
         let mut groups=Vec::new();
+        self.text.start(queue,context);
+        let mut text_slot=0;
         for command in commands {
             match command {
                 CompositeCommand::Begin{opacity,mask,clip}=>{
@@ -90,6 +94,14 @@ impl GroupRenderer {
                         let view=self.view(destination,groups.len());
                         let mut pass=begin(encoder,view,wgpu::LoadOp::Load);
                         self.panels.draw_one(&mut pass,&prepared);
+                    }
+                }
+                CompositeCommand::Text(label,clip)=>{
+                    if self.text.prepare(device,queue,text_slot,&label,clip,context) {
+                        let view=self.view(destination,groups.len());
+                        let mut pass=begin(encoder,view,wgpu::LoadOp::Load);
+                        self.text.draw(text_slot,&mut pass);
+                        text_slot+=1;
                     }
                 }
                 CompositeCommand::End=>{
@@ -119,7 +131,9 @@ impl GroupRenderer {
                 }
             }
         }
+        self.text_used=text_slot;
     }
+    pub fn finish_text(&mut self) {self.text.finish(self.text_used);}
     fn view<'a>(&'a self,destination:&'a wgpu::TextureView,depth:usize)->&'a wgpu::TextureView {
         if depth==0 {destination}else{&self.targets[depth-1].view}
     }

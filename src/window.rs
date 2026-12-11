@@ -24,15 +24,26 @@ use raw_window_handle::{RawDisplayHandle,RawWindowHandle,WaylandDisplayHandle,Wa
 use wayland_client::{Connection,Dispatch,Proxy,QueueHandle,delegate_noop,globals::{registry_queue_init,GlobalListContents},protocol::{wl_compositor,wl_registry,wl_surface}};
 use wayland_protocols::xdg::shell::client::{xdg_wm_base,xdg_surface,xdg_toplevel};
 use wayland_protocols::wp::{viewporter::client::{wp_viewporter,wp_viewport},fractional_scale::v1::client::{wp_fractional_scale_manager_v1,wp_fractional_scale_v1}};
-use crate::renderer::{groups::GroupRenderer,hierarchy::{LayerNode,Transform},layout::horizontal_split,panels::Panel,scale::RenderContext};
+use crate::renderer::{groups::GroupRenderer,hierarchy::{Label,Rect,LayerNode,Transform},layout::horizontal_split,panels::Panel,scale::RenderContext};
 
+use wayland_protocols::ext::background_effect::v1::client::{ext_background_effect_manager_v1 as bg,ext_background_effect_surface_v1 as bg_surface};
+use wayland_client::{WEnum,protocol::wl_region};
 struct Preview {
-    size:[u32;2], pending:[u32;2], scale:f32, configured:bool, dirty:bool, closed:bool,
+    size:[u32;2], pending:[u32;2], scale:f32, configured:bool, dirty:bool, closed:bool, blur_supported:bool,
 }
 impl Dispatch<wl_registry::WlRegistry,GlobalListContents> for Preview {
     fn event(_: &mut Self,_:&wl_registry::WlRegistry,_:wl_registry::Event,_:&GlobalListContents,_:&Connection,_:&QueueHandle<Self>) {}
 }
 delegate_noop!(Preview: ignore wl_compositor::WlCompositor);
+delegate_noop!(Preview: ignore wl_region::WlRegion);
+delegate_noop!(Preview: ignore bg_surface::ExtBackgroundEffectSurfaceV1);
+impl Dispatch<bg::ExtBackgroundEffectManagerV1,()> for Preview {
+    fn event(s:&mut Self,_:&bg::ExtBackgroundEffectManagerV1,e:bg::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
+        if let bg::Event::Capabilities{flags}=e {
+            s.blur_supported=matches!(flags,WEnum::Value(v) if v.contains(bg::Capability::Blur));s.dirty=true;
+        }
+    }
+}
 delegate_noop!(Preview: ignore wl_surface::WlSurface);
 delegate_noop!(Preview: ignore wp_viewporter::WpViewporter);
 delegate_noop!(Preview: ignore wp_viewport::WpViewport);
@@ -78,19 +89,26 @@ fn panel(rect:[f32;4],fill:[f32;4])->Panel {
 fn preview_scene(size:[u32;2])->LayerNode {
     let [w,h]=size.map(|n|n as f32);
     let mut root=LayerNode {
-        panel:Some(panel([0.0,0.0,w,h],[0.06,0.06,0.07,0.88])),
+        panel:Some(panel([0.0,0.0,w,h],[0.06,0.06,0.07,0.55])),
         mask_to_panel:true,..Default::default()
     };
     if let Some(layout)=horizontal_split([w,h],16.0,12.0,200.0,1.0) {
-        let sidebar=LayerNode{panel:Some(panel(layout.sidebar.0,[0.18,0.18,0.19,0.48])),..Default::default()};
+        let [sx,sy,sw,_]=layout.sidebar.0;
+        let sidebar=LayerNode{panel:Some(panel(layout.sidebar.0,[0.18,0.18,0.19,0.48])),
+            children:["Settings","Launcher","Language","Appearance","About"].into_iter().enumerate().map(|(i,name)|
+                LayerNode{label:Some(Label{text:name.into(),rect:Rect([sx+20.0,sy+22.0+i as f32*42.0,sw-40.0,32.0]),
+                    font_size:16.0,color:[240,240,240,255]}),..Default::default()}).collect(),
+            ..Default::default()};
         let [x,y,cw,ch]=layout.content.0;
         let content=LayerNode{
             transform:Transform{origin:[x,y],opacity:0.85,..Default::default()},
             panel:Some(panel([0.0,0.0,cw,ch],[0.18,0.18,0.19,0.48])),
             mask_to_panel:true,
             children:vec![
+                LayerNode{label:Some(Label{text:"Scene composition".into(),rect:Rect([20.0,22.0,(cw-40.0).max(1.0),32.0]),font_size:18.0,color:[255;4]}),..Default::default()},
                 LayerNode{panel:Some(panel([cw*0.12,ch*0.15,cw*0.55,ch*0.55],[0.3,0.45,0.65,0.8])),..Default::default()},
                 LayerNode{panel:Some(panel([cw*0.37,ch*0.35,cw*0.73,ch*0.75],[0.45,0.3,0.65,0.8])),..Default::default()},
+                LayerNode{label:Some(Label{text:"Clipped text inside group".into(),rect:Rect([cw*0.65,ch*0.60,260.0,40.0]),font_size:20.0,color:[255;4]}),..Default::default()},
             ],..Default::default()
         };
         root.children.extend([sidebar,content]);
@@ -107,6 +125,7 @@ pub fn run_preview() {
     let wm:xdg_wm_base::XdgWmBase=globals.bind(&qh,1..=6,()).expect("xdg shell");
     let viewporter:wp_viewporter::WpViewporter=globals.bind(&qh,1..=1,()).expect("viewporter");
     let fs_manager:Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>=globals.bind(&qh,1..=1,()).ok();
+    let bg_manager:Option<bg::ExtBackgroundEffectManagerV1>=globals.bind(&qh,1..=1,()).ok();
     let surface=compositor.create_surface(&qh,());
     let viewport=viewporter.get_viewport(&surface,&qh,());
     let fractional=fs_manager.as_ref().map(|m|m.get_fractional_scale(&surface,&qh,()));
@@ -115,7 +134,7 @@ pub fn run_preview() {
     top.set_title("hks-shell — Scene Preview".into());
     top.set_app_id("hks-shell-scene-preview".into());
     top.set_min_size(spec.minimum[0] as i32,spec.minimum[1] as i32);
-    let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false};
+    let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false,blur_supported:false};
     surface.commit();
     while !state.configured && !state.closed {events.blocking_dispatch(&mut state).expect("initial configure");}
     if state.closed {return;}
@@ -144,9 +163,14 @@ pub fn run_preview() {
     config.format=format;
     config.alpha_mode=caps.alpha_modes.iter().copied().find(|m|*m==wgpu::CompositeAlphaMode::PreMultiplied).unwrap_or(caps.alpha_modes[0]);
     config.present_mode=wgpu::PresentMode::Fifo;
-    let mut renderer=GroupRenderer::new(&device,format);
+    let mut renderer=GroupRenderer::new(&device,&queue,format);
+    let mut effect=None;
+    let mut blur_size=None;
     let mut applied=None;
+    let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
+        let (opacity,settled)=intro.sample(std::time::Instant::now());
+        if !settled {state.dirty=true;}
         if state.dirty {
             let limit=device.limits().max_texture_dimension_2d;
             let raster_scale=preview_raster_scale(state.size,state.scale,limit);
@@ -161,16 +185,35 @@ pub fn run_preview() {
                 gpu_surface.configure(&device,&config);
                 applied=Some(context.buffer);
             }
+            if state.blur_supported && effect.is_none() {
+                effect=bg_manager.as_ref().map(|m|m.get_background_effect(&surface,&qh,()));
+            }
+            if !state.blur_supported {
+                if let Some(e)=effect.take() {e.destroy();}
+                blur_size=None;
+            }
+            if let Some(e)=effect.as_ref() {
+                if blur_size!=Some(state.size) {
+                    let [w,h]=state.size;
+                    let curve=crate::geometry::Curve::for_height(1.0,27.0,h as f32);
+                    let region=compositor.create_region(&qh,());
+                    for [x,y,w,h] in curve.region((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0) {region.add(x,y,w,h);}
+                    e.set_blur_region(Some(&region));region.destroy();blur_size=Some(state.size);
+                }
+            }
             viewport.set_destination(state.size[0] as i32,state.size[1] as i32);
             xdg.set_window_geometry(0,0,state.size[0] as i32,state.size[1] as i32);
             match gpu_surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame)|wgpu::CurrentSurfaceTexture::Suboptimal(frame)=>{
                     let view=frame.texture.create_view(&Default::default());
                     let mut encoder=device.create_command_encoder(&Default::default());
-                    renderer.encode(&device,&mut encoder,&view,&preview_scene(state.size),context);
+                    let mut scene=preview_scene(state.size);
+                    scene.transform.opacity=opacity;
+                    renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);
                     queue.submit(Some(encoder.finish()));
                     queue.present(frame);
-                    state.dirty=false;
+                    renderer.finish_text();
+                    state.dirty=!settled;
                 }
                 wgpu::CurrentSurfaceTexture::Lost|wgpu::CurrentSurfaceTexture::Outdated=>{applied=None;}
                 _=>{std::thread::sleep(std::time::Duration::from_millis(16));}
@@ -179,12 +222,21 @@ pub fn run_preview() {
         if state.dirty {
             events.dispatch_pending(&mut state).expect("preview dispatch");
             let _=conn.flush();
+            // Read close/resize events even while continuously animating.
+            if let Some(guard)=events.prepare_read() {
+                use std::os::fd::AsFd;
+                use rustix::event::{poll,PollFd,PollFlags,Timespec};
+                let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
+                let timeout=Timespec{tv_sec:0,tv_nsec:0};
+                if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
+            }
         } else {
             events.blocking_dispatch(&mut state).expect("preview dispatch");
         }
     }
     drop(renderer);
     drop(gpu_surface);
+    if let Some(e)=effect {e.destroy();}
     if let Some(f)=fractional {f.destroy();}
     viewport.destroy();
     top.destroy();

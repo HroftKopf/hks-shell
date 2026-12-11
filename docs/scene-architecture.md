@@ -120,3 +120,13 @@ A fixed 200-logical-pixel sidebar and resizing content pane test the layout;
 overlapping test panels deliberately extend beyond the rounded content mask.
 The preview is not the final settings UI: no text, controls, backdrop blur,
 or settings persistence yet. It requires a real Wayland/GPU smoke test.
+
+## Eleventh increment: live scene text, blur and animation
+
+Scene labels are ordered composite commands, drawn into the same group target
+as panels. Shared Glyphon atlas/font system, distinct renderer slots prevent
+vertex overwrite before submission. Preview requests optional compositor blur
+with a continuous logical region and uses a retargetable elapsed-time opacity
+track. Text shaping is still per draw; image/custom glyph icons and migration
+of launcher animation tracks remain follow-up work. Preview only, no launcher
+visual changes. No GPU timing measurements or compile verification here.

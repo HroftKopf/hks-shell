@@ -26,3 +26,32 @@ mod tests {
         assert_eq!(keyframe(2.0,&k),1.0);
     }
 }
+
+// A retargetable scalar track. Sampling uses elapsed time rather than frame count.
+#[derive(Clone,Copy,Debug)]
+pub struct Track {from:f32,to:f32,start:std::time::Instant,duration:std::time::Duration}
+impl Track {
+    pub fn new(from:f32,to:f32,start:std::time::Instant,duration:std::time::Duration)->Self {Self{from,to,start,duration}}
+    pub fn sample(self,now:std::time::Instant)->(f32,bool) {
+        let p=if self.duration.is_zero(){1.0}else{(now.saturating_duration_since(self.start).as_secs_f32()/self.duration.as_secs_f32()).clamp(0.0,1.0)};
+        (self.from+(self.to-self.from)*smoothstep(0.0,1.0,p),p>=1.0)
+    }
+    #[allow(dead_code)]
+    pub fn retarget(&mut self,to:f32,now:std::time::Instant,duration:std::time::Duration) {
+        *self=Self::new(self.sample(now).0,to,now,duration);
+    }
+}
+#[cfg(test)]
+mod track_tests {
+    use super::*;
+    #[test] fn retarget_is_continuous() {
+        let start=std::time::Instant::now();
+        let duration=std::time::Duration::from_millis(200);
+        let mut t=Track::new(0.0,1.0,start,duration);
+        let mid=start+duration/2;
+        assert_eq!(t.sample(mid),(0.5,false));
+        t.retarget(0.0,mid,duration);
+        assert_eq!(t.sample(mid),(0.5,false));
+        assert_eq!(t.sample(mid+duration),(0.0,true));
+    }
+}
