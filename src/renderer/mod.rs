@@ -22,6 +22,8 @@ mod icons;
 mod scale;
 mod scene;
 mod layers;
+mod composition;
+use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
 use scale::{LogicalPx, RenderContext};
@@ -1347,9 +1349,9 @@ impl Renderer {
                     let fade = |c: TextColor| {
                         TextColor::rgba(c.r(), c.g(), c.b(), (c.a() as f32 * cf) as u8)
                     };
-                    let mut areas: Vec<TextArea> = vec![
+                    let mut areas = GlyphBatch::new();
                         // Soft drop shadow: same text, dark, offset down.
-                        TextLayer {
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.text_buffer,
                             left: q_left,
                             top: reference_px(TEXT_TOP + 1.5),
@@ -1361,9 +1363,9 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(0, 0, 0, 90)),
-                                                    }.into_area(),
+                        }));
                         // Main text on top.
-                        TextLayer {
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.text_buffer,
                             left: q_left,
                             top: reference_px(TEXT_TOP),
@@ -1375,9 +1377,9 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(self.text_color),
-                                                    }.into_area(),
+                        }));
                         // Inline `in:<dir>` completion, dim, right after the query.
-                        TextLayer {
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.ghost_buffer,
                             left: q_left + self.query_line_w * self.render_scale,
                             top: reference_px(TEXT_TOP),
@@ -1389,11 +1391,11 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 90)),
-                                                    }.into_area(),
+                        }));
                         // Mode chip label (centered). Rendered twice with a small
                         // horizontal offset to fake a heavier weight (only Inter-Bold
                         // is bundled).
-                        TextLayer {
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.chip_buffer,
                             left: self.chip_text_left + reference_px(0.7),
                             top: reference_px(CHIP_TOP),
@@ -1405,8 +1407,8 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                                                    }.into_area(),
-                        TextLayer {
+                        }));
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.chip_buffer,
                             left: self.chip_text_left,
                             top: reference_px(CHIP_TOP),
@@ -1418,10 +1420,10 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                                                    }.into_area(),
+                        }));
                         // Selected row's "↵ open": brightens (140→225) and slides up
                         // to 2px right as the selection lift ramps in.
-                        TextLayer {
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.sel_hint_buffer,
                             left: (-25.0 + 2.0 * self.sel_grow) * self.render_scale,
                             top: row_top,
@@ -1440,9 +1442,9 @@ impl Renderer {
                                     * reveal_alpha(self.reveal_t, self.selected))
                                     as u8,
                             ),
-                                                    }.into_area(),
+                        }));
                         // Mode-selector icons (Apps/Files/Clipboard) on the right.
-                        IconLayer {
+                    areas.push(GlyphCommand::Icon(IconLayer {
                             buffer: &self.icon_anchor,
                             left: 0.0,
                             top: 0.0,
@@ -1455,9 +1457,9 @@ impl Renderer {
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             glyphs: &self.mode_glyphs,
-                        }.into_area(),
+                        }));
                         // Small "expr =" line above the answer (empty otherwise).
-                        TextLayer {
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.calc_expr_buffer,
                             left: reference_px(CALC_LEFT),
                             top: reference_px(RESULTS_TOP + 22.0),
@@ -1469,9 +1471,9 @@ impl Renderer {
                                 bottom: calc_bottom,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 225)),
-                                                    }.into_area(),
+                        }));
                         // Big calculator answer over the first row (empty otherwise).
-                        TextLayer {
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.answer_buffer,
                             left: reference_px(CALC_LEFT),
                             top: reference_px(calc_answer_top),
@@ -1483,10 +1485,10 @@ impl Renderer {
                                 bottom: calc_bottom,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                                                    }.into_area(),
+                        }));
                         // Row icons (custom glyphs), anchored at (0,0) so the glyph
                         // positions set in set_results() are absolute; top-clipped.
-                        IconLayer {
+                    areas.push(GlyphCommand::Icon(IconLayer {
                             buffer: &self.icon_anchor,
                             left: 0.0,
                             top: 0.0,
@@ -1499,8 +1501,8 @@ impl Renderer {
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             glyphs: &self.icon_glyphs,
-                        }.into_area(),
-                    ];
+                        }));
+
                     // Per-row title + hint areas, each faded by its own reveal
                     // alpha so the list appears one row at a time. (Icons fade
                     // via their glyph id; tiles + selection fade in the shader.)
@@ -1509,7 +1511,7 @@ impl Renderer {
                         let band_bot = ((row_top + (i as f32 + 1.0) * row_adv) as i32).min(clip_bottom);
                         let top = ((row_top + i as f32 * row_adv) as i32).max(clip_top);
                         if top >= band_bot { continue; }
-                        areas.push(TextLayer {
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.results_buffer,
                             left: reference_px(self.results_left),
                             top: row_top,
@@ -1521,8 +1523,8 @@ impl Renderer {
                                 bottom: band_bot,
                             },
                             default_color: TextColor::rgba(255, 255, 255, (235.0 * a) as u8),
-                                                    }.into_area());
-                        areas.push(TextLayer {
+                        }));
+                    areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.hint_buffer,
                             left: -25.0 * self.render_scale,
                             top: row_top,
@@ -1534,9 +1536,9 @@ impl Renderer {
                                 bottom: band_bot,
                             },
                             default_color: TextColor::rgba(255, 255, 255, (140.0 * a) as u8),
-                                                    }.into_area());
+                        }));
                     }
-                    areas
+                    areas.into_areas()
                 },
                 &mut self.swash_cache,
                 |req| icon_cache.rasterize(req),
@@ -1566,17 +1568,24 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..3, 0..1);
-
-            // Glyphon keeps panel-local coordinates. Translate its viewport,
-            // not every text area or clip bound, into the padded swapchain.
-            pass.set_viewport(self.pad_px as f32,self.pad_px as f32,self.panel_px.0 as f32,self.panel_px.1 as f32,0.0,1.0);
-            pass.set_scissor_rect(self.pad_px,self.pad_px,self.panel_px.0,self.panel_px.1);
-            self.text_renderer
-                .render(&self.text_atlas, &self.viewport, &mut pass)
-                .expect("text render failed");
+            // The analytic launcher shader is still a single background command.
+            // Keep glyphs batched above it in the same render pass.
+            let placement = RasterPlacement::panel(self.panel_px, self.pad_px);
+            for kind in LAUNCHER_PASSES {
+                match kind {
+                    PassKind::Analytic => {
+                        pass.set_pipeline(&self.pipeline);
+                        pass.set_bind_group(0, &self.bind_group, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
+                    PassKind::Glyphs => {
+                        placement.apply(&mut pass);
+                        self.text_renderer
+                            .render(&self.text_atlas, &self.viewport, &mut pass)
+                            .expect("text render failed");
+                    }
+                }
+            }
         }
 
         self.queue.submit(Some(encoder.finish()));

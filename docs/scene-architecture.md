@@ -55,3 +55,13 @@ These are initial paint adapters, not independent renderable scene nodes:
 text still uses Glyphon buffers and inner shapes still use the launcher shader.
 General positioning, independent contour geometry, and ordered multi-layer
 composition remain follow-up work. No extra GPU resources or passes.
+
+## Fifth increment: ordered composition
+
+GlyphCommand distinguishes text and icon commands and GlyphBatch lowers them
+in insertion order into the existing single Glyphon batch. RasterPlacement
+encapsulates the viewport/scissor rectangle. The launcher executes an explicit
+analytic-background then glyph-batch order inside its original render pass.
+No arbitrary interleaving, independently positioned glass panels, or clipping
+hierarchy yet; those require a separate shape backend. No additional GPU passes
+or textures. The existing calibrated anchors are unchanged.
