@@ -42,7 +42,7 @@ pub fn shadow_profile(width: f32, height: f32, opacity: f32, sigma: f32, offset:
 
 impl Curve {
     fn smoothing(s: f32) -> f64 {
-        f64::from(if s.is_finite() {s.clamp(0.0,1.0)} else {0.0})
+        f64::from(if s.is_finite() {s.clamp(0.0,1.0)} else {0.64})
     }
 
     /// One symmetric Spotlight corner for every panel height. Radius now
@@ -57,25 +57,78 @@ impl Curve {
         Self::for_height(smoothing,radius,render_scale,COMPACT_HEIGHT)
     }
 
-    /// The compact cap has no vertical straight-edge join. Introduce that
-    /// curvature ramp only as a straight side grows, using actual height.
+    /// Preserve the compact horizontal transition and circular arc. Smooth
+    /// only the last portion of the arc into the newly available straight
+    /// vertical side, without changing its horizontal extent.
     pub fn for_height(smoothing: f32, radius: f32, render_scale: f32, height: f32) -> Self {
         let f=0.45*Self::smoothing(smoothing);
-        let compact_half=(COMPACT_HEIGHT*render_scale).round()/render_scale*0.5;
-        let side=((height*0.5)-compact_half).max(0.0);
-        let t=(side/(COMPACT_EXTENT*0.35)).clamp(0.0,1.0);
-        let blend=t*t*(3.0-2.0*t);
-        let mut curve=Self::integrate(f,f*f64::from(blend));
-        let nominal=if radius.is_finite() {radius} else {DEFAULT_CORNER_RADIUS};
-        // Use the compact buffer's actual half-height at fractional scale
-        // once, so rounding cannot cause a different radius on expansion.
         let scale=render_scale.max(0.001);
         let compact_half=(COMPACT_HEIGHT*scale).round()/scale*0.5;
-        curve.corner_extent=nominal.clamp(0.5,COMPACT_EXTENT).min(compact_half);
+        let nominal=if radius.is_finite() {radius} else {DEFAULT_CORNER_RADIUS};
+        let extent=nominal.clamp(0.5,COMPACT_EXTENT).min(compact_half);
+        let available=(height*0.5-compact_half).max(0.0);
+        let t=(available/(COMPACT_EXTENT*0.35)).clamp(0.0,1.0);
+        let blend=t*t*(3.0-2.0*t);
+        let mut curve=Self::integrate(f,0.0);
+        curve.corner_extent=extent;
+        if f>0.0 && available>0.0 {
+            // Angle covered by the horizontal curvature ramp. Use the same
+            // angular budget for the local vertical splice.
+            let delta=std::f64::consts::FRAC_PI_2*f*0.5/(1.0-f*0.5)*f64::from(blend);
+            curve=Self::splice_side(f,delta,extent,available);
+        }
         curve
     }
 
-    fn integrate(f: f64, g: f64) -> Self {
+    /// The circular portion ends with a vertical tangent. Replace its last
+    /// delta radians with a quintic deficit x_end-x(y). Match position,
+    /// slope and curvature at the circular join and zero slope/curvature
+    /// at the vertical line. The horizontal extent never changes.
+    fn splice_side(f: f64, mut delta: f64, extent: f32, available: f32) -> Self {
+        let base=Self::integrate(f,0.0);
+        let radius=1.0/f64::from(base.extent_per_radius);
+        // A 50% extension of the remaining circular arc's vertical span.
+        // Limit it to the straight side already available in this frame.
+        delta=delta.min((2.0*f64::from(available)/(radius*f64::from(extent))).clamp(0.0,1.0).asin());
+        if delta<1e-5 {
+            let mut curve=base;
+            curve.corner_extent=extent;
+            return curve;
+        }
+        let l0=radius*delta.sin();
+        let l=1.5*l0;
+        let extra=l-l0;
+        let deficit=radius*2.0*(delta*0.5).sin().powi(2);
+        let m=delta.tan()*l/deficit;
+        let k=l*l/(radius*delta.cos().powi(3)*deficit);
+        // P(u)=a*u^3+b*u^4+c*u^5 with P(1)=1, P'(1)=m, P''(1)=k.
+        let c=(k-6.0*m+12.0)*0.5;
+        let b=m-3.0-2.0*c;
+        let a=1.0-b-c;
+        let (points,x,y)=Self::sample(f,0.0);
+        let span=x/y;
+        let mut normalized=[[0.0_f64;2];PLANES+1];
+        for (idx,p) in points.iter().enumerate() {
+            let px=p[0]/y;
+            let py=p[1]/y;
+            let remaining=(1.0-py).max(0.0);
+            if remaining<l0 {
+                let u=(remaining/l0).clamp(0.0,1.0);
+                let poly=u*u*u*(a+b*u+c*u*u);
+                normalized[idx]=[span-deficit*poly,(1.0+extra-l*u)/(1.0+extra)];
+            } else {
+                normalized[idx]=[px,py/(1.0+extra)];
+            }
+        }
+        // Keep both axes in the same units; the additional vertical extent
+        // changes only the side splice. The unmodified arc is not stretched.
+        for p in &mut normalized {p[0]/=1.0+extra;}
+        let mut curve=Self::from_points(&normalized,span/(1.0+extra),f64::from(base.extent_per_radius)*(1.0+extra));
+        curve.corner_extent=(f64::from(extent)*(1.0+extra)) as f32;
+        curve
+    }
+
+    fn sample(f: f64, g: f64) -> ([[f64;2];PLANES+1],f64,f64) {
         let mut points = [[0.0_f64; 2]; PLANES + 1];
         let (mut x, mut y) = (0.0, 0.0);
         for i in 0..STEPS {
@@ -96,13 +149,20 @@ impl Curve {
                 points[(i+1)/(STEPS/PLANES)] = [x,y];
             }
         }
-        let span = (x/y) as f32;
-        let extent_per_radius=(y*std::f64::consts::FRAC_PI_2/(1.0-(f+g)/2.0)) as f32;
-        let x_scale=1.0/y;
+        (points,x,y)
+    }
+
+    fn integrate(f: f64, g: f64) -> Self {
+        let (mut points,x,y)=Self::sample(f,g);
+        for p in &mut points {p[0]/=y;p[1]/=y;}
+        Self::from_points(&points,x/y,y*std::f64::consts::FRAC_PI_2/(1.0-(f+g)/2.0))
+    }
+
+    fn from_points(points:&[[f64;2];PLANES+1],span:f64,extent_per_radius:f64) -> Self {
         let mut planes = [[0.0; 4]; PLANES];
         for i in 0..PLANES {
-            let a = [points[i][0]*x_scale, 1.0-points[i][1]/y];
-            let b = [points[i+1][0]*x_scale, 1.0-points[i+1][1]/y];
+            let a = [points[i][0], 1.0-points[i][1]];
+            let b = [points[i+1][0], 1.0-points[i+1][1]];
             let dx = b[0]-a[0];
             let dy = b[1]-a[1];
             let len = dx.hypot(dy);
@@ -110,7 +170,7 @@ impl Curve {
             let ny = dx/len;
             planes[i] = [nx as f32, ny as f32, (nx*a[0]+ny*a[1]) as f32, 0.0];
         }
-        Self { span, extent_per_radius, corner_extent: 0.0, planes }
+        Self { span:span as f32, extent_per_radius:extent_per_radius as f32, corner_extent: 0.0, planes }
     }
 
     /// Only the straight side lengths change during normal panel resizing.
@@ -190,7 +250,8 @@ mod tests {
         assert!(c.planes[0][0]<0.001);
         assert!(c.planes[PLANES-1][1]>0.001);
         let expanded=Curve::for_height(0.56,27.0,1.0,100.0);
-        assert!((expanded.span-1.0).abs()<1e-5);
+        assert!((expanded.span*expanded.corner_extent-c.span*c.corner_extent).abs()<0.001);
+        assert!((expanded.corner_extent/expanded.extent_per_radius-c.corner_extent/c.extent_per_radius).abs()<0.001);
         assert!(expanded.planes[PLANES-1][1]<0.001);
         let circle=Curve::fixed(0.0,25.0);
         assert!((circle.corner_extent-25.0).abs()<0.001);
@@ -248,12 +309,14 @@ mod tests {
     #[test]
     fn side_ramp_appears_gradually_without_radius_change() {
         let compact=Curve::for_height(0.56,27.0,1.0,54.0);
-        let mut previous=compact.span;
+        let mut previous=compact.corner_extent;
         for h in 55..=100 {
             let c=Curve::for_height(0.56,27.0,1.0,h as f32);
-            assert_eq!(c.corner_extent,compact.corner_extent);
-            assert!(c.span<=previous+1e-6);
-            previous=c.span;
+            assert!((c.span*c.corner_extent-compact.span*compact.corner_extent).abs()<0.001);
+            assert!((c.corner_extent/c.extent_per_radius-compact.corner_extent/compact.extent_per_radius).abs()<0.001);
+            assert!(c.corner_extent<=h as f32*0.5);
+            assert!(c.corner_extent>=previous-1e-5);
+            previous=c.corner_extent;
         }
         let a=Curve::for_height(0.0,27.0,1.0,54.0);
         let b=Curve::for_height(0.0,27.0,1.0,100.0);

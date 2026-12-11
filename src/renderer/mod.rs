@@ -135,7 +135,7 @@ impl Default for GlassParams {
             // Continuous (squircle) corners: moderate on the panel so it stays
             // rectangular, softer/oval on the selected row and calculator card.
             corner_smoothing_panel: 0.6,
-            corner_transition: 0.0,
+            corner_transition: 0.64,
             outline_width: 0.9,
             outline_opacity: 0.35,
             outline_rgb: [1.0;3],

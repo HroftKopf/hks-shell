@@ -172,3 +172,12 @@ vertical join ramp. As panel height grows, the vertical ramp smoothly grows
 from zero to the horizontal ramp over about 19 logical px of added height.
 The vertical corner extent is fixed; horizontal extent changes as the curve
 becomes symmetric. Setting transition to zero restores the circular baseline.
+
+## Current local side splice
+
+Defaults: corner_radius = 27.0 and corner_transition = 0.64. The compact
+horizontal transition and circular arc radius are retained during expansion.
+Only the end of the circular arc is locally spliced into the vertical side;
+its horizontal extent stays fixed and the vertical extent grows slightly to
+accommodate the added transition. Previous whole-corner normalization is
+superseded.
