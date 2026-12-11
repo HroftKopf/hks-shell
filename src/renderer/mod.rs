@@ -24,6 +24,7 @@ mod scene;
 mod layers;
 mod composition;
 mod panels;
+mod groups;
 mod hierarchy;
 mod resources;
 mod layout;

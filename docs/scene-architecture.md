@@ -100,3 +100,13 @@ opacity still need a compositing target/mask implementation; rectangular clip
 and inherited opacity are not equivalent. The new panel backend still needs
 an integrated GPU smoke test. Do not mark the entire engine complete until
 these are implemented and tested. Keep the approved launcher path intact.
+
+## Ninth increment: isolated panel composition
+
+The new panel compositor consumes a balanced Begin/Draw/End plan. Subtrees
+with fractional opacity and children, or continuous masks, render to a
+transparent target and are composited once. Nested masks use the same
+support-plane distance field. Targets are reused per simultaneous depth and
+resized with the target. This is intentionally isolated from the launcher.
+It is a correctness-first prototype: full-target group textures and per-draw
+uniforms, no glyph interleaving, no GPU performance measurements yet.

@@ -20,11 +20,11 @@ impl Default for Transform {
     fn default()->Self {Self{origin:[0.0;2],scale:1.0,opacity:1.0}}
 }
 impl Transform {
-    fn compose(self,child:Self)->Self {
+    pub(super) fn compose(self,child:Self)->Self {
         Self{origin:[self.origin[0]+child.origin[0]*self.scale,self.origin[1]+child.origin[1]*self.scale],
             scale:self.scale*child.scale,opacity:self.opacity*child.opacity}
     }
-    fn rect(self,r:Rect)->Rect {
+    pub(super) fn rect(self,r:Rect)->Rect {
         let [x,y,w,h]=r.0;
         Rect([self.origin[0]+x*self.scale,self.origin[1]+y*self.scale,w*self.scale,h*self.scale])
     }
@@ -34,6 +34,8 @@ pub struct LayerNode {
     pub transform:Transform,
     pub clip:Option<Rect>,
     pub panel:Option<Panel>,
+    /// Clip this entire subtree by its panel's continuous outline.
+    pub mask_to_panel:bool,
     pub children:Vec<LayerNode>,
 }
 impl LayerNode {
@@ -66,7 +68,7 @@ mod tests {
     #[test]
     fn child_inherits_transform_opacity_clip_and_order() {
         let root=LayerNode{transform:Transform{origin:[10.0,20.0],scale:2.0,opacity:0.5},
-            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),
+            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,
             children:vec![LayerNode{transform:Transform{origin:[5.0,6.0],scale:1.0,opacity:0.5},
                 panel:Some(panel()),..Default::default()}]};
         let mut out=Vec::new();
@@ -76,5 +78,72 @@ mod tests {
         assert_eq!(out[1].0.rect,[20.0,32.0,40.0,60.0]);
         assert_eq!(out[1].0.opacity,0.25);
         assert_eq!(out[1].1,Rect([10.0,20.0,80.0,80.0]));
+    }
+}
+
+// An isolated group is rendered into transparent storage before its opacity
+// and optional continuous mask are applied. Unlike visit(), overlap within
+// the group does not get the group alpha applied separately to each child.
+#[derive(Debug)]
+pub enum CompositeCommand {
+    Draw(Panel, Rect),
+    Begin {opacity:f32, mask:Option<Panel>, clip:Rect},
+    End,
+}
+impl LayerNode {
+    pub fn composition(&self,target:Rect)->Vec<CompositeCommand> {
+        let mut out=Vec::new();
+        self.plan(Transform::default(),target,&mut out);
+        out
+    }
+    fn plan(&self,parent:Transform,clip:Rect,out:&mut Vec<CompositeCommand>) {
+        let opacity=self.transform.opacity.clamp(0.0,1.0);
+        let mut local=self.transform;
+        local.opacity=1.0;
+        let t=parent.compose(local);
+        if !t.scale.is_finite() || t.scale<=0.0 || !opacity.is_finite() || opacity<=0.0
+            || !t.origin.iter().all(|v|v.is_finite()) {return;}
+        let clip=match self.clip {
+            Some(rect)=>match clip.intersect(t.rect(rect)) {Some(r)=>r,None=>return},
+            None=>clip,
+        };
+        let panel=self.panel.map(|mut p| {
+            p.rect=t.rect(Rect(p.rect)).0;
+            p.radius*=t.scale;
+            p.outline_width*=t.scale;
+            p
+        });
+        let mask=if self.mask_to_panel {panel} else {None};
+        let isolate=mask.is_some() || (opacity<1.0 && !self.children.is_empty());
+        if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip});}
+        if let Some(mut p)=panel {
+            if !isolate {p.opacity*=opacity;}
+            out.push(CompositeCommand::Draw(p,clip));
+        }
+        for child in &self.children {child.plan(t,clip,out);}
+        if isolate {out.push(CompositeCommand::End);}
+    }
+}
+#[cfg(test)]
+mod composite_tests {
+    use super::*;
+    fn panel()->Panel {
+        Panel {rect:[0.0,0.0,40.0,50.0],radius:10.0,transition:1.0,
+            fill:[1.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0}
+    }
+    #[test]
+    fn opacity_is_applied_to_group_not_to_each_draw() {
+        let root=LayerNode {
+            transform:Transform{opacity:0.5,..Default::default()},
+            panel:Some(panel()),mask_to_panel:true,
+            children:vec![LayerNode{panel:Some(panel()),..Default::default()}],
+            ..Default::default()
+        };
+        let commands=root.composition(Rect([0.0,0.0,100.0,100.0]));
+        assert_eq!(commands.len(),4);
+        assert!(matches!(commands[0],CompositeCommand::Begin{opacity:0.5,mask:Some(_),..}));
+        assert!(matches!(commands[1],CompositeCommand::Draw(Panel{opacity:1.0,..},_)));
+        assert!(matches!(commands[2],CompositeCommand::Draw(Panel{opacity:1.0,..},_)));
+        assert!(matches!(commands[3],CompositeCommand::End));
     }
 }

@@ -19,13 +19,13 @@ pub struct Panel {
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-struct PanelUniform {
+pub(super) struct PanelUniform {
     rect: [f32;4],
     raster: [f32;4],
     panel: [f32;4],
     fill: [f32;4],
     outline: [f32;4],
-    style: [f32;4],
+    pub(super) style: [f32;4],
     clip: [f32;4],
     planes: [[f32;4]; PLANES],
 }
@@ -33,7 +33,7 @@ impl PanelUniform {
     fn resolve(panel: Panel, context: RenderContext) -> Option<Self> {
         Self::resolve_clipped(panel,context,Rect([0.0,0.0,context.logical.0 as f32,context.logical.1 as f32]))
     }
-    fn resolve_clipped(panel: Panel, context: RenderContext, clip: Rect) -> Option<Self> {
+    pub(super) fn resolve_clipped(panel: Panel, context: RenderContext, clip: Rect) -> Option<Self> {
         if !panel.rect.iter().all(|v| v.is_finite())
             || panel.rect[2] < 1.0 || panel.rect[3] < 1.0 { return None; }
         let [_,_,w,h]=panel.rect;
@@ -91,7 +91,7 @@ impl PanelRenderer {
         Some(self.prepare_uniform(device,uniform))
     }
 
-    fn prepare_uniform(&self,device:&wgpu::Device,uniform:PanelUniform)->PreparedPanel {
+    pub(super) fn prepare_uniform(&self,device:&wgpu::Device,uniform:PanelUniform)->PreparedPanel {
         let buffer=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label:Some("panel uniform"),contents:bytemuck::bytes_of(&uniform),
             usage:wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -131,6 +131,12 @@ impl PanelRenderer {
             index+=1;
         });
         prepared.truncate(index);
+    }
+
+    pub(super) fn draw_one(&self,pass:&mut wgpu::RenderPass<'_>,panel:&PreparedPanel) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0,&panel.bind_group,&[]);
+        pass.draw(0..3,0..1);
     }
 
     /// Caller supplies a full-target viewport/scissor. Slice order is back to front.
