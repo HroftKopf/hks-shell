@@ -185,3 +185,12 @@ superseded.
 The local side splice now uses twice the previous angular budget. At 27px
 and 64% smoothing, the splice extends about 20.3 logical px along the side,
 with about 3.66px horizontal deficit. The compact contour is unchanged.
+
+## Matched curvature ramps (current)
+
+Both joins now use the same smoothstep curvature law in physical arc-length
+units. The compact horizontal ramp and true circular radius are preserved;
+the vertical ramp grows smoothly with available height and matches the
+horizontal length at full expansion. A small horizontal extent increase is
+necessary to preserve the circle without a curvature overshoot. This replaces
+the quintic side splice. The configured 27px / 64% defaults are unchanged.
