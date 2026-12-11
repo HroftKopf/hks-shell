@@ -44,3 +44,14 @@ formulas or WGSL ABI. This is a reusable panel paint-data boundary, not a
 multi-layer draw engine. The curve constructor remains launcher-specific;
 additional window shapes and positioned panels are future work. No new GPU
 passes, textures, blur requests or animation behavior are introduced.
+
+## Fourth increment: text, icon and shape paint descriptions
+
+TextLayer and IconLayer borrow the existing shaped buffers and custom glyphs,
+then lower to Glyphon TextArea in exactly the original order. Raster anchors,
+clipping, color, scale, caching and viewport are unchanged. ShapeLayer resolves
+the existing four shader corner channels without changing the shader ABI.
+These are initial paint adapters, not independent renderable scene nodes:
+text still uses Glyphon buffers and inner shapes still use the launcher shader.
+General positioning, independent contour geometry, and ordered multi-layer
+composition remain follow-up work. No extra GPU resources or passes.

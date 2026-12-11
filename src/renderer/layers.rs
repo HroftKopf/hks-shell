@@ -73,3 +73,75 @@ mod tests {
         assert_eq!(layer.margin,[0.0;4]);
     }
 }
+
+// Glyphon is the current text backend. These borrowed paint descriptions
+// deliberately preserve its calibrated raster-space origins and clip bounds.
+// They are lowered in the existing draw order, without extra allocations.
+use glyphon::{Buffer, Color as TextColor, CustomGlyph, TextArea, TextBounds};
+
+pub struct TextLayer<'a> {
+    pub buffer: &'a Buffer,
+    pub left: f32,
+    pub top: f32,
+    pub scale: f32,
+    pub bounds: TextBounds,
+    pub default_color: TextColor,
+}
+impl<'a> TextLayer<'a> {
+    pub fn into_area(self) -> TextArea<'a> {
+        TextArea {
+            buffer: self.buffer, left: self.left, top: self.top,
+            scale: self.scale, bounds: self.bounds,
+            default_color: self.default_color, custom_glyphs: &[],
+        }
+    }
+}
+
+pub struct IconLayer<'a> {
+    pub buffer: &'a Buffer,
+    pub left: f32,
+    pub top: f32,
+    pub scale: f32,
+    pub bounds: TextBounds,
+    pub default_color: TextColor,
+    pub glyphs: &'a [CustomGlyph],
+}
+impl<'a> IconLayer<'a> {
+    pub fn into_area(self) -> TextArea<'a> {
+        TextArea {
+            buffer: self.buffer, left: self.left, top: self.top,
+            scale: self.scale, bounds: self.bounds,
+            default_color: self.default_color, custom_glyphs: self.glyphs,
+        }
+    }
+}
+
+/// Resolved corner styles for the existing analytic shape shader.
+/// Inner shapes retain their legacy smoothing; outer contour uses GlassLayer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShapeLayer {
+    pub corners: [f32;4],
+}
+impl ShapeLayer {
+    pub fn resolve(params: &GlassParams) -> Self {
+        Self { corners: [
+            params.corner_smoothing_panel,
+            params.corner_smoothing_row,
+            params.corner_smoothing_card,
+            params.corner_smoothing_small,
+        ] }
+    }
+}
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+    #[test]
+    fn corner_channels_keep_the_shader_order() {
+        let mut p=GlassParams::default();
+        p.corner_smoothing_panel=0.1;
+        p.corner_smoothing_row=0.2;
+        p.corner_smoothing_card=0.3;
+        p.corner_smoothing_small=0.4;
+        assert_eq!(ShapeLayer::resolve(&p).corners,[0.1,0.2,0.3,0.4]);
+    }
+}

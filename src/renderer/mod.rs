@@ -22,7 +22,7 @@ mod icons;
 mod scale;
 mod scene;
 mod layers;
-use layers::GlassLayer;
+use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
 use scale::{LogicalPx, RenderContext};
 use std::cell::RefCell;
@@ -241,12 +241,7 @@ impl Uniforms {
             // z = sub-pixel vertical content scale, w = opacity fade (1 = solid).
             anim: [reveal_t, content_scale_x, content_scale_y, content_fade],
             misc: [separator_top, hide_bar_divider, sb_track_top, copy_hover],
-            corners: [
-                params.corner_smoothing_panel,
-                params.corner_smoothing_row,
-                params.corner_smoothing_card,
-                params.corner_smoothing_small,
-            ],
+            corners: ShapeLayer::resolve(params).corners,
             // extra.z carries the logical→physical render scale for the shader's
             // physical→logical conversion; extra.w stays reserved (0).
             extra: [calc_grow, hover_top, sx, sy],
@@ -1354,7 +1349,7 @@ impl Renderer {
                     };
                     let mut areas: Vec<TextArea> = vec![
                         // Soft drop shadow: same text, dark, offset down.
-                        TextArea {
+                        TextLayer {
                             buffer: &self.text_buffer,
                             left: q_left,
                             top: reference_px(TEXT_TOP + 1.5),
@@ -1366,10 +1361,9 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(0, 0, 0, 90)),
-                            custom_glyphs: &[],
-                        },
+                                                    }.into_area(),
                         // Main text on top.
-                        TextArea {
+                        TextLayer {
                             buffer: &self.text_buffer,
                             left: q_left,
                             top: reference_px(TEXT_TOP),
@@ -1381,10 +1375,9 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(self.text_color),
-                            custom_glyphs: &[],
-                        },
+                                                    }.into_area(),
                         // Inline `in:<dir>` completion, dim, right after the query.
-                        TextArea {
+                        TextLayer {
                             buffer: &self.ghost_buffer,
                             left: q_left + self.query_line_w * self.render_scale,
                             top: reference_px(TEXT_TOP),
@@ -1396,12 +1389,11 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 90)),
-                            custom_glyphs: &[],
-                        },
+                                                    }.into_area(),
                         // Mode chip label (centered). Rendered twice with a small
                         // horizontal offset to fake a heavier weight (only Inter-Bold
                         // is bundled).
-                        TextArea {
+                        TextLayer {
                             buffer: &self.chip_buffer,
                             left: self.chip_text_left + reference_px(0.7),
                             top: reference_px(CHIP_TOP),
@@ -1413,9 +1405,8 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            custom_glyphs: &[],
-                        },
-                        TextArea {
+                                                    }.into_area(),
+                        TextLayer {
                             buffer: &self.chip_buffer,
                             left: self.chip_text_left,
                             top: reference_px(CHIP_TOP),
@@ -1427,11 +1418,10 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            custom_glyphs: &[],
-                        },
+                                                    }.into_area(),
                         // Selected row's "↵ open": brightens (140→225) and slides up
                         // to 2px right as the selection lift ramps in.
-                        TextArea {
+                        TextLayer {
                             buffer: &self.sel_hint_buffer,
                             left: (-25.0 + 2.0 * self.sel_grow) * self.render_scale,
                             top: row_top,
@@ -1450,10 +1440,9 @@ impl Renderer {
                                     * reveal_alpha(self.reveal_t, self.selected))
                                     as u8,
                             ),
-                            custom_glyphs: &[],
-                        },
+                                                    }.into_area(),
                         // Mode-selector icons (Apps/Files/Clipboard) on the right.
-                        TextArea {
+                        IconLayer {
                             buffer: &self.icon_anchor,
                             left: 0.0,
                             top: 0.0,
@@ -1465,10 +1454,10 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            custom_glyphs: &self.mode_glyphs,
-                        },
+                            glyphs: &self.mode_glyphs,
+                        }.into_area(),
                         // Small "expr =" line above the answer (empty otherwise).
-                        TextArea {
+                        TextLayer {
                             buffer: &self.calc_expr_buffer,
                             left: reference_px(CALC_LEFT),
                             top: reference_px(RESULTS_TOP + 22.0),
@@ -1480,10 +1469,9 @@ impl Renderer {
                                 bottom: calc_bottom,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 225)),
-                            custom_glyphs: &[],
-                        },
+                                                    }.into_area(),
                         // Big calculator answer over the first row (empty otherwise).
-                        TextArea {
+                        TextLayer {
                             buffer: &self.answer_buffer,
                             left: reference_px(CALC_LEFT),
                             top: reference_px(calc_answer_top),
@@ -1495,11 +1483,10 @@ impl Renderer {
                                 bottom: calc_bottom,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            custom_glyphs: &[],
-                        },
+                                                    }.into_area(),
                         // Row icons (custom glyphs), anchored at (0,0) so the glyph
                         // positions set in set_results() are absolute; top-clipped.
-                        TextArea {
+                        IconLayer {
                             buffer: &self.icon_anchor,
                             left: 0.0,
                             top: 0.0,
@@ -1511,8 +1498,8 @@ impl Renderer {
                                 bottom: clip_bottom,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            custom_glyphs: &self.icon_glyphs,
-                        },
+                            glyphs: &self.icon_glyphs,
+                        }.into_area(),
                     ];
                     // Per-row title + hint areas, each faded by its own reveal
                     // alpha so the list appears one row at a time. (Icons fade
@@ -1522,7 +1509,7 @@ impl Renderer {
                         let band_bot = ((row_top + (i as f32 + 1.0) * row_adv) as i32).min(clip_bottom);
                         let top = ((row_top + i as f32 * row_adv) as i32).max(clip_top);
                         if top >= band_bot { continue; }
-                        areas.push(TextArea {
+                        areas.push(TextLayer {
                             buffer: &self.results_buffer,
                             left: reference_px(self.results_left),
                             top: row_top,
@@ -1534,9 +1521,8 @@ impl Renderer {
                                 bottom: band_bot,
                             },
                             default_color: TextColor::rgba(255, 255, 255, (235.0 * a) as u8),
-                            custom_glyphs: &[],
-                        });
-                        areas.push(TextArea {
+                                                    }.into_area());
+                        areas.push(TextLayer {
                             buffer: &self.hint_buffer,
                             left: -25.0 * self.render_scale,
                             top: row_top,
@@ -1548,8 +1534,7 @@ impl Renderer {
                                 bottom: band_bot,
                             },
                             default_color: TextColor::rgba(255, 255, 255, (140.0 * a) as u8),
-                            custom_glyphs: &[],
-                        });
+                                                    }.into_area());
                     }
                     areas
                 },
