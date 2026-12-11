@@ -200,7 +200,7 @@ pub fn run_preview() {
                     let [w,h]=state.size;
                     let curve=crate::geometry::Curve::for_height(1.0,27.0,h as f32);
                     let region=compositor.create_region(&qh,());
-                    for [x,y,w,h] in curve.region((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0) {region.add(x,y,w,h);}
+                    for [x,y,w,h] in curve.region_padded_axes((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0,[0.0,0.0]) {region.add(x,y,w,h);}
                     e.set_blur_region(Some(&region));region.destroy();blur_size=Some(state.size);
                 }
             }
