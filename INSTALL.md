@@ -181,3 +181,7 @@ Only the end of the circular arc is locally spliced into the vertical side;
 its horizontal extent stays fixed and the vertical extent grows slightly to
 accommodate the added transition. Previous whole-corner normalization is
 superseded.
+
+The local side splice now uses twice the previous angular budget. At 27px
+and 64% smoothing, the splice extends about 20.3 logical px along the side,
+with about 3.66px horizontal deficit. The compact contour is unchanged.

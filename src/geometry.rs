@@ -72,9 +72,10 @@ impl Curve {
         let mut curve=Self::integrate(f,0.0);
         curve.corner_extent=extent;
         if f>0.0 && available>0.0 {
-            // Angle covered by the horizontal curvature ramp. Use the same
-            // angular budget for the local vertical splice.
-            let delta=std::f64::consts::FRAC_PI_2*f*0.5/(1.0-f*0.5)*f64::from(blend);
+            // Use twice the horizontal ramp's angular budget for the side
+            // splice: its previous subpixel horizontal deficit was too small.
+            // Keep the original arc and horizontal join untouched.
+            let delta=std::f64::consts::FRAC_PI_2*f/(1.0-f*0.5)*f64::from(blend);
             curve=Self::splice_side(f,delta,extent,available);
         }
         curve
@@ -321,6 +322,26 @@ mod tests {
         let a=Curve::for_height(0.0,27.0,1.0,54.0);
         let b=Curve::for_height(0.0,27.0,1.0,100.0);
         assert_eq!(a.planes,b.planes);
+    }
+
+    #[test]
+    fn longer_side_splice_stays_convex_and_preserves_arc() {
+        for step in 0..=100 {
+            let smooth=step as f32/100.0;
+            let base=Curve::for_height(smooth,27.0,1.0,54.0);
+            for h in 54..=110 {
+                let c=Curve::for_height(smooth,27.0,1.0,h as f32);
+                assert!((c.span*c.corner_extent-base.span*base.corner_extent).abs()<0.001);
+                assert!((c.corner_extent/c.extent_per_radius-base.corner_extent/base.extent_per_radius).abs()<0.001);
+                assert!(c.corner_extent<=h as f32*0.5+0.001);
+                for pair in c.planes.windows(2) {
+                    let [a,b]=[pair[0],pair[1]];
+                    assert!(a[0]*b[1]-a[1]*b[0]<=1e-5);
+                }
+            }
+        }
+        let c=Curve::for_height(0.64,27.0,1.0,100.0);
+        assert!(c.corner_extent>33.0);
     }
 
     #[test]
