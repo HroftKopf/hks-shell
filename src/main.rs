@@ -193,3 +193,4 @@ fn main() {
         }
     }
     crate::perf::report();
+}
