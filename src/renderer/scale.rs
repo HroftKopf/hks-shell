@@ -6,6 +6,14 @@ pub struct RenderContext {
     pub render_scale: f32,
     pub buffer: (u32,u32),
 }
+/// A design-space length, independent of output resolution.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LogicalPx(pub f32);
+impl LogicalPx {
+    /// Migrate a legacy physical anchor measured at the approved 1.2 scale.
+    pub fn from_reference_raster(value:f32)->Self {Self(value/1.2)}
+    pub fn raster(self,context:RenderContext)->f32 {self.0*context.render_scale}
+}
 impl RenderContext {
     pub fn new(width:u32,height:u32,display_scale:f32,render_scale:f32)->Self {
         let logical=(width.max(1),height.max(1));
@@ -53,6 +61,21 @@ mod tests {
                         assert!((result[0]-p[0]).abs()<0.001);
                         assert!((result[1]-p[1]).abs()<0.001);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_anchors_preserve_reference_and_scale_proportionally() {
+        for anchor in [0.7,17.5,19.0,69.6,64.0,84.0] {
+            let logical=LogicalPx::from_reference_raster(anchor);
+            for scale in [1.0,1.1,1.2,1.25,1.4,1.5,1.6,2.0] {
+                for h in [54,55,56,100,720] {
+                    let ctx=RenderContext::new(580,h,scale,scale);
+                    let actual=logical.raster(ctx);
+                    assert!((actual/scale-anchor/1.2).abs()<0.0001);
+                    if scale==1.2 {assert!((actual-anchor).abs()<0.0001);}
                 }
             }
         }

@@ -226,3 +226,12 @@ regressions on the actual compositor. Restore the previously approved glyph
 placement and viewport path verbatim, including the original physical anchor
 conventions. Keep the logical glass geometry and coordinate/blur tests for
 isolated verification. Do not enable supersampling before visual acceptance.
+
+## Native fractional text scaling: reference-anchor migration
+
+Keep the visually approved 1.2 text layout as the reference. Convert only
+legacy unscaled physical anchors into logical lengths (reference / 1.2),
+then apply the nominal current raster scale. Already-scaled positions,
+font metrics, icon geometry, animation viewport and glass are unchanged.
+This deliberately avoids height-dependent glyph scaling. Test at 1.2 first,
+then at 1.0, 1.4 and 1.6. No supersampling or dynamic scale change is included.

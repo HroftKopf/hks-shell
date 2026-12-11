@@ -20,7 +20,7 @@ use glyphon::{
 
 mod icons;
 mod scale;
-use scale::RenderContext;
+use scale::{LogicalPx, RenderContext};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -1314,6 +1314,12 @@ impl Renderer {
         let icon_cache = self.icon_cache.borrow();
         // Results use the same inset viewport as the shader. Keep the final
         // nine logical pixels free of glyphs, icons and scrolled row highlights.
+        // These particular legacy text anchors were tuned in physical pixels
+        // at scale 1.2. Preserve that approved layout, then scale proportionally.
+        // Use nominal scale, not the height-dependent rounded raster ratio:
+        // otherwise glyph cache sizes and baselines can change every animation frame.
+        let ctx=self.context;
+        let reference_px=|v:f32| LogicalPx::from_reference_raster(v).raster(ctx);
         let scroll_shift = self.scroll_offset * self.render_scale;
         let clip_bottom = (self.panel_px.1 as f32 - 9.0*self.render_scale).floor().max(0.0) as i32;
         let clip_top = (((RESULTS_TOP-1.0)*self.render_scale).ceil() as i32).min(clip_bottom);
@@ -1327,7 +1333,7 @@ impl Renderer {
                 &mut self.text_atlas,
                 &self.viewport,
                 {
-                    let row_top = RESULTS_TOP + NAME_DY - scroll_shift;
+                    let row_top = reference_px(RESULTS_TOP + NAME_DY) - scroll_shift;
                     let row_adv = ROW_H * self.render_scale; // physical per-row advance
                     let title_right = (self.panel_px.0 as f32 - 92.0 * self.render_scale) as i32;
                     // Input scroll + clip: the query text shifts left by
@@ -1343,7 +1349,7 @@ impl Renderer {
                     // button on the card's right so big numbers don't overlap it,
                     // and at the card's bottom edge so a low-sitting answer can't
                     // poke out under the plate.
-                    let calc_right = self.panel_px.0 as i32 - 64;
+                    let calc_right = self.panel_px.0 as i32 - reference_px(64.0).round() as i32;
                     let calc_bottom =
                         (((RESULTS_TOP + 55.5 + self.calc_grow) * self.render_scale) as i32).min(clip_bottom);
                     // The answer sits below the (possibly wrapped) expression line.
@@ -1361,7 +1367,7 @@ impl Renderer {
                         TextArea {
                             buffer: &self.text_buffer,
                             left: q_left,
-                            top: TEXT_TOP + 1.5,
+                            top: reference_px(TEXT_TOP + 1.5),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: q_bounds_left,
@@ -1376,7 +1382,7 @@ impl Renderer {
                         TextArea {
                             buffer: &self.text_buffer,
                             left: q_left,
-                            top: TEXT_TOP,
+                            top: reference_px(TEXT_TOP),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: q_bounds_left,
@@ -1391,7 +1397,7 @@ impl Renderer {
                         TextArea {
                             buffer: &self.ghost_buffer,
                             left: q_left + self.query_line_w * self.render_scale,
-                            top: TEXT_TOP,
+                            top: reference_px(TEXT_TOP),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: q_bounds_left,
@@ -1407,8 +1413,8 @@ impl Renderer {
                         // is bundled).
                         TextArea {
                             buffer: &self.chip_buffer,
-                            left: self.chip_text_left + 0.7,
-                            top: CHIP_TOP,
+                            left: self.chip_text_left + reference_px(0.7),
+                            top: reference_px(CHIP_TOP),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: 0,
@@ -1422,7 +1428,7 @@ impl Renderer {
                         TextArea {
                             buffer: &self.chip_buffer,
                             left: self.chip_text_left,
-                            top: CHIP_TOP,
+                            top: reference_px(CHIP_TOP),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: 0,
@@ -1438,7 +1444,7 @@ impl Renderer {
                         TextArea {
                             buffer: &self.sel_hint_buffer,
                             left: (-25.0 + 2.0 * self.sel_grow) * self.render_scale,
-                            top: RESULTS_TOP + NAME_DY - scroll_shift,
+                            top: row_top,
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: clip_left,
@@ -1474,8 +1480,8 @@ impl Renderer {
                         // Small "expr =" line above the answer (empty otherwise).
                         TextArea {
                             buffer: &self.calc_expr_buffer,
-                            left: CALC_LEFT,
-                            top: RESULTS_TOP + 22.0,
+                            left: reference_px(CALC_LEFT),
+                            top: reference_px(RESULTS_TOP + 22.0),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: 0,
@@ -1489,8 +1495,8 @@ impl Renderer {
                         // Big calculator answer over the first row (empty otherwise).
                         TextArea {
                             buffer: &self.answer_buffer,
-                            left: CALC_LEFT,
-                            top: calc_answer_top,
+                            left: reference_px(CALC_LEFT),
+                            top: reference_px(calc_answer_top),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: 0,
@@ -1528,7 +1534,7 @@ impl Renderer {
                         if top >= band_bot { continue; }
                         areas.push(TextArea {
                             buffer: &self.results_buffer,
-                            left: self.results_left,
+                            left: reference_px(self.results_left),
                             top: row_top,
                             scale: self.render_scale,
                             bounds: TextBounds {
