@@ -3,7 +3,8 @@
 //! by vertical extent, anchor the extreme right/left tips. No ellipse stretch.
 pub const PLANES: usize = 128;
 /// Transparent margin for client-side shadow, in logical pixels.
-pub const SHADOW_PAD: i32 = 24;
+// 3.25 * maximum sigma (18) + maximum y offset (5) < 64.
+pub const SHADOW_PAD: i32 = 64;
 const STEPS: usize = 512;
 
 #[derive(Clone)]
@@ -144,6 +145,10 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn shadow_tail_fits_surface_padding() {
+        assert!(SHADOW_PAD as f32 >= 3.25*18.0+5.0);
     }
     #[test]
     fn padded_region_excludes_shadow_margin() {

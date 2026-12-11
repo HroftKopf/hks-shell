@@ -80,11 +80,16 @@ Optional live settings under `[glass]` (defaults shown):
 outline_width = 0.9
 outline_opacity = 0.35
 outline_color = "#FFFFFF"
-shadow_opacity = 0.22
-shadow_softness = 12.0
+shadow_opacity = 0.16
+shadow_softness = 14.0
 shadow_offset_y = 4.0
 ```
 
 Radius and corner_transition changes tween over 180 ms on the custom path.
 The blur/input region still uses integer Wayland surface coordinates; some
 compositor-side stair-stepping can remain, especially at fractional scales.
+
+Shadow softness is now Gaussian sigma in logical pixels (1–18); the tail
+fades to zero before the 64px transparent margin. The signed-distance Gaussian
+is a local approximation, not a full two-dimensional convolution. For an
+especially subtle shadow try opacity 0.12, softness 14, offset_y 3.

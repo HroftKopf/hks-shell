@@ -119,6 +119,16 @@ fn sd_continuous_panel(p: vec2<f32>) -> f32 {
     return d;
 }
 
+// Gaussian-smoothed step: the exact convolution of a straight silhouette edge
+// with a Gaussian, approximated by its signed distance for curved contours.
+// Abramowitz & Stegun 7.1.26 (erf approximation); no flat opaque band.
+fn gaussian_shadow_edge(z: f32) -> f32 {
+    let x = abs(z) * 0.70710678118;
+    let t = 1.0 / (1.0 + 0.3275911*x);
+    let tail = 0.5 * (((((1.061405429*t-1.453152027)*t+1.421413741)*t-0.284496736)*t+0.254829592)*t) * exp(-x*x);
+    return select(1.0-tail, tail, z >= 0.0);
+}
+
 // Signed distance to a line segment a-b.
 fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let pa = p - a;
@@ -164,10 +174,20 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0);
     let coverage = 1.0 - smoothstep(-feather,feather,dist);
     var shadow_alpha = 0.0;
-    if (u.panel.w > 0.0 && u.effects.y > 0.0 && coverage < 1.0) {
-        let shadow_d = sd_continuous_panel(p-half-vec2<f32>(0.0,u.effects.w));
-        let falloff = 1.0-smootherstep(0.0,max(u.effects.z,0.01),max(shadow_d,0.0));
-        shadow_alpha = falloff * u.effects.y * (1.0-coverage);
+    if (u.panel.w > 0.0 && u.effects.y > 0.0) {
+        let sigma = clamp(u.effects.z, 1.0, 18.0);
+        // No visible shadow deep inside translucent glass. Fade it smoothly
+        // inside, rather than punching a hard hole with (1 - coverage).
+        // Skip the second distance-field evaluation far from the shadow.
+        if (dist > -sigma && dist < 3.25*sigma+abs(u.effects.w)) {
+            let shadow_d = sd_continuous_panel(p-half-vec2<f32>(0.0,u.effects.w));
+            let z = shadow_d/sigma;
+            let falloff = gaussian_shadow_edge(z);
+            // Fade the already tiny tail to zero before the surface boundary.
+            let tail = 1.0-smootherstep(2.75,3.25,z);
+            let interior = smootherstep(-sigma,0.0,dist);
+            shadow_alpha = falloff * tail * interior * u.effects.y;
+        }
     }
     if (coverage <= 0.0) {
         return vec4<f32>(0.0,0.0,0.0,shadow_alpha*u.anim.w);
