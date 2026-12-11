@@ -105,6 +105,10 @@ The outer V3 contour, independent outline, exterior-only lower shadow and
 client blur/input region are shared by the empty search bar, browse and search
 results (apps, files, clipboard, recent), no-results messages and calculator
 panels, including wrapped answers and animated resizing. The collapsed V3
-shape is unchanged. Expanded panels smoothly introduce a second curvature
-ramp at the vertical join, using the same corner_transition setting. Internal
+shape is unchanged. Expanded panels retain identical quarter-corner geometry
+and extents; only the straight vertical sides grow. With the legacy config
+corner_radius = 25 and corner_transition = 0.56, V3 corners have a 27px
+vertical extent and a 39.26px horizontal extent in every state. Radius
+values below 25 reduce both extents proportionally; larger values are capped
+to preserve the collapsed bar's dimensions. Internal
 chips, row highlights and calculator card keep their existing separate style.

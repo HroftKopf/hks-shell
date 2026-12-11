@@ -553,7 +553,7 @@ impl Renderer {
             ),
         });
 
-        let curve = crate::geometry::Curve::for_panel(params.corner_transition, panel_px.1 as f32/render_scale);
+        let curve = crate::geometry::Curve::new(params.corner_transition);
         let uniforms = Uniforms::new(
             &params,
             panel_px.0,
@@ -1051,11 +1051,7 @@ impl Renderer {
         if self.panel_px.0 == pw && self.panel_px.1 == ph {
             return;
         }
-        let height_changed = self.panel_px.1 != ph;
         self.panel_px = (pw,ph);
-        if height_changed {
-            self.rebuild_panel_curve();
-        }
         self.config.width = pw + 2*self.pad_px;
         self.config.height = ph + 2*self.pad_px;
         self.surface.configure(&self.device, &self.config);
@@ -1166,10 +1162,7 @@ impl Renderer {
     }
 
     fn rebuild_panel_curve(&mut self) {
-        self.curve = crate::geometry::Curve::for_panel(
-            self.params.corner_transition,
-            self.panel_px.1 as f32/self.render_scale,
-        );
+        self.curve = crate::geometry::Curve::new(self.params.corner_transition);
     }
 
     /// Replace the glass appearance and redraw (used by config live-reload).

@@ -14,28 +14,17 @@ pub struct Curve {
     pub planes: [[f32; 4]; PLANES],
 }
 
-/// The same eased height transition controls radius and the vertical join.
-fn expanded_mix(height: f32) -> f32 {
-    let t = ((height-58.0)/42.0).clamp(0.0,1.0);
-    t*t*t*(t*(t*6.0-15.0)+10.0)
-}
+// Preserve the approved 55px search bar (0.5px inset on each edge).
+// The legacy configuration value 25 maps to its 27px vertical corner extent.
+const REFERENCE_RADIUS: f32 = 27.0;
+const LEGACY_RADIUS: f32 = 25.0;
 
 impl Curve {
-    #[cfg(test)]
+    /// Build the same V3 quarter contour for every launcher height.
+    /// No height-dependent curvature morph: expanding only extends the sides.
     pub fn new(smoothing: f32) -> Self {
-        Self::for_panel(smoothing,55.0)
-    }
-
-    /// The approved collapsed V3 curve is unchanged. As results grow, add
-    /// a curvature ramp at the vertical tangent too, so both straight edges
-    /// of an expanded rounded rectangle meet their corners smoothly.
-    pub fn for_panel(smoothing: f32, height: f32) -> Self {
         let s = if smoothing.is_finite() { smoothing.clamp(0.0, 1.0) } else { 0.56 };
-        let mix = f64::from(expanded_mix(height));
-        let original = 0.85 * f64::from(s);
-        let symmetric = original.min(0.5);
-        let f = original + (symmetric-original)*mix;
-        let g = symmetric*mix;
+        let f = 0.85 * f64::from(s);
         let mut points = [[0.0_f64; 2]; PLANES + 1];
         let (mut x, mut y) = (0.0, 0.0);
         for i in 0..STEPS {
@@ -43,13 +32,10 @@ impl Curve {
             let area = if t < f {
                 let z = t / f;
                 f * (z*z*z - 0.5*z*z*z*z)
-            } else if g > 0.0 && t > 1.0-g {
-                let z = (1.0-t)/g;
-                1.0-(f+g)/2.0-g*(z*z*z-0.5*z*z*z*z)
             } else {
                 t - f/2.0
             };
-            let a = std::f64::consts::FRAC_PI_2 * area / (1.0-(f+g)/2.0);
+            let a = std::f64::consts::FRAC_PI_2 * area / (1.0-f/2.0);
             x += a.cos() / STEPS as f64;
             y += a.sin() / STEPS as f64;
             if (i+1) % (STEPS/PLANES) == 0 {
@@ -71,15 +57,17 @@ impl Curve {
         Self { span, planes }
     }
 
-    /// Half dimensions and vertical corner radius, in design coordinates.
-    /// The collapsed panel is a capsule with a V3 transition; expanded panels
-    /// retain the configured radius. The half-pixel inset matches prototype V3.
+    /// Same corner extents at every height, bounded by the collapsed bar.
+    /// Only undersized surfaces need further clamping. The existing config
+    /// value 25 keeps the approved 27px corner without a config migration.
     pub fn panel(&self, width: f32, height: f32, radius: f32) -> (f32,f32,f32) {
         let hw = (width*0.5-0.5).max(0.5);
         let hh = (height*0.5-0.5).max(0.5);
-        let t = expanded_mix(height);
-        let base = if radius.is_finite() { radius.clamp(0.5,hh) } else { 25.0_f32.min(hh) };
-        let r = (hh + (base-hh)*t).min(hw/self.span);
+        let nominal = if radius.is_finite() { radius } else { LEGACY_RADIUS };
+        let r = (nominal * REFERENCE_RADIUS / LEGACY_RADIUS)
+            .clamp(0.5, REFERENCE_RADIUS)
+            .min(hh)
+            .min(hw/self.span);
         (hw,hh,r)
     }
 
@@ -168,25 +156,30 @@ mod tests {
         }
     }
     #[test]
-    fn expanded_corners_have_two_smooth_joins() {
-        for s in [0.0,0.15,0.56,0.8,1.0] {
-            let collapsed=Curve::for_panel(s,55.0);
-            let start=Curve::for_panel(s,58.0);
-            assert_eq!(collapsed.span,start.span);
-            assert_eq!(collapsed.planes,start.planes);
-            let full=Curve::for_panel(s,100.0);
-            assert!((full.span-1.0).abs()<1e-5);
-            for (j,p) in full.planes.iter().enumerate() {
-                let q=full.planes[PLANES-1-j];
-                assert!((p[0]-q[1]).abs()<1e-5);
-                assert!((p[1]-q[0]).abs()<1e-5);
-                assert!((p[2]-q[2]).abs()<1e-5);
-            }
-            if s > 0.0 {
-                assert!(full.planes[0][0]<0.001);
-                assert!(full.planes[PLANES-1][1]<0.001);
+    fn exact_corner_shape_and_extents_are_shared_across_states() {
+        for smooth in [0.0,0.15,0.56,0.8,1.0] {
+            let c=Curve::new(smooth);
+            for configured in [10.0,20.0,25.0,35.0] {
+                let (hw,hh,r)=c.panel(580.0,55.0,configured);
+                for height in [56.0,58.0,65.0,90.0,124.0,177.0,601.0,720.0] {
+                    let (ew,eh,er)=c.panel(580.0,height,configured);
+                    assert_eq!(hw,ew);
+                    assert_eq!(r,er);
+                    // Compare corresponding points from the top edge of each
+                    // corner, not the absolute coordinates of the whole panel.
+                    for step in 0..=32 {
+                        let offset=r*step as f32/32.0;
+                        let a=c.extent(hw,hh,r,hh-offset);
+                        let b=c.extent(ew,eh,er,eh-offset);
+                        assert!((a-b).abs()<0.01);
+                    }
+                }
             }
         }
+        let c=Curve::new(0.56);
+        let (_,_,r)=c.panel(580.0,55.0,25.0);
+        assert_eq!(r,27.0);
+        assert!((r*c.span-39.25678).abs()<0.001);
     }
 
     #[test]
@@ -200,7 +193,7 @@ mod tests {
                     let w=(580.0*scale).round()/scale;
                     let h=(height as f32*scale).round()/scale;
                     let pad=(SHADOW_PAD as f32*scale).round()/scale;
-                    let c=Curve::for_panel(smooth,h);
+                    let c=Curve::new(smooth);
                     let (hw,hh,r)=c.panel(w,h,25.0);
                     let dest=(580+2*SHADOW_PAD,height+2*SHADOW_PAD);
                     let rects=c.region_padded((w,h),dest,(1.0,1.0),25.0,pad);

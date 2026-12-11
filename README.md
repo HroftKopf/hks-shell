@@ -110,4 +110,5 @@ shared with the Niri 26.04+ client blur region. See [INSTALL.md](INSTALL.md)
 for configuration, adjustable outline/shadow and fallback behaviour.
 
 The collapsed and expanded launcher use the same V3 geometry, outline and
-exterior lower shadow; expanded corners additionally ease into vertical edges.
+exterior lower shadow. Expanding extends the vertical sides without changing
+the approved corner curves or their size.
