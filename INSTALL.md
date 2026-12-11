@@ -163,3 +163,12 @@ The compact search bar is 54 logical px tall. Default corner_radius is 27.0
 and corner_transition is 0.0 (ordinary circular rounding, with pixel AA
 retained). Existing user configurations should set these values explicitly.
 This supersedes earlier compact-height and smoothing defaults.
+
+## Directional corner smoothing
+
+Set `corner_transition = 0.56` to enable the horizontal curvature ramp.
+At the compact height of 54px the cap retains a circular middle arc and no
+vertical join ramp. As panel height grows, the vertical ramp smoothly grows
+from zero to the horizontal ramp over about 19 logical px of added height.
+The vertical corner extent is fixed; horizontal extent changes as the curve
+becomes symmetric. Setting transition to zero restores the circular baseline.

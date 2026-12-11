@@ -52,9 +52,20 @@ impl Curve {
         Self::fixed_at_scale(smoothing,radius,1.0)
     }
 
+    #[cfg(test)]
     pub fn fixed_at_scale(smoothing: f32, radius: f32, render_scale: f32) -> Self {
+        Self::for_height(smoothing,radius,render_scale,COMPACT_HEIGHT)
+    }
+
+    /// The compact cap has no vertical straight-edge join. Introduce that
+    /// curvature ramp only as a straight side grows, using actual height.
+    pub fn for_height(smoothing: f32, radius: f32, render_scale: f32, height: f32) -> Self {
         let f=0.45*Self::smoothing(smoothing);
-        let mut curve=Self::integrate(f,f);
+        let compact_half=(COMPACT_HEIGHT*render_scale).round()/render_scale*0.5;
+        let side=((height*0.5)-compact_half).max(0.0);
+        let t=(side/(COMPACT_EXTENT*0.35)).clamp(0.0,1.0);
+        let blend=t*t*(3.0-2.0*t);
+        let mut curve=Self::integrate(f,f*f64::from(blend));
         let nominal=if radius.is_finite() {radius} else {DEFAULT_CORNER_RADIUS};
         // Use the compact buffer's actual half-height at fractional scale
         // once, so rounding cannot cause a different radius on expansion.
@@ -173,11 +184,14 @@ mod tests {
     #[test]
     fn fixed_corner_has_symmetric_curvature_ramps() {
         let c=Curve::fixed(0.56,27.0);
-        assert!((c.span-1.0).abs()<1e-5);
+        assert!(c.span>1.0);
         assert!((c.corner_extent-27.0).abs()<0.001);
-        assert!((c.corner_extent/c.extent_per_radius-21.23818).abs()<0.01);
+        assert!(c.corner_extent/c.extent_per_radius>25.0);
         assert!(c.planes[0][0]<0.001);
-        assert!(c.planes[PLANES-1][1]<0.001);
+        assert!(c.planes[PLANES-1][1]>0.001);
+        let expanded=Curve::for_height(0.56,27.0,1.0,100.0);
+        assert!((expanded.span-1.0).abs()<1e-5);
+        assert!(expanded.planes[PLANES-1][1]<0.001);
         let circle=Curve::fixed(0.0,25.0);
         assert!((circle.corner_extent-25.0).abs()<0.001);
     }
@@ -232,6 +246,21 @@ mod tests {
     }
 
     #[test]
+    fn side_ramp_appears_gradually_without_radius_change() {
+        let compact=Curve::for_height(0.56,27.0,1.0,54.0);
+        let mut previous=compact.span;
+        for h in 55..=100 {
+            let c=Curve::for_height(0.56,27.0,1.0,h as f32);
+            assert_eq!(c.corner_extent,compact.corner_extent);
+            assert!(c.span<=previous+1e-6);
+            previous=c.span;
+        }
+        let a=Curve::for_height(0.0,27.0,1.0,54.0);
+        let b=Curve::for_height(0.0,27.0,1.0,100.0);
+        assert_eq!(a.planes,b.planes);
+    }
+
+    #[test]
     fn shadow_scales_continuously_with_current_area() {
         let base=shadow_profile(580.0,54.0,0.12,14.0,3.0);
         assert_eq!(base,[0.12,14.0,3.0]);
@@ -258,7 +287,7 @@ mod tests {
                     let w=(580.0*scale).round()/scale;
                     let h=(height as f32*scale).round()/scale;
                     let pad=(SHADOW_PAD as f32*scale).round()/scale;
-                    let c=Curve::fixed_at_scale(smooth,27.0,scale);
+                    let c=Curve::for_height(smooth,27.0,scale,h);
                     let (hw,hh,r)=c.panel(w,h,25.0);
                     let dest=(580+2*SHADOW_PAD,height+2*SHADOW_PAD);
                     let rects=c.region_padded((w,h),dest,(1.0,1.0),25.0,pad);

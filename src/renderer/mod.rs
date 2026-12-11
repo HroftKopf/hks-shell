@@ -565,7 +565,7 @@ impl Renderer {
             ),
         });
 
-        let curve = crate::geometry::Curve::fixed_at_scale(params.corner_transition,params.radius,render_scale);
+        let curve = crate::geometry::Curve::for_height(params.corner_transition,params.radius,render_scale,panel_px.1 as f32/render_scale);
         let uniforms = Uniforms::new(
             &params,
             panel_px.0,
@@ -1065,7 +1065,11 @@ impl Renderer {
         if self.panel_px.0 == pw && self.panel_px.1 == ph {
             return;
         }
+        let height_changed = self.panel_px.1 != ph;
         self.panel_px = (pw,ph);
+        if height_changed && self.continuous && self.params.corner_transition > 0.0 {
+            self.rebuild_panel_curve();
+        }
         self.config.width = pw + 2*self.pad_px;
         self.config.height = ph + 2*self.pad_px;
         self.surface.configure(&self.device, &self.config);
@@ -1177,10 +1181,11 @@ impl Renderer {
     }
 
     fn rebuild_panel_curve(&mut self) {
-        self.curve = crate::geometry::Curve::fixed_at_scale(
+        self.curve = crate::geometry::Curve::for_height(
             self.params.corner_transition,
             self.params.radius,
             self.render_scale,
+            self.panel_px.1 as f32/self.render_scale,
         );
     }
 
