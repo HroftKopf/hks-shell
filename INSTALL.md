@@ -69,5 +69,22 @@ advertise `ext-background-effect-v1`; the client requests its own blur region.
 Update the included Niri fragment to the installed version, and remove any
 inline forced blur or shadow rule matching the new `hks-shell-continuous`
 namespace. Without the protocol, the old circular Niri rule is the fallback.
-The custom-path compositor shadow is deliberately disabled in this preview;
-client-side contour-matched shadow rendering remains future work.
+The custom path draws a client-side shadow; keep compositor shadow disabled.
+The included Niri fragment suggests weaker global blur (2 passes, offset 2.0).
+If you already have a global blur block in config.kdl, edit that block instead
+of adding a duplicate. Global blur settings affect other windows as well.
+
+Optional live settings under `[glass]` (defaults shown):
+
+```toml
+outline_width = 0.9
+outline_opacity = 0.35
+outline_color = "#FFFFFF"
+shadow_opacity = 0.22
+shadow_softness = 12.0
+shadow_offset_y = 4.0
+```
+
+Radius and corner_transition changes tween over 180 ms on the custom path.
+The blur/input region still uses integer Wayland surface coordinates; some
+compositor-side stair-stepping can remain, especially at fractional scales.

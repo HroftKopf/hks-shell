@@ -109,6 +109,12 @@ pub struct GlassParams {
     /// the chips, mode segments, icon tiles, caret and scrollbar.
     pub corner_smoothing_panel: f32,
     pub corner_transition: f32,
+    pub outline_width: f32,
+    pub outline_opacity: f32,
+    pub outline_rgb: [f32;3],
+    pub shadow_opacity: f32,
+    pub shadow_softness: f32,
+    pub shadow_offset_y: f32,
     pub corner_smoothing_row: f32,
     pub corner_smoothing_card: f32,
     pub corner_smoothing_small: f32,
@@ -130,6 +136,12 @@ impl Default for GlassParams {
             // rectangular, softer/oval on the selected row and calculator card.
             corner_smoothing_panel: 0.6,
             corner_transition: 0.56,
+            outline_width: 0.9,
+            outline_opacity: 0.35,
+            outline_rgb: [1.0;3],
+            shadow_opacity: 0.22,
+            shadow_softness: 12.0,
+            shadow_offset_y: 4.0,
             corner_smoothing_row: 0.7,
             corner_smoothing_card: 0.8,
             corner_smoothing_small: 0.4,
@@ -173,6 +185,9 @@ struct Uniforms {
     extra: [f32; 4],
     // half width, half height, radius, span ratio (zero = legacy path).
     panel: [f32; 4],
+    outline: [f32;4], // RGB and opacity
+    effects: [f32;4], // outline width, shadow opacity, softness, y offset
+    margin: [f32;4], // physical margin in x/y, reserved z/w
     planes: [[f32; 4]; crate::geometry::PLANES],
 }
 
@@ -207,6 +222,7 @@ impl Uniforms {
         render_scale: f32,
         curve: &crate::geometry::Curve,
         continuous: bool,
+        pad_px: u32,
     ) -> Self {
         let (hw, hh, r) = curve.panel(width as f32/render_scale, height as f32/render_scale, params.radius);
         Self {
@@ -242,6 +258,9 @@ impl Uniforms {
             // physical→logical conversion; extra.w stays reserved (0).
             extra: [calc_grow, hover_top, render_scale, 0.0],
             panel: [hw, hh, r, if continuous { curve.span } else { 0.0 }],
+            outline: [params.outline_rgb[0],params.outline_rgb[1],params.outline_rgb[2],params.outline_opacity],
+            effects: [params.outline_width, if continuous {params.shadow_opacity} else {0.0},params.shadow_softness,params.shadow_offset_y],
+            margin: [pad_px as f32,pad_px as f32,0.0,0.0],
             planes: curve.planes,
         }
     }
@@ -258,6 +277,9 @@ pub struct Renderer {
     params: GlassParams,
     curve: crate::geometry::Curve,
     continuous: bool,
+    panel_px: (u32,u32),
+    pad_px: u32,
+    geometry_tween: Option<(std::time::Instant,[f32;2],[f32;2])>,
     /// Logical→physical scale this renderer draws at (buffer size, glyphon text
     /// scale, and the WGSL physical→logical conversion all share this one value).
     /// Seeded from the compositor's preferred output scale (fallback 1.0).
@@ -447,11 +469,13 @@ impl Renderer {
             .find(|m| *m == wgpu::CompositeAlphaMode::PreMultiplied)
             .unwrap_or(caps.alpha_modes[0]);
 
+        let panel_px = (physical(width, render_scale), physical(height, render_scale));
+        let pad_px = if continuous { physical(crate::geometry::SHADOW_PAD as u32,render_scale) } else { 0 };
         let mut config = surface
             .get_default_config(
                 &adapter,
-                physical(width, render_scale),
-                physical(height, render_scale),
+                panel_px.0 + 2*pad_px,
+                panel_px.1 + 2*pad_px,
             )
             .expect("surface not supported by adapter");
         config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
@@ -532,8 +556,8 @@ impl Renderer {
         let curve = crate::geometry::Curve::new(params.corner_transition);
         let uniforms = Uniforms::new(
             &params,
-            config.width,
-            config.height,
+            panel_px.0,
+            panel_px.1,
             0.0,
             0.0,
             0.0,
@@ -559,6 +583,7 @@ impl Renderer {
             render_scale,
             &curve,
             continuous,
+            pad_px,
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -634,6 +659,9 @@ impl Renderer {
             params,
             curve,
             continuous,
+            panel_px,
+            pad_px,
+            geometry_tween: None,
             render_scale,
             sel_top: 0.0,
             sel_height: 0.0,
@@ -700,7 +728,7 @@ impl Renderer {
     /// Build the mode-selector icon glyphs at their fixed positions on the right
     /// of the search bar (depends on the surface width).
     fn rebuild_mode_glyphs(&mut self) {
-        let bar_w = self.config.width as f32 / self.render_scale; // logical
+        let bar_w = self.panel_px.0 as f32 / self.render_scale; // logical
         let control_left = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W;
         self.mode_glyphs.clear();
         for (i, &icon) in MODE_ICONS.iter().enumerate().take(MODE_COUNT) {
@@ -741,7 +769,7 @@ impl Renderer {
         let font = if emphasize { base * 1.15 } else { base };
         // Size the buffers to hold every row: tying height to the (still-growing)
         // panel would leave `shape_until_scroll` clipping the lower rows' text.
-        let lw = self.config.width as f32 / self.render_scale;
+        let lw = self.panel_px.0 as f32 / self.render_scale;
         let bh = (titles.len() as f32 + 1.0) * ROW_H;
         self.results_buffer.set_size(Some(lw), Some(bh));
         self.subs_buffer.set_size(Some(lw), Some(bh));
@@ -862,7 +890,7 @@ impl Renderer {
         };
         // Horizontal scroll: when the caret would run under the mode buttons on
         // the right, shift the whole input left so the caret/tail stays visible.
-        let bar_w = self.config.width as f32 / self.render_scale;
+        let bar_w = self.panel_px.0 as f32 / self.render_scale;
         let avail_right = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 8.0;
         self.input_scroll = (raw_caret - avail_right).max(0.0);
         // Caret offset is measured unshifted (so set_chip can re-derive it as the
@@ -928,7 +956,7 @@ impl Renderer {
         let align = Some(glyphon::cosmic_text::Align::Right);
         // Size to fit every row (see set_results); otherwise the lower rows'
         // hints get clipped by the buffer height while the panel is short.
-        let lw = self.config.width as f32 / self.render_scale;
+        let lw = self.panel_px.0 as f32 / self.render_scale;
         let bh = (hints.len() as f32 + 1.0) * ROW_H;
         self.hint_buffer.set_size(Some(lw), Some(bh));
         self.sel_hint_buffer.set_size(Some(lw), Some(bh));
@@ -949,7 +977,7 @@ impl Renderer {
         // Wrap a very long number so the card grows downward instead of clipping
         // it. Wrap width = the answer area (left pad → before the copy button),
         // in buffer units (rendered at self.render_scale); matches the render clip.
-        let wrap_w = ((self.config.width as f32 - 98.0) / self.render_scale).max(1.0);
+        let wrap_w = ((self.panel_px.0 as f32 - 98.0) / self.render_scale).max(1.0);
         self.answer_buffer.set_size(Some(wrap_w), Some(160.0));
         self.answer_buffer
             .set_wrap(glyphon::cosmic_text::Wrap::Glyph);
@@ -987,7 +1015,7 @@ impl Renderer {
         self.has_calc_expr = text.is_some();
         // Wrap at the same width as the answer (left pad → before the copy
         // button) so a long expression flows onto more lines instead of clipping.
-        let wrap_w = ((self.config.width as f32 - 98.0) / self.render_scale).max(1.0);
+        let wrap_w = ((self.panel_px.0 as f32 - 98.0) / self.render_scale).max(1.0);
         self.calc_expr_buffer.set_size(Some(wrap_w), Some(160.0));
         self.calc_expr_buffer.set_text(
             text.unwrap_or(""),
@@ -1020,11 +1048,12 @@ impl Renderer {
         // Skip the costly swapchain reconfigure + buffer reshape when the
         // design size is unchanged (e.g. every frame of the open stretch, which
         // only breathes the on-screen viewport, not the design-space buffer).
-        if self.config.width == pw && self.config.height == ph {
+        if self.panel_px.0 == pw && self.panel_px.1 == ph {
             return;
         }
-        self.config.width = pw;
-        self.config.height = ph;
+        self.panel_px = (pw,ph);
+        self.config.width = pw + 2*self.pad_px;
+        self.config.height = ph + 2*self.pad_px;
         self.surface.configure(&self.device, &self.config);
         self.text_buffer
             .set_size(Some(width as f32), Some(height as f32));
@@ -1050,8 +1079,8 @@ impl Renderer {
     fn write_uniforms(&self) {
         let uniforms = Uniforms::new(
             &self.params,
-            self.config.width,
-            self.config.height,
+            self.panel_px.0,
+            self.panel_px.1,
             self.sel_top,
             self.sel_height,
             self.row_count,
@@ -1077,6 +1106,7 @@ impl Renderer {
             self.render_scale,
             &self.curve,
             self.continuous,
+            self.pad_px,
         );
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
@@ -1133,16 +1163,52 @@ impl Renderer {
 
     /// Replace the glass appearance and redraw (used by config live-reload).
     pub fn set_glass_params(&mut self, params: GlassParams) {
-        if self.params.corner_transition != params.corner_transition {
-            self.curve = crate::geometry::Curve::new(params.corner_transition);
-        }
+        let from = [self.params.corner_transition,self.params.radius];
+        let target = [params.corner_transition,params.radius];
         self.params = params;
+        if self.continuous && from != target && target.iter().all(|v|v.is_finite()) && from.iter().all(|v|v.is_finite()) {
+            self.params.corner_transition = from[0];
+            self.params.radius = from[1];
+            self.geometry_tween = Some((std::time::Instant::now(),from,target));
+        } else {
+            self.geometry_tween = None;
+            self.curve = crate::geometry::Curve::new(self.params.corner_transition);
+        }
         self.write_uniforms();
+    }
+
+    pub fn geometry_animating(&self) -> bool { self.geometry_tween.is_some() }
+
+    /// Advance radius and smoothing together; the same frame's blur region is
+    /// derived from these exact uniforms. Only rebuild the plane table when
+    /// smoothing, rather than radius alone, actually changes.
+    pub fn tick_geometry(&mut self) -> bool {
+        let Some((start,from,to)) = self.geometry_tween else {return false;};
+        let t=(start.elapsed().as_secs_f32()/0.18).clamp(0.0,1.0);
+        let e=t*t*(3.0-2.0*t);
+        let smooth=if t>=1.0 {to[0]} else {from[0]+(to[0]-from[0])*e};
+        if self.params.corner_transition != smooth {
+            self.params.corner_transition=smooth;
+            self.curve=crate::geometry::Curve::new(smooth);
+        }
+        self.params.radius=if t>=1.0 {to[1]} else {from[1]+(to[1]-from[1])*e};
+        if t>=1.0 { self.geometry_tween=None; }
+        self.write_uniforms();
+        true
+    }
+
+    /// Map Wayland surface coordinates back into the unpadded panel space.
+    pub fn panel_position(&self, x:f64,y:f64,dest:(i32,i32)) -> (f32,f32) {
+        let px=x as f32*self.config.width as f32/dest.0.max(1) as f32-self.pad_px as f32;
+        let py=y as f32*self.config.height as f32/dest.1.max(1) as f32-self.pad_px as f32;
+        let cx=self.panel_px.0 as f32*0.5;
+        ((cx+(px-cx)/self.content_scale_x.max(0.001))/self.render_scale,
+         py/self.content_scale_y.max(0.001)/self.render_scale)
     }
 
     /// Skip rebuilding the region during caret, scrolling and text-only redraws.
     pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;9] {
-        [self.config.width, self.config.height, destination.0 as u32, destination.1 as u32,
+        [self.panel_px.0, self.panel_px.1, destination.0 as u32, destination.1 as u32,
          self.render_scale.to_bits(), self.content_scale_x.to_bits(), self.content_scale_y.to_bits(),
          self.params.radius.to_bits(), self.params.corner_transition.to_bits()]
     }
@@ -1150,11 +1216,12 @@ impl Renderer {
     /// Region is computed from the actual buffer geometry and viewport, not a
     /// second approximation of the requested design dimensions.
     pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
-        self.curve.region(
-            (self.config.width as f32/self.render_scale, self.config.height as f32/self.render_scale),
+        self.curve.region_padded(
+            (self.panel_px.0 as f32/self.render_scale, self.panel_px.1 as f32/self.render_scale),
             destination,
             (self.content_scale_x, self.content_scale_y),
             self.params.radius,
+            self.pad_px as f32/self.render_scale,
         )
     }
 
@@ -1204,8 +1271,8 @@ impl Renderer {
         self.viewport.update(
             &self.queue,
             Resolution {
-                width: self.config.width,
-                height: self.config.height,
+                width: self.panel_px.0,
+                height: self.panel_px.1,
             },
         );
         let icon_cache = self.icon_cache.borrow();
@@ -1228,21 +1295,21 @@ impl Renderer {
                 {
                     let row_top = RESULTS_TOP + NAME_DY - scroll_shift;
                     let row_adv = ROW_H * self.render_scale; // physical per-row advance
-                    let title_right = (self.config.width as f32 - 92.0 * self.render_scale) as i32;
+                    let title_right = (self.panel_px.0 as f32 - 92.0 * self.render_scale) as i32;
                     // Input scroll + clip: the query text shifts left by
                     // `input_scroll` when long and is clipped to the input area
                     // (between the chip and the mode buttons) so it never runs
                     // under the buttons. The caret follows via `caret_base_x`.
                     let q_left = self.input_left - self.input_scroll * self.render_scale;
                     let q_bounds_left = self.input_left as i32;
-                    let bar_w = self.config.width as f32 / self.render_scale;
+                    let bar_w = self.panel_px.0 as f32 / self.render_scale;
                     let input_right = ((bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 6.0)
                         * self.render_scale) as i32;
                     // Calculator answer/expression clip: stop before the copy
                     // button on the card's right so big numbers don't overlap it,
                     // and at the card's bottom edge so a low-sitting answer can't
                     // poke out under the plate.
-                    let calc_right = self.config.width as i32 - 64;
+                    let calc_right = self.panel_px.0 as i32 - 64;
                     let calc_bottom =
                         ((RESULTS_TOP + 55.5 + self.calc_grow) * self.render_scale) as i32;
                     // The answer sits below the (possibly wrapped) expression line.
@@ -1266,7 +1333,7 @@ impl Renderer {
                                 left: q_bounds_left,
                                 top: 0,
                                 right: input_right,
-                                bottom: self.config.height as i32,
+                                bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(0, 0, 0, 90)),
                             custom_glyphs: &[],
@@ -1281,7 +1348,7 @@ impl Renderer {
                                 left: q_bounds_left,
                                 top: 0,
                                 right: input_right,
-                                bottom: self.config.height as i32,
+                                bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(self.text_color),
                             custom_glyphs: &[],
@@ -1296,7 +1363,7 @@ impl Renderer {
                                 left: q_bounds_left,
                                 top: 0,
                                 right: input_right,
-                                bottom: self.config.height as i32,
+                                bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 90)),
                             custom_glyphs: &[],
@@ -1312,8 +1379,8 @@ impl Renderer {
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
-                                right: self.config.width as i32,
-                                bottom: self.config.height as i32,
+                                right: self.panel_px.0 as i32,
+                                bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             custom_glyphs: &[],
@@ -1326,8 +1393,8 @@ impl Renderer {
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
-                                right: self.config.width as i32,
-                                bottom: self.config.height as i32,
+                                right: self.panel_px.0 as i32,
+                                bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             custom_glyphs: &[],
@@ -1342,8 +1409,8 @@ impl Renderer {
                             bounds: TextBounds {
                                 left: 0,
                                 top: clip_top,
-                                right: self.config.width as i32,
-                                bottom: self.config.height as i32,
+                                right: self.panel_px.0 as i32,
+                                bottom: self.panel_px.1 as i32,
                             },
                             default_color: TextColor::rgba(
                                 255,
@@ -1364,8 +1431,8 @@ impl Renderer {
                             bounds: TextBounds {
                                 left: 0,
                                 top: 0,
-                                right: self.config.width as i32,
-                                bottom: self.config.height as i32,
+                                right: self.panel_px.0 as i32,
+                                bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             custom_glyphs: &self.mode_glyphs,
@@ -1410,8 +1477,8 @@ impl Renderer {
                             bounds: TextBounds {
                                 left: 0,
                                 top: clip_top,
-                                right: self.config.width as i32,
-                                bottom: self.config.height as i32,
+                                right: self.panel_px.0 as i32,
+                                bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                             custom_glyphs: &self.icon_glyphs,
@@ -1446,7 +1513,7 @@ impl Renderer {
                             bounds: TextBounds {
                                 left: 0,
                                 top,
-                                right: self.config.width as i32,
+                                right: self.panel_px.0 as i32,
                                 bottom: band_bot,
                             },
                             default_color: TextColor::rgba(255, 255, 255, (140.0 * a) as u8),
@@ -1487,7 +1554,10 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.draw(0..3, 0..1);
 
-            // Text on top of the glass, same pass.
+            // Glyphon keeps panel-local coordinates. Translate its viewport,
+            // not every text area or clip bound, into the padded swapchain.
+            pass.set_viewport(self.pad_px as f32,self.pad_px as f32,self.panel_px.0 as f32,self.panel_px.1 as f32,0.0,1.0);
+            pass.set_scissor_rect(self.pad_px,self.pad_px,self.panel_px.0,self.panel_px.1);
             self.text_renderer
                 .render(&self.text_atlas, &self.viewport, &mut pass)
                 .expect("text render failed");

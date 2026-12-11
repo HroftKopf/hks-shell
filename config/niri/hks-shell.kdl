@@ -1,14 +1,16 @@
 // Niri 26.04+: client-defined V3 blur region (no forced rounded clip).
 // The legacy namespace remains available for compositors without the protocol.
 blur {
-    passes 4
-    offset 3
+    passes 2
+    offset 2.0
+    noise 0.0
+    saturation 1.0
 }
 
 layer-rule {
     match namespace="^hks-shell-continuous$"
-    // Niri's shadow follows its circular geometry, not our custom blur region.
-    // Disable it until a contour-matched client shadow is implemented.
+    // Client draws its own contour-matched shadow in a transparent margin.
+    // Do not add a circular compositor shadow or forced blur here.
     shadow { off; }
     background-effect {
         xray false

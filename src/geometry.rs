@@ -2,6 +2,8 @@
 //! approved V3 prototype: integrate a smoothstep ramp in curvature, normalize
 //! by vertical extent, anchor the extreme right/left tips. No ellipse stretch.
 pub const PLANES: usize = 128;
+/// Transparent margin for client-side shadow, in logical pixels.
+pub const SHADOW_PAD: i32 = 24;
 const STEPS: usize = 512;
 
 #[derive(Clone)]
@@ -79,14 +81,22 @@ impl Curve {
     /// Adjacent equal-width scanlines are coalesced. The viewport and intro
     /// transform are accounted for before rasterization.
     pub fn region(&self, design: (f32,f32), dest: (i32,i32), scale: (f32,f32), radius: f32) -> Vec<[i32;4]> {
+        self.region_padded(design, dest, scale, radius, 0.0)
+    }
+
+    /// Same shape in a surface with a transparent shadow margin. `pad` is
+    /// the actual physical padding converted back to design coordinates.
+    pub fn region_padded(&self, design: (f32,f32), dest: (i32,i32), scale: (f32,f32), radius: f32, pad: f32) -> Vec<[i32;4]> {
         let (w,h) = design;
         let (dw,dh) = dest;
         if dw <= 0 || dh <= 0 || w <= 0.0 || h <= 0.0 { return Vec::new(); }
         let (hw,hh,r) = self.panel(w,h,radius);
-        let sx = scale.0 * dw as f32/w;
-        let sy = scale.1 * dh as f32/h;
+        let viewport_x = dw as f32/(w+2.0*pad);
+        let viewport_y = dh as f32/(h+2.0*pad);
+        let sx = scale.0 * viewport_x;
+        let sy = scale.1 * viewport_y;
         let cx = dw as f32*0.5;
-        let cy = h*0.5*sy;
+        let cy = pad*viewport_y+h*0.5*sy;
         let mut out: Vec<[i32;4]> = Vec::new();
         for row in 0..dh {
             let y = ((row as f32-cy).abs().max((row as f32+1.0-cy).abs()))/sy;
@@ -133,6 +143,16 @@ mod tests {
                     assert!(((x as f32-w as f32/2.0).abs())<=edge+1e-3);
                 }
             }
+        }
+    }
+    #[test]
+    fn padded_region_excludes_shadow_margin() {
+        let c=Curve::new(0.56);
+        let pad=SHADOW_PAD;
+        let rects=c.region_padded((580.0,55.0),(580+2*pad,55+2*pad),(1.0,1.0),25.0,pad as f32);
+        assert!(!rects.is_empty());
+        for [x,y,w,h] in rects {
+            assert!(x>=pad && y>=pad && x+w<=580+pad && y+h<=55+pad);
         }
     }
     #[test]

@@ -41,6 +41,14 @@ highlight_strength = 0.0
 # to 0 to restore the old plain rounded rectangles. Values are size-independent.
 corner_smoothing = 0.6         # retained for compatibility with old configs
 corner_transition = 0.56       # V3 continuous curvature, outer panel
+# Independent inner stroke, without a glow.
+outline_width = 0.9
+outline_opacity = 0.35
+outline_color = "#FFFFFF"
+# Client shadow; softness is the falloff extent (logical px).
+shadow_opacity = 0.22
+shadow_softness = 12.0
+shadow_offset_y = 4.0
 corner_smoothing_row = 0.7     # selected-result plate (softer, more elongated)
 corner_smoothing_card = 0.8    # calculator card (most pronounced oval corners)
 corner_smoothing_small = 0.4   # chips, mode segments, icon tiles, caret, scrollbar

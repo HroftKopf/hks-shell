@@ -29,6 +29,9 @@ struct Uniforms {
     // x = calculator card downward growth (logical px) for tall/wrapped answers.
     extra: vec4<f32>,
     panel: vec4<f32>,
+    outline: vec4<f32>,
+    effects: vec4<f32>,
+    margin: vec4<f32>,
     planes: array<vec4<f32>, 128>,
 };
 
@@ -142,7 +145,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let csx = max(u.anim.y, 0.001);
     let csy = max(u.anim.z, 0.001);
     let cx = res.x * 0.5;
-    let p = vec2<f32>(cx + (frag.x / render_scale - cx) / csx, (frag.y / render_scale) / csy);
+    let local = (frag.xy-u.margin.xy)/render_scale;
+    let p = vec2<f32>(cx + (local.x-cx)/csx, local.y/csy);
     let half = res * 0.5;
     let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);
 
@@ -154,10 +158,19 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // Geometric anti-aliasing, not a luminous feather. Cap the old configurable
     // feather on the new path so an existing config cannot reintroduce a halo.
-    let feather = select(max(u.edge_feather, 0.5), clamp(u.edge_feather, 0.35, 0.85), u.panel.w > 0.0);
-    let coverage = 1.0 - smootherstep(-feather, feather, dist);
+    // Derivative-based AA tracks actual pixel footprint at fractional scale.
+    // Evaluate derivatives before the early return (uniform control flow).
+    let aa = max(0.5*fwidth(dist),0.0001);
+    let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0);
+    let coverage = 1.0 - smoothstep(-feather,feather,dist);
+    var shadow_alpha = 0.0;
+    if (u.panel.w > 0.0 && u.effects.y > 0.0 && coverage < 1.0) {
+        let shadow_d = sd_continuous_panel(p-half-vec2<f32>(0.0,u.effects.w));
+        let falloff = 1.0-smootherstep(0.0,max(u.effects.z,0.01),max(shadow_d,0.0));
+        shadow_alpha = falloff * u.effects.y * (1.0-coverage);
+    }
     if (coverage <= 0.0) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        return vec4<f32>(0.0,0.0,0.0,shadow_alpha*u.anim.w);
     }
 
     let inside = max(-dist, 0.0);
@@ -175,9 +188,6 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     var a = clamp(u.base_alpha * edge_material_scale + border_highlight * 0.12, 0.0, 0.65);
 
-    // A restrained inner line, not an emissive white rim. No extra alpha halo.
-    let rim = coverage * (1.0 - smootherstep(0.15, 1.0, inside));
-    rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), rim * 0.12);
 
     // Magnifier icon on the left (centered at x=28, row center y=27.5).
     let icon_center = vec2<f32>(28.0, 27.5);
@@ -393,9 +403,15 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         a = max(a, thumb_cov * 0.5);
     }
 
-    // anim.w = open-flourish opacity fade (1.0 = solid).
-    let final_alpha = a * coverage * u.anim.w;
-
-    // Premultiplied output.
-    return vec4<f32>(rgb * final_alpha, final_alpha);
+    // Coverage difference is a real inner stroke, not light added to tint.
+    // Outer AA and the inner edge both use the same distance field.
+    let inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
+    let stroke = max(coverage-inner_cov,0.0)*clamp(u.outline.a,0.0,1.0);
+    let material_alpha = a*coverage;
+    // Composite the independently opaque stroke over the glass. The stroke
+    // is already coverage-weighted, so never multiply it by coverage again.
+    let panel_alpha = stroke+material_alpha*(1.0-stroke);
+    let panel_rgb = u.outline.rgb*stroke+rgb*material_alpha*(1.0-stroke);
+    let final_alpha = panel_alpha+shadow_alpha*(1.0-panel_alpha);
+    return vec4<f32>(panel_rgb,final_alpha)*u.anim.w;
 }

@@ -206,6 +206,7 @@ struct Ui {
     blur_rects: Vec<[i32;4]>,
     blur_key: Option<[u32;9]>,
     destination: (i32,i32),
+    padding: i32,
     layer_surface: LayerSurface,
     surface_width: i32,
     surface_height: i32,
@@ -551,6 +552,8 @@ impl App {
         // Separate namespace prevents an old forced rounded blur/shadow rule
         // from overriding our client-defined shape.
         let namespace = if background_effect.is_some() { "hks-shell-continuous" } else { "hks-shell" };
+        let padding = if background_effect.is_some() {crate::geometry::SHADOW_PAD} else {0};
+        eprintln!("hks-shell: namespace={namespace}, shadow padding={padding}");
         let layer_surface = self.layer_shell.create_layer_surface(
             queue_handle,
             surface,
@@ -573,8 +576,8 @@ impl App {
         // On-screen size is design / UI_SCALE; the renderer still uses design.
         // The intro offset stretches this first frame (buffer stays design-size).
         let (dw, dh) = self.intro_offset();
-        let on_w = on_screen(width) + dw;
-        let on_h = on_screen(open_h) + dh;
+        let on_w = on_screen(width) + dw + 2*padding;
+        let on_h = on_screen(open_h) + dh + 2*padding;
         self.last_commit_wh = (on_w, on_h);
         viewport.set_destination(on_w, on_h);
 
@@ -584,7 +587,7 @@ impl App {
         let left = ((self.output_width - on_w) / 2).max(0);
         // Fixed top edge at `vertical_anchor` of the screen; the panel grows down.
         let top = ((self.output_height as f32) * self.vertical_anchor) as i32;
-        layer_surface.set_margin(top.max(0), 0, 0, left);
+        layer_surface.set_margin(top.max(0)-padding, 0, 0, left);
 
         layer_surface.commit();
 
@@ -596,6 +599,7 @@ impl App {
             blur_rects: Vec::new(),
             blur_key: None,
             destination: (on_w,on_h),
+            padding,
             layer_surface,
             surface_width: width,
             surface_height: open_h,
@@ -1454,8 +1458,9 @@ impl App {
     /// (so the caller knows whether a redraw is already coming).
     fn set_panel_height(&mut self, h: i32) -> bool {
         let (dw, dh) = self.intro_offset();
-        let on_w = on_screen(self.ui.as_ref().unwrap().surface_width) + dw;
-        let on_h = on_screen(h) + dh;
+        let padding=self.ui.as_ref().unwrap().padding;
+        let on_w = on_screen(self.ui.as_ref().unwrap().surface_width) + dw + 2*padding;
+        let on_h = on_screen(h) + dh + 2*padding;
         // Keep the design height current, but skip the actual resize when the
         // on-screen size is unchanged: the stretch spans only ~15 integer
         // widths, so most animation frames map to the same size — committing
@@ -1478,7 +1483,7 @@ impl App {
         // open stretch's smoothness comes from the sub-pixel `content_scale_x`.
         ui.layer_surface
             .set_size(on_w.max(1) as u32, on_h.max(1) as u32);
-        ui.layer_surface.set_margin(top.max(0), 0, 0, left);
+        ui.layer_surface.set_margin(top.max(0)-padding, 0, 0, left);
         ui.layer_surface.commit();
         true
     }
@@ -1599,6 +1604,23 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn geometry_animating(&self) -> bool {
+        self.ui.as_ref().and_then(|u|u.renderer.as_ref()).is_some_and(|r|r.geometry_animating())
+    }
+
+    pub fn tick_geometry(&mut self) {
+        if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()) && r.tick_geometry() {
+            self.dirty=true;
+        }
+    }
+
+    fn panel_position(&self,x:f64,y:f64)->(f32,f32) {
+        if let Some(ui)=self.ui.as_ref() && let Some(r)=ui.renderer.as_ref() && ui.background_effect.is_some() {
+            return r.panel_position(x,y,ui.destination);
+        }
+        (x as f32*UI_SCALE,y as f32*UI_SCALE)
+    }
+
     /// True if a redraw was requested since the last call (and clears it).
     pub fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
@@ -1615,6 +1637,8 @@ impl App {
                         let region = self.compositor.create_region(qh, ());
                         for &[x,y,w,h] in &rects { region.add(x,y,w,h); }
                         effect.set_blur_region(Some(&region));
+                        // Shadow margin is transparent to pointer input.
+                        ui.layer_surface.wl_surface().set_input_region(Some(&region));
                         // Commit with the next wgpu Wayland buffer, not separately.
                         region.destroy();
                         ui.blur_rects = rects;
@@ -1877,7 +1901,7 @@ impl LayerShellHandler for App {
                 renderer.resize(w as u32, h as u32);
             }
             // Viewport maps the design-space buffer down to the on-screen size.
-            ui.destination = ((on_screen(w) + dw).max(1), (on_screen(h) + dh).max(1));
+            ui.destination = ((on_screen(w) + dw + 2*ui.padding).max(1), (on_screen(h) + dh + 2*ui.padding).max(1));
             ui.viewport.set_destination(ui.destination.0, ui.destination.1);
         }
         self.refresh(); // sets the dirty flag; one coalesced present per loop
@@ -1996,23 +2020,20 @@ impl PointerHandler for App {
                 // the cursor shape) and pick the right cursor for where it is.
                 PointerEventKind::Enter { serial } => {
                     self.pointer_serial = *serial;
-                    let dx = event.position.0 as f32 * UI_SCALE;
-                    let dy = event.position.1 as f32 * UI_SCALE;
+                    let (dx,dy) = self.panel_position(event.position.0,event.position.1);
                     self.cursor_is_pointer = !self.point_is_clickable(dx, dy);
                     self.update_cursor(dx, dy);
                 }
                 // Left click: coords are on-screen logical → design space ×UI_SCALE.
                 PointerEventKind::Press { button, serial, .. } if *button == 0x110 => {
                     self.pointer_serial = *serial;
-                    let dx = event.position.0 as f32 * UI_SCALE;
-                    let dy = event.position.1 as f32 * UI_SCALE;
+                    let (dx,dy) = self.panel_position(event.position.0,event.position.1);
                     self.handle_click(dx, dy);
                     return;
                 }
                 // Track the pointer for the copy-button hover + cursor + row hover.
                 PointerEventKind::Motion { .. } => {
-                    let dx = event.position.0 as f32 * UI_SCALE;
-                    let dy = event.position.1 as f32 * UI_SCALE;
+                    let (dx,dy) = self.panel_position(event.position.0,event.position.1);
                     self.update_copy_hover(Some((dx, dy)));
                     self.update_cursor(dx, dy);
                     self.update_hovered_row(Some((dx, dy)));

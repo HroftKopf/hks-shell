@@ -131,6 +131,7 @@ fn main() {
             || app.panel_animating()
             || app.reveal_animating()
             || app.ui_intro_animating()
+            || app.geometry_animating()
         {
             remaining = remaining.min(Duration::from_millis(2));
         }
@@ -164,6 +165,7 @@ fn main() {
         app.tick_panel();
         app.tick_reveal();
         app.tick_intro();
+        app.tick_geometry();
 
         // Drain toggle requests. Only a connection that actually sends the
         // toggle message counts: `ipc::try_become_daemon` probes liveness with a
