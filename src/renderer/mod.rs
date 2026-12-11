@@ -271,6 +271,10 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     uniforms_dirty: std::cell::Cell<bool>,
+    row_shape_key: Option<(u32,bool,bool,Vec<String>,Vec<String>)>,
+    hint_shape_key: Option<(u32,Vec<String>,Vec<String>)>,
+    input_shape_key: Option<String>,
+    chip_shape_key: Option<String>,
     bind_group: wgpu::BindGroup,
     params: GlassParams,
     curve: crate::geometry::Curve,
@@ -660,6 +664,7 @@ impl Renderer {
             pipeline,
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(false),
+            row_shape_key:None,hint_shape_key:None,input_shape_key:None,chip_shape_key:None,
             bind_group,
             params,
             curve,
@@ -777,21 +782,27 @@ impl Renderer {
         // panel would leave `shape_until_scroll` clipping the lower rows' text.
         let lw = self.context.logical.0 as f32;
         let bh = (titles.len() as f32 + 1.0) * ROW_H;
-        self.results_buffer.set_size(Some(lw), Some(bh));
-        self.subs_buffer.set_size(Some(lw), Some(bh));
-        self.results_buffer.set_metrics(Metrics::new(font, ROW_H));
-        // One physical line per row: long clipboard entries must not soft-wrap
-        // onto a second line (they're clipped at the row's right edge instead).
-        self.results_buffer
-            .set_wrap(glyphon::cosmic_text::Wrap::None);
-        self.results_buffer
-            .set_text(&titles.join("\n"), &attrs, Shaping::Advanced, None);
-        self.results_buffer
-            .shape_until_scroll(&mut self.font_system, false);
-        self.subs_buffer
-            .set_text(&subtitles.join("\n"), &attrs, Shaping::Advanced, None);
-        self.subs_buffer
-            .shape_until_scroll(&mut self.font_system, false);
+        let width=self.context.logical.0;
+        let changed=!self.row_shape_key.as_ref().is_some_and(|(w,c,e,t,s)|
+            *w==width && *c==compact && *e==emphasize && t.as_slice()==titles && s.as_slice()==subtitles);
+        if changed {
+            self.results_buffer.set_size(Some(lw), Some(bh));
+            self.subs_buffer.set_size(Some(lw), Some(bh));
+            self.results_buffer.set_metrics(Metrics::new(font, ROW_H));
+            // One physical line per row: long clipboard entries must not soft-wrap
+            // onto a second line (they're clipped at the row's right edge instead).
+            self.results_buffer
+                .set_wrap(glyphon::cosmic_text::Wrap::None);
+            self.results_buffer
+                .set_text(&titles.join("\n"), &attrs, Shaping::Advanced, None);
+            self.results_buffer
+                .shape_until_scroll(&mut self.font_system, false);
+            self.subs_buffer
+                .set_text(&subtitles.join("\n"), &attrs, Shaping::Advanced, None);
+            self.subs_buffer
+                .shape_until_scroll(&mut self.font_system, false);
+            self.row_shape_key=Some((width,compact,emphasize,titles.to_vec(),subtitles.to_vec()));
+        }
 
         // Empty-state rows carry no icon tile — just the message at the left pad.
         self.results_left = if emphasize { 26.0 } else { RESULT_LEFT };
@@ -861,14 +872,17 @@ impl Renderer {
         } else {
             TextColor::rgba(255, 255, 255, 255)
         };
-        self.text_buffer.set_text(
-            text,
-            &Attrs::new().family(Family::Name("Inter")),
-            Shaping::Advanced,
-            None,
-        );
-        self.text_buffer
-            .shape_until_scroll(&mut self.font_system, false);
+        if self.input_shape_key.as_deref()!=Some(text) {
+            self.text_buffer.set_text(
+                text,
+                &Attrs::new().family(Family::Name("Inter")),
+                Shaping::Advanced,
+                None,
+            );
+            self.text_buffer
+                .shape_until_scroll(&mut self.font_system, false);
+            self.input_shape_key=Some(text.to_owned());
+        }
 
         // glyphon treats TextArea.left as PHYSICAL px (it doesn't scale `left`),
         // so the text sits at TEXT_LEFT / self.render_scale in the shader's logical
@@ -923,14 +937,17 @@ impl Renderer {
     /// Set the mode chip: `label` (scope name) + its fixed `width` (logical px).
     /// Derives the centered chip-text position and the input's left edge.
     pub fn set_chip(&mut self, label: &str, width: f32) {
-        self.chip_buffer.set_text(
-            label,
-            &Attrs::new().family(Family::Name("Inter")),
-            Shaping::Advanced,
-            None,
-        );
-        self.chip_buffer
-            .shape_until_scroll(&mut self.font_system, false);
+        if self.chip_shape_key.as_deref()!=Some(label) {
+            self.chip_buffer.set_text(
+                label,
+                &Attrs::new().family(Family::Name("Inter")),
+                Shaping::Advanced,
+                None,
+            );
+            self.chip_buffer
+                .shape_until_scroll(&mut self.font_system, false);
+            self.chip_shape_key=Some(label.to_owned());
+        }
         let text_w = self
             .chip_buffer
             .layout_runs()
@@ -964,6 +981,8 @@ impl Renderer {
         // hints get clipped by the buffer height while the panel is short.
         let lw = self.context.logical.0 as f32;
         let bh = (hints.len() as f32 + 1.0) * ROW_H;
+        let width=self.context.logical.0;
+        if self.hint_shape_key.as_ref().is_some_and(|(w,h,s)|*w==width && h.as_slice()==hints && s.as_slice()==sel_hints) {return;}
         self.hint_buffer.set_size(Some(lw), Some(bh));
         self.sel_hint_buffer.set_size(Some(lw), Some(bh));
         self.hint_buffer
@@ -974,6 +993,7 @@ impl Renderer {
             .set_text(&sel_hints.join("\n"), &attrs, Shaping::Advanced, align);
         self.sel_hint_buffer
             .shape_until_scroll(&mut self.font_system, false);
+        self.hint_shape_key=Some((width,hints.to_vec(),sel_hints.to_vec()));
     }
 
     /// Set the big calculator answer drawn over the first result row (`None`
@@ -1070,6 +1090,7 @@ impl Renderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
+        let _resize=crate::perf::span(crate::perf::Stage::Resize);
         if width == 0 || height == 0 {
             return;
         }
@@ -1082,6 +1103,7 @@ impl Renderer {
             return;
         }
         let height_changed = self.context.logical.1 != height;
+        let width_changed = self.context.logical.0 != width;
         self.context=next;
         self.panel_px = (pw,ph);
         if height_changed && self.continuous && self.params.corner_transition > 0.0 {
@@ -1090,24 +1112,17 @@ impl Renderer {
         self.config.width = pw + 2*self.pad_px;
         self.config.height = ph + 2*self.pad_px;
         self.surface.configure(&self.device, &self.config);
-        self.text_buffer
-            .set_size(Some(width as f32), Some(height as f32));
-        self.results_buffer
-            .set_size(Some(width as f32), Some(height as f32));
-        self.subs_buffer
-            .set_size(Some(width as f32), Some(height as f32));
-        self.icon_anchor
-            .set_size(Some(width as f32), Some(height as f32));
-        self.answer_buffer
-            .set_size(Some(width as f32), Some(height as f32));
-        // Without this the hint buffer keeps the collapsed-bar height and only
-        // ever shapes its first line, so only the top row shows a hint.
-        self.hint_buffer
-            .set_size(Some(width as f32), Some(height as f32));
-        self.sel_hint_buffer
-            .set_size(Some(width as f32), Some(height as f32));
-        // Mode-icon positions depend on the surface width.
-        self.rebuild_mode_glyphs();
+        // Full-row buffers are sized by set_results/set_hints, never by the
+        // animated surface height. Re-shape only when their logical width changes.
+        if width_changed {
+            self.row_shape_key=None;
+            self.hint_shape_key=None;
+            self.input_shape_key=None;
+            self.chip_shape_key=None;
+            self.text_buffer.set_size(Some(width as f32),Some(BAR_H as f32));
+            self.icon_anchor.set_size(Some(width as f32),Some(height as f32));
+            self.rebuild_mode_glyphs();
+        }
         self.write_uniforms();
     }
 
@@ -1318,6 +1333,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self) -> bool {
+        let acquire=crate::perf::span(crate::perf::Stage::Acquire);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -1328,11 +1344,13 @@ impl Renderer {
             _ => return false,
         };
 
-        self.flush_uniforms();
+        drop(acquire);
+        {let _uniforms=crate::perf::span(crate::perf::Stage::Uniforms);self.flush_uniforms();}
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
+        let glyphs=crate::perf::span(crate::perf::Stage::Glyphs);
         // Prepare text for this frame.
         self.viewport.update(
             &self.queue,
@@ -1587,6 +1605,8 @@ impl Renderer {
                 |req| icon_cache.rasterize(req),
             )
             .expect("text prepare failed");
+        drop(glyphs);
+        let encode=crate::perf::span(crate::perf::Stage::Encode);
 
         let mut encoder = self
             .device
@@ -1631,8 +1651,10 @@ impl Renderer {
             }
         }
 
-        self.queue.submit(Some(encoder.finish()));
-        self.queue.present(frame);
+        let commands=encoder.finish();
+        drop(encode);
+        {let _submit=crate::perf::span(crate::perf::Stage::Submit);self.queue.submit(Some(commands));}
+        {let _present=crate::perf::span(crate::perf::Stage::Present);self.queue.present(frame);}
         self.text_atlas.trim();
         true
     }

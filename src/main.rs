@@ -1,5 +1,6 @@
 mod app;
 mod animation;
+mod perf;
 mod window;
 mod clipboard;
 mod config;
@@ -176,6 +177,7 @@ fn main() {
         }
 
         if last_frame.elapsed() >= frame {
+            crate::perf::report_if_idle();
             last_frame = Instant::now();
             app.reload_config_if_changed();
             app.flush_usage();
@@ -190,4 +192,4 @@ fn main() {
             app.flush_render(&queue_handle);
         }
     }
-}
+    crate::perf::report();

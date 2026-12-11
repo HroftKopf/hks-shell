@@ -1617,6 +1617,7 @@ impl App {
 
     /// Present one frame now (vsync-paced by the renderer's Fifo present).
     pub fn flush_render(&mut self, qh: &QueueHandle<Self>) {
+        let _frame=crate::perf::span(crate::perf::Stage::Frame);
         if let Some(ui) = self.ui.as_mut() && let Some(r) = ui.renderer.as_mut() {
             if let Some(scale)=self.preferred_scale && r.set_render_scale(scale) {
                 ui.blur_key=None;
@@ -1626,6 +1627,7 @@ impl App {
             if let Some(effect) = &ui.background_effect {
                 let key = r.blur_geometry_key(ui.destination);
                 if ui.blur_key != Some(key) {
+                    let _blur=crate::perf::span(crate::perf::Stage::Blur);
                     let rects = r.blur_region(ui.destination);
                     if rects != ui.blur_rects {
                         let region = self.compositor.create_region(qh, ());
@@ -1646,6 +1648,7 @@ impl App {
 
     /// Push the current query + results to the renderer and redraw.
     fn refresh(&mut self) {
+        let _refresh=crate::perf::span(crate::perf::Stage::Refresh);
         let Some(surface_height) = self.ui.as_ref().map(|ui| ui.surface_height) else {
             return;
         };
@@ -1875,6 +1878,7 @@ impl LayerShellHandler for App {
         _configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        let _configure=crate::perf::span(crate::perf::Stage::Configure);
         // Diagnostic (2.2.1): log the ordering of the first configure vs the
         // first preferred_scale, so we know whether the scale is known by the
         // time the renderer is created — without relying on it as an invariant.

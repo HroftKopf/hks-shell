@@ -141,3 +141,13 @@ panel uniform slots. Group-composite uniforms remain per draw. Existing
 launcher easing functions move unchanged to the animation module; panel,
 selection and mode progress share the normalized helper, but legacy scroll
 and per-feature track ownership remain. No visual or compile validation here.
+
+## Thirteenth increment: launcher CPU profiling and shaping reuse
+
+Set HKS_PROFILE=1 before starting the launcher daemon. Bounded samples collect
+configure, resize, refresh, blur, surface acquisition, uniforms, Glyphon,
+encoding, submission and present durations. Reports after idle (or shutdown)
+are CPU wall times, not GPU timestamps or compositor FPS. Animated height no
+longer resizes full-row shaping buffers; unchanged input, chip, rows and hints
+reuse their shaped buffers. Selection and icon placement remain live. Swapchain
+resize and compositor blur semantics remain unchanged pending measurements.
