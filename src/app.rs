@@ -47,7 +47,7 @@ use wayland_protocols::ext::background_effect::v1::client::{
 use wayland_client::{WEnum, protocol::wl_region};
 
 use crate::config::Config;
-use crate::renderer::{BAR_H, GlassParams, IconCache, RESULTS_TOP, ROW_H, Renderer};
+use crate::renderer::{BAR_H, GlassParams, IconCache, RESULTS_TOP, ROW_H, SCROLLBAR_BOTTOM_PAD, Renderer};
 use crate::search::{Action, Mode, ResultSource, Scope, Search, SearchRequest, SearchResult};
 
 /// Max result rows shown (scroll comes later).
@@ -936,16 +936,24 @@ impl App {
         }
     }
 
+    /// Use the committed visible height once settled, rather than assuming
+    /// the requested height and the current renderer extent are identical.
+    fn scroll_view_height(&self)->f32{
+        if self.collapsing {return self.panel_from.max(self.panel_to);}
+        let target=self.target_height() as f32;
+        if self.panel_animating(){return target;}
+        self.ui.as_ref().map_or(target,|ui|target.min(ui.surface_height as f32).min(self.panel_h))
+    }
     /// Maximum scroll offset in logical px (0 when everything fits).
     fn max_scroll_px(&self) -> f32 {
-        result_scroll_limit(self.results.len(),self.target_height() as f32)
+        result_scroll_limit(self.results.len(),self.scroll_view_height())
     }
 
     /// Snap the scroll target (row-aligned) so `selected` is fully visible.
     fn scroll_into_view(&mut self) {
         let sel_top = self.selected as f32 * ROW_H;
         let sel_bottom = sel_top + ROW_H;
-        let visible=result_viewport_height(self.target_height() as f32);
+        let visible=result_viewport_height(self.scroll_view_height());
         let view_bottom = self.scroll_target + visible;
         if sel_top < self.scroll_target {
             self.scroll_target = sel_top;
@@ -1245,7 +1253,7 @@ impl App {
         let track_top=if self.results.first().is_some_and(|r|r.source==ResultSource::Calculator){
             RESULTS_TOP+ROW_H+12.0
         }else{RESULTS_TOP};
-        let track_bottom=h as f32-16.0;
+        let track_bottom=h as f32-SCROLLBAR_BOTTOM_PAD;
         if track_bottom<=track_top{return None;}
         let max=self.max_scroll_px();
         let (thumb_top,thumb_h)=scrollbar_geometry(self.results.len(),h,track_top,self.scroll_px,max);
@@ -1262,13 +1270,16 @@ impl App {
     fn begin_scrollbar_drag(&mut self,x:f32,y:f32)->bool{
         if !self.over_scrollbar(x,y){return false;}
         let Some((_,_,top,height,_))=self.scrollbar_metrics() else{return false;};
-        let anchor=if y>=top && y<=top+height {(y-top)/height}else{0.5};
+        let on_thumb=y>=top && y<=top+height;
+        let anchor=if on_thumb {(y-top)/height}else{0.5};
         self.scrollbar_drag=Some(anchor);
         self.scroll_target=self.scroll_px;
         self.scroll_tick_at=None;
         self.update_hovered_row(None);
         self.update_copy_hover(None);
-        self.drag_scrollbar(y);
+        // A press on an existing thumb must not move the list. Only a
+        // track click or actual drag motion changes its position.
+        if !on_thumb{self.drag_scrollbar(y);}
         true
     }
     fn drag_scrollbar(&mut self,y:f32){
@@ -1837,7 +1848,7 @@ impl App {
         let Some(surface_height)=self.ui.as_ref().map(|ui|ui.surface_height) else {return;};
         let rows=if self.collapsing {&self.render_rows} else {&self.results};
         let total=rows.len();
-        let scroll_height=if self.collapsing {self.panel_from.max(self.panel_to)}else{self.target_height() as f32};
+        let scroll_height=self.scroll_view_height();
         let max_scroll=result_scroll_limit(total,scroll_height);
         self.scroll_px=self.scroll_px.clamp(0.0,max_scroll);
         self.scroll_target=self.scroll_target.clamp(0.0,max_scroll);
@@ -1880,7 +1891,7 @@ impl App {
         } else {
             self.results.len()
         };
-        let scroll_height=if self.collapsing {self.panel_from.max(self.panel_to)}else{self.target_height() as f32};
+        let scroll_height=self.scroll_view_height();
         let max_scroll = result_scroll_limit(row_count,scroll_height);
         self.scroll_px = self.scroll_px.clamp(0.0, max_scroll);
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
@@ -2097,7 +2108,13 @@ fn result_scroll_limit(total:usize,panel_height:f32)->f32{
 fn scrollbar_offset(y:f32,anchor:f32,top:f32,bottom:f32,thumb_h:f32,max:f32)->f32{
     let travel=bottom-top-thumb_h;
     if travel<=0.0 || max<=0.0{return 0.0;}
-    ((y-anchor.clamp(0.0,1.0)*thumb_h-top)/travel).clamp(0.0,1.0)*max
+    let pos=y-anchor.clamp(0.0,1.0)*thumb_h-top;
+    // The last few pointer pixels can represent a full row or more.
+    // Reserve a small endpoint capture zone and map the rest monotonically.
+    let snap=(ROW_H*1.25*travel/max).clamp(3.0,12.0).min(travel*0.1);
+    if pos<=snap{return 0.0;}
+    if pos>=travel-snap{return max;}
+    (pos/travel).clamp(0.0,1.0)*max
 }
 
 #[cfg(test)]
@@ -2118,12 +2135,26 @@ mod scrollbar_drag_tests{
                 let last_bottom=RESULTS_TOP+total as f32*ROW_H-max;
                 assert!((last_bottom-(height-RESULTS_END_PAD)).abs()<0.01);
                 let (top,thumb)=scrollbar_geometry(total,height as i32,RESULTS_TOP,max,max);
-                assert!((top+thumb-(height-16.0)).abs()<0.01);
-                assert!((scrollbar_offset(top+thumb*0.5,0.5,RESULTS_TOP,height-16.0,thumb,max)-max).abs()<0.01);
+                assert!((top+thumb-(height-SCROLLBAR_BOTTOM_PAD)).abs()<0.01);
+                assert!((scrollbar_offset(top+thumb*0.5,0.5,RESULTS_TOP,height-SCROLLBAR_BOTTOM_PAD,thumb,max)-max).abs()<0.01);
             }
         }
         assert_eq!(result_scroll_limit(10,RESULTS_TOP+10.0*ROW_H+RESULTS_END_PAD),0.0);
         assert!(result_scroll_limit(5,260.0)>0.0);
+    }
+    #[test]
+    fn rounded_corner_endpoint_captures_last_row(){
+        let panel=607.0;
+        let total=150;
+        let max=result_scroll_limit(total,panel);
+        let bottom=panel-SCROLLBAR_BOTTOM_PAD;
+        let (top,thumb)=scrollbar_geometry(total,panel as i32,RESULTS_TOP,max,max);
+        for anchor in [0.0_f32,0.25,0.5,1.0]{
+            let y=top+anchor*thumb-2.5;
+            assert_eq!(scrollbar_offset(y,anchor,RESULTS_TOP,bottom,thumb,max),max);
+        }
+        let last_bottom=RESULTS_TOP+total as f32*ROW_H-max;
+        assert!((last_bottom-(panel-RESULTS_END_PAD)).abs()<0.001);
     }
     #[test]
     fn grabbing_thumb_does_not_jump(){
@@ -2131,7 +2162,7 @@ mod scrollbar_drag_tests{
         let scroll=370.0;
         let (top,height)=scrollbar_geometry(MAX_ROWS+20,500,RESULTS_TOP,scroll,max);
         for anchor in [0.0_f32,0.25,0.5,1.0]{
-            let next=scrollbar_offset(top+anchor*height,anchor,RESULTS_TOP,484.0,height,max);
+            let next=scrollbar_offset(top+anchor*height,anchor,RESULTS_TOP,500.0-SCROLLBAR_BOTTOM_PAD,height,max);
             assert!((next-scroll).abs()<0.001);
         }
     }
@@ -2139,7 +2170,7 @@ mod scrollbar_drag_tests{
 
 fn scrollbar_geometry(total:usize,surface_height:i32,track_top:f32,scroll_px:f32,max_scroll:f32)->(f32,f32) {
     if total==0 || max_scroll<=0.0 {return (0.0,0.0);}
-    let track_h=surface_height as f32-16.0-track_top;
+    let track_h=surface_height as f32-SCROLLBAR_BOTTOM_PAD-track_top;
     if track_h<=0.0{return (0.0,0.0);}
     let content=total as f32*ROW_H;
     let visible=(content-max_scroll).clamp(0.0,content);

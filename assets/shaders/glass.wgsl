@@ -517,10 +517,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Scrollbar on the right edge: a faint full-height track plus a brighter
     // rounded thumb (hidden when the list fits). RESULTS_TOP = 58.
-    if (u.scrollbar_height > 0.5 && res.y-16.0 > u.misc.z) {
+    if (u.scrollbar_height > 0.5 && res.y-32.0 > u.misc.z) {
         let sb_x = res.x - 8.0;
         let track_top = u.misc.z;
-        let track_bot = res.y - 16.0;
+        let track_bot = res.y - 32.0;
         let track_c = vec2<f32>(sb_x, (track_top + track_bot) * 0.5);
         let track_d = sd_control(p-track_c,6u);
         let track_cov = (1.0 - smootherstep(-0.75, 0.75, track_d)) * coverage;

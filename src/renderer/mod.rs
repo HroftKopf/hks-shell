@@ -88,6 +88,8 @@ const CALC_EXPR_FONT: f32 = 11.5; // small "expr =" line above the answer
 const CALC_LEFT: f32 = 34.0; // calc field text left pad (no row icon)
 const RESULT_LEFT: f32 = 69.6; // name start (tile-left + tile + gap), +3px right
 pub const RESULTS_TOP: f32 = BAR_H + 7.0; // results top padding
+// Keep the full scrollbar inside the straight side, above the 27px corner.
+pub const SCROLLBAR_BOTTOM_PAD:f32=32.0;
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
 const NAME_DY: f32 = 13.0;
 const ICON_LEFT: f32 = 20.0; // icon tile left
@@ -253,7 +255,7 @@ impl Uniforms {
             (row_w,54.0+calc_grow.max(0.0),18.0,params.corner_smoothing_card),
             (34.0,34.0,12.0,small),
             (34.0,34.0,12.0,small),
-            (3.0,(h-16.0-sb_track_top).max(0.002),1.5,small),
+            (3.0,(h-SCROLLBAR_BOTTOM_PAD-sb_track_top).max(0.002),1.5,small),
             (5.0,(scrollbar_height-2.0).max(0.002),2.5,small),
         ];
         let mut shape_rects=[[0.0;4];8];
