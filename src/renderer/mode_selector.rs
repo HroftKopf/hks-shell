@@ -2,68 +2,69 @@
 //! Keep the constants and distance law in glass.wgsl in sync.
 use crate::geometry::Curve;
 pub const HEIGHT: f32 = 54.0;
-pub const DURATION: f32 = 0.215;
+pub const DURATION: f32 = 0.717;
 pub const BLUR_LEVELS:u8=6;
 
 fn smooth(a:f32,b:f32,x:f32)->f32 {
     let t=((x-a)/(b-a)).clamp(0.0,1.0); t*t*(3.0-2.0*t)
 }
 pub fn unit(w:f32)->f32 {(w/580.0).clamp(0.0,1.0)}
-// Reference-derived tracks, normalized to the 215 ms target. The original
+// Reference-derived tracks, normalized to the 717 ms target. The original
 // recording contains repeated frames and camera motion; these are fitted
 // approximations, not exact measurements. The three lobes move independently.
+// Monotone cubic Hermite tracks with shared tangents: no stops at interior knots.
 fn track_width(p:f32)->f32 {
-    if p<=0.15 {return 0.0+(20.0)*smooth(0.0,0.15,p);}
-    if p<=0.3 {return 20.0+(106.0)*smooth(0.15,0.3,p);}
-    if p<=0.43 {return 126.0+(76.0)*smooth(0.3,0.43,p);}
-    if p<=0.55 {return 202.0+(2.0)*smooth(0.43,0.55,p);}
-    if p<=0.74 {return 204.0+(-18.0)*smooth(0.55,0.74,p);}
-    if p<=1.0 {return 186.0+(0.0)*smooth(0.74,1.0,p);}
+    if p<=0.15 {let u=((p-0.0)/0.15).clamp(0.0,1.0);return 0.0+u*(0.0+u*(26.3492063+u*-6.3492063));}
+    if p<=0.3 {let u=((p-0.15)/0.15).clamp(0.0,1.0);return 20.0+u*(33.6507937+u*(154.932992+u*-82.5837857));}
+    if p<=0.43 {let u=((p-0.3)/0.13).clamp(0.0,1.0);return 126.0+u*(82.9966979+u*(57.8457866+u*-64.8424845));}
+    if p<=0.55 {let u=((p-0.43)/0.12).clamp(0.0,1.0);return 202.0+u*(3.8407547+u*(-1.6815093+u*-0.1592453));}
+    if p<=0.74 {let u=((p-0.55)/0.19).clamp(0.0,1.0);return 204.0+u*(0.0+u*(-54.0+u*36.0));}
+    if p<=1.0 {let u=((p-0.74)/0.26).clamp(0.0,1.0);return 186.0+u*(0.0+u*(0.0+u*0.0));}
     186.0
 }
 fn track_x0(p:f32)->f32 {
-    if p<=0.15 {return -107.0+(-3.0)*smooth(0.0,0.15,p);}
-    if p<=0.3 {return -110.0+(-29.0)*smooth(0.15,0.3,p);}
-    if p<=0.43 {return -139.0+(-16.0)*smooth(0.3,0.43,p);}
-    if p<=0.55 {return -155.0+(1.0)*smooth(0.43,0.55,p);}
-    if p<=0.68 {return -154.0+(4.0)*smooth(0.55,0.68,p);}
-    if p<=0.83 {return -150.0+(-2.0)*smooth(0.68,0.83,p);}
-    if p<=1.0 {return -152.0+(1.0)*smooth(0.83,1.0,p);}
+    if p<=0.15 {let u=((p-0.0)/0.15).clamp(0.0,1.0);return -107.0+u*(0.0+u*(-3.5625+u*0.5625));}
+    if p<=0.3 {let u=((p-0.15)/0.15).clamp(0.0,1.0);return -110.0+u*(-5.4375+u*(-53.6828673+u*30.1203673));}
+    if p<=0.43 {let u=((p-0.3)/0.13).clamp(0.0,1.0);return -139.0+u*(-19.4498484+u*(-9.1003033+u*12.5501516));}
+    if p<=0.55 {let u=((p-0.43)/0.12).clamp(0.0,1.0);return -155.0+u*(0.0+u*(1.4381779+u*-0.4381779));}
+    if p<=0.68 {let u=((p-0.55)/0.13).clamp(0.0,1.0);return -154.0+u*(1.691974+u*(8.6160521+u*-6.308026));}
+    if p<=0.83 {let u=((p-0.68)/0.15).clamp(0.0,1.0);return -150.0+u*(0.0+u*(-6.0+u*4.0));}
+    if p<=1.0 {let u=((p-0.83)/0.17).clamp(0.0,1.0);return -152.0+u*(0.0+u*(3.0+u*-2.0));}
     -151.0
 }
 fn track_x1(p:f32)->f32 {
-    if p<=0.15 {return -65.0+(-3.0)*smooth(0.0,0.15,p);}
-    if p<=0.3 {return -68.0+(-29.0)*smooth(0.15,0.3,p);}
-    if p<=0.43 {return -97.0+(-6.0)*smooth(0.3,0.43,p);}
-    if p<=0.55 {return -103.0+(8.0)*smooth(0.43,0.55,p);}
-    if p<=0.66 {return -95.0+(14.0)*smooth(0.55,0.66,p);}
-    if p<=0.76 {return -81.0+(-4.0)*smooth(0.66,0.76,p);}
-    if p<=0.89 {return -85.0+(-6.0)*smooth(0.76,0.89,p);}
-    if p<=1.0 {return -91.0+(2.0)*smooth(0.89,1.0,p);}
+    if p<=0.15 {let u=((p-0.0)/0.15).clamp(0.0,1.0);return -65.0+u*(0.0+u*(-3.5625+u*0.5625));}
+    if p<=0.3 {let u=((p-0.15)/0.15).clamp(0.0,1.0);return -68.0+u*(-5.4375+u*(-65.1084682+u*41.5459682));}
+    if p<=0.43 {let u=((p-0.3)/0.13).clamp(0.0,1.0);return -97.0+u*(-9.5476609+u*(1.0953218+u*2.4523391));}
+    if p<=0.55 {let u=((p-0.43)/0.12).clamp(0.0,1.0);return -103.0+u*(0.0+u*(13.4522293+u*-5.4522293));}
+    if p<=0.66 {let u=((p-0.55)/0.11).clamp(0.0,1.0);return -95.0+u*(9.6687898+u*(22.6624204+u*-18.3312102));}
+    if p<=0.76 {let u=((p-0.66)/0.1).clamp(0.0,1.0);return -81.0+u*(0.0+u*(-7.7275542+u*3.7275542));}
+    if p<=0.89 {let u=((p-0.76)/0.13).clamp(0.0,1.0);return -85.0+u*(-5.5541796+u*(-6.8916409+u*6.4458204));}
+    if p<=1.0 {let u=((p-0.89)/0.11).clamp(0.0,1.0);return -91.0+u*(0.0+u*(6.0+u*-4.0));}
     -89.0
 }
 fn track_x2(p:f32)->f32 {
-    if p<=0.15 {return -27.0+(-3.0)*smooth(0.0,0.15,p);}
-    if p<=0.3 {return -30.0+(-20.0)*smooth(0.15,0.3,p);}
-    if p<=0.43 {return -50.0+(-1.0)*smooth(0.3,0.43,p);}
-    if p<=0.55 {return -51.0+(9.0)*smooth(0.43,0.55,p);}
-    if p<=0.7 {return -42.0+(24.0)*smooth(0.55,0.7,p);}
-    if p<=0.81 {return -18.0+(-3.0)*smooth(0.7,0.81,p);}
-    if p<=0.92 {return -21.0+(-8.0)*smooth(0.81,0.92,p);}
-    if p<=1.0 {return -29.0+(2.0)*smooth(0.92,1.0,p);}
+    if p<=0.15 {let u=((p-0.0)/0.15).clamp(0.0,1.0);return -27.0+u*(0.0+u*(-3.7826087+u*0.7826087));}
+    if p<=0.3 {let u=((p-0.15)/0.15).clamp(0.0,1.0);return -30.0+u*(-5.2173913+u*(-47.4287189+u*32.6461102));}
+    if p<=0.43 {let u=((p-0.3)/0.13).clamp(0.0,1.0);return -50.0+u*(-1.851632+u*(0.7032641+u*0.148368));}
+    if p<=0.55 {let u=((p-0.43)/0.12).clamp(0.0,1.0);return -51.0+u*(0.0+u*(14.9066874+u*-5.9066874));}
+    if p<=0.7 {let u=((p-0.55)/0.15).clamp(0.0,1.0);return -42.0+u*(15.1166407+u*(41.7667185+u*-32.8833593));}
+    if p<=0.81 {let u=((p-0.7)/0.11).clamp(0.0,1.0);return -18.0+u*(0.0+u*(-4.6363636+u*1.6363636));}
+    if p<=0.92 {let u=((p-0.81)/0.11).clamp(0.0,1.0);return -21.0+u*(-4.3636364+u*(-15.2727273+u*11.6363636));}
+    if p<=1.0 {let u=((p-0.92)/0.08).clamp(0.0,1.0);return -29.0+u*(0.0+u*(6.0+u*-4.0));}
     -27.0
 }
 fn track_rad1(p:f32)->f32 {
-    if p<=0.38 {return 20.0+(1.0)*smooth(0.0,0.38,p);}
-    if p<=0.58 {return 21.0+(5.5)*smooth(0.38,0.58,p);}
-    if p<=1.0 {return 26.5+(0.0)*smooth(0.58,1.0,p);}
+    if p<=0.38 {let u=((p-0.0)/0.38).clamp(0.0,1.0);return 20.0+u*(0.0+u*(1.0042805+u*-0.0042805));}
+    if p<=0.58 {let u=((p-0.38)/0.2).clamp(0.0,1.0);return 21.0+u*(1.0503787+u*(14.3992427+u*-9.9496213));}
+    if p<=1.0 {let u=((p-0.58)/0.42).clamp(0.0,1.0);return 26.5+u*(0.0+u*(0.0+u*0.0));}
     26.5
 }
 fn track_rad2(p:f32)->f32 {
-    if p<=0.38 {return 17.0+(1.0)*smooth(0.0,0.38,p);}
-    if p<=0.58 {return 18.0+(5.0)*smooth(0.38,0.58,p);}
-    if p<=0.72 {return 23.0+(3.5)*smooth(0.58,0.72,p);}
-    if p<=1.0 {return 26.5+(0.0)*smooth(0.72,1.0,p);}
+    if p<=0.38 {let u=((p-0.0)/0.38).clamp(0.0,1.0);return 17.0+u*(0.0+u*(1.0250896+u*-0.0250896));}
+    if p<=0.58 {let u=((p-0.38)/0.2).clamp(0.0,1.0);return 18.0+u*(1.0394265+u*(7.921147+u*-3.9605735));}
+    if p<=0.72 {let u=((p-0.58)/0.14).clamp(0.0,1.0);return 23.0+u*(3.5+u*(3.5+u*-3.5));}
+    if p<=1.0 {let u=((p-0.72)/0.28).clamp(0.0,1.0);return 26.5+u*(0.0+u*(0.0+u*0.0));}
     26.5
 }
 

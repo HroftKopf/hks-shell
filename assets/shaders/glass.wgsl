@@ -127,57 +127,57 @@ fn liquid_union(a:f32,b:f32,k:f32)->f32 {
 }
 // Same logical geometry as renderer/mode_selector.rs.
 fn track_width(t:f32)->f32 {
-    if t<=0.15 {return mix(0.0,20.0,smoothstep(0.0,0.15,t));}
-    if t<=0.3 {return mix(20.0,126.0,smoothstep(0.15,0.3,t));}
-    if t<=0.43 {return mix(126.0,202.0,smoothstep(0.3,0.43,t));}
-    if t<=0.55 {return mix(202.0,204.0,smoothstep(0.43,0.55,t));}
-    if t<=0.74 {return mix(204.0,186.0,smoothstep(0.55,0.74,t));}
-    if t<=1.0 {return mix(186.0,186.0,smoothstep(0.74,1.0,t));}
+    if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return 0.0+q*(0.0+q*(26.3492063+q*-6.3492063));}
+    if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return 20.0+q*(33.6507937+q*(154.932992+q*-82.5837857));}
+    if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return 126.0+q*(82.9966979+q*(57.8457866+q*-64.8424845));}
+    if t<=0.55 {let q=clamp((t-0.43)/0.12,0.0,1.0);return 202.0+q*(3.8407547+q*(-1.6815093+q*-0.1592453));}
+    if t<=0.74 {let q=clamp((t-0.55)/0.19,0.0,1.0);return 204.0+q*(0.0+q*(-54.0+q*36.0));}
+    if t<=1.0 {let q=clamp((t-0.74)/0.26,0.0,1.0);return 186.0+q*(0.0+q*(0.0+q*0.0));}
     return 186.0;
 }
 fn track_x0(t:f32)->f32 {
-    if t<=0.15 {return mix(-107.0,-110.0,smoothstep(0.0,0.15,t));}
-    if t<=0.3 {return mix(-110.0,-139.0,smoothstep(0.15,0.3,t));}
-    if t<=0.43 {return mix(-139.0,-155.0,smoothstep(0.3,0.43,t));}
-    if t<=0.55 {return mix(-155.0,-154.0,smoothstep(0.43,0.55,t));}
-    if t<=0.68 {return mix(-154.0,-150.0,smoothstep(0.55,0.68,t));}
-    if t<=0.83 {return mix(-150.0,-152.0,smoothstep(0.68,0.83,t));}
-    if t<=1.0 {return mix(-152.0,-151.0,smoothstep(0.83,1.0,t));}
+    if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -107.0+q*(0.0+q*(-3.5625+q*0.5625));}
+    if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -110.0+q*(-5.4375+q*(-53.6828673+q*30.1203673));}
+    if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -139.0+q*(-19.4498484+q*(-9.1003033+q*12.5501516));}
+    if t<=0.55 {let q=clamp((t-0.43)/0.12,0.0,1.0);return -155.0+q*(0.0+q*(1.4381779+q*-0.4381779));}
+    if t<=0.68 {let q=clamp((t-0.55)/0.13,0.0,1.0);return -154.0+q*(1.691974+q*(8.6160521+q*-6.308026));}
+    if t<=0.83 {let q=clamp((t-0.68)/0.15,0.0,1.0);return -150.0+q*(0.0+q*(-6.0+q*4.0));}
+    if t<=1.0 {let q=clamp((t-0.83)/0.17,0.0,1.0);return -152.0+q*(0.0+q*(3.0+q*-2.0));}
     return -151.0;
 }
 fn track_x1(t:f32)->f32 {
-    if t<=0.15 {return mix(-65.0,-68.0,smoothstep(0.0,0.15,t));}
-    if t<=0.3 {return mix(-68.0,-97.0,smoothstep(0.15,0.3,t));}
-    if t<=0.43 {return mix(-97.0,-103.0,smoothstep(0.3,0.43,t));}
-    if t<=0.55 {return mix(-103.0,-95.0,smoothstep(0.43,0.55,t));}
-    if t<=0.66 {return mix(-95.0,-81.0,smoothstep(0.55,0.66,t));}
-    if t<=0.76 {return mix(-81.0,-85.0,smoothstep(0.66,0.76,t));}
-    if t<=0.89 {return mix(-85.0,-91.0,smoothstep(0.76,0.89,t));}
-    if t<=1.0 {return mix(-91.0,-89.0,smoothstep(0.89,1.0,t));}
+    if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -65.0+q*(0.0+q*(-3.5625+q*0.5625));}
+    if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -68.0+q*(-5.4375+q*(-65.1084682+q*41.5459682));}
+    if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -97.0+q*(-9.5476609+q*(1.0953218+q*2.4523391));}
+    if t<=0.55 {let q=clamp((t-0.43)/0.12,0.0,1.0);return -103.0+q*(0.0+q*(13.4522293+q*-5.4522293));}
+    if t<=0.66 {let q=clamp((t-0.55)/0.11,0.0,1.0);return -95.0+q*(9.6687898+q*(22.6624204+q*-18.3312102));}
+    if t<=0.76 {let q=clamp((t-0.66)/0.1,0.0,1.0);return -81.0+q*(0.0+q*(-7.7275542+q*3.7275542));}
+    if t<=0.89 {let q=clamp((t-0.76)/0.13,0.0,1.0);return -85.0+q*(-5.5541796+q*(-6.8916409+q*6.4458204));}
+    if t<=1.0 {let q=clamp((t-0.89)/0.11,0.0,1.0);return -91.0+q*(0.0+q*(6.0+q*-4.0));}
     return -89.0;
 }
 fn track_x2(t:f32)->f32 {
-    if t<=0.15 {return mix(-27.0,-30.0,smoothstep(0.0,0.15,t));}
-    if t<=0.3 {return mix(-30.0,-50.0,smoothstep(0.15,0.3,t));}
-    if t<=0.43 {return mix(-50.0,-51.0,smoothstep(0.3,0.43,t));}
-    if t<=0.55 {return mix(-51.0,-42.0,smoothstep(0.43,0.55,t));}
-    if t<=0.7 {return mix(-42.0,-18.0,smoothstep(0.55,0.7,t));}
-    if t<=0.81 {return mix(-18.0,-21.0,smoothstep(0.7,0.81,t));}
-    if t<=0.92 {return mix(-21.0,-29.0,smoothstep(0.81,0.92,t));}
-    if t<=1.0 {return mix(-29.0,-27.0,smoothstep(0.92,1.0,t));}
+    if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -27.0+q*(0.0+q*(-3.7826087+q*0.7826087));}
+    if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -30.0+q*(-5.2173913+q*(-47.4287189+q*32.6461102));}
+    if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -50.0+q*(-1.851632+q*(0.7032641+q*0.148368));}
+    if t<=0.55 {let q=clamp((t-0.43)/0.12,0.0,1.0);return -51.0+q*(0.0+q*(14.9066874+q*-5.9066874));}
+    if t<=0.7 {let q=clamp((t-0.55)/0.15,0.0,1.0);return -42.0+q*(15.1166407+q*(41.7667185+q*-32.8833593));}
+    if t<=0.81 {let q=clamp((t-0.7)/0.11,0.0,1.0);return -18.0+q*(0.0+q*(-4.6363636+q*1.6363636));}
+    if t<=0.92 {let q=clamp((t-0.81)/0.11,0.0,1.0);return -21.0+q*(-4.3636364+q*(-15.2727273+q*11.6363636));}
+    if t<=1.0 {let q=clamp((t-0.92)/0.08,0.0,1.0);return -29.0+q*(0.0+q*(6.0+q*-4.0));}
     return -27.0;
 }
 fn track_rad1(t:f32)->f32 {
-    if t<=0.38 {return mix(20.0,21.0,smoothstep(0.0,0.38,t));}
-    if t<=0.58 {return mix(21.0,26.5,smoothstep(0.38,0.58,t));}
-    if t<=1.0 {return mix(26.5,26.5,smoothstep(0.58,1.0,t));}
+    if t<=0.38 {let q=clamp((t-0.0)/0.38,0.0,1.0);return 20.0+q*(0.0+q*(1.0042805+q*-0.0042805));}
+    if t<=0.58 {let q=clamp((t-0.38)/0.2,0.0,1.0);return 21.0+q*(1.0503787+q*(14.3992427+q*-9.9496213));}
+    if t<=1.0 {let q=clamp((t-0.58)/0.42,0.0,1.0);return 26.5+q*(0.0+q*(0.0+q*0.0));}
     return 26.5;
 }
 fn track_rad2(t:f32)->f32 {
-    if t<=0.38 {return mix(17.0,18.0,smoothstep(0.0,0.38,t));}
-    if t<=0.58 {return mix(18.0,23.0,smoothstep(0.38,0.58,t));}
-    if t<=0.72 {return mix(23.0,26.5,smoothstep(0.58,0.72,t));}
-    if t<=1.0 {return mix(26.5,26.5,smoothstep(0.72,1.0,t));}
+    if t<=0.38 {let q=clamp((t-0.0)/0.38,0.0,1.0);return 17.0+q*(0.0+q*(1.0250896+q*-0.0250896));}
+    if t<=0.58 {let q=clamp((t-0.38)/0.2,0.0,1.0);return 18.0+q*(1.0394265+q*(7.921147+q*-3.9605735));}
+    if t<=0.72 {let q=clamp((t-0.58)/0.14,0.0,1.0);return 23.0+q*(3.5+q*(3.5+q*-3.5));}
+    if t<=1.0 {let q=clamp((t-0.72)/0.28,0.0,1.0);return 26.5+q*(0.0+q*(0.0+q*0.0));}
     return 26.5;
 }
 
