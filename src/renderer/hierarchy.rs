@@ -1,12 +1,14 @@
 //! Ordered tree of positioned panel descriptions. Positive uniform scaling
-//! preserves the circular middle arc; clipping is rectangular, not a mask.
+//! preserves the local continuous contour; composition supports nested masks.
 #![allow(dead_code)]
 use super::panels::Panel;
 
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Rect(pub [f32;4]);
 impl Rect {
+    pub fn valid(self)->bool {let [x,y,w,h]=self.0;self.0.iter().all(|v|v.is_finite()) && w>0.0 && h>0.0 && (x+w).is_finite() && (y+h).is_finite()}
     pub fn intersect(self,other:Self)->Option<Self> {
+        if !self.valid() || !other.valid() {return None;}
         let [x,y,w,h]=self.0;
         let [a,b,c,d]=other.0;
         let left=x.max(a); let top=y.max(b);
@@ -90,12 +92,14 @@ mod tests {
 pub struct Label {pub text:String,pub rect:Rect,pub font_size:f32,pub color:[u8;4]}
 #[derive(Clone,Debug)]
 pub struct SceneIcon {pub name:String,pub rect:Rect,pub opacity:f32}
+#[derive(Clone,Copy,Debug)]
+pub struct PositionedPanel {pub panel:Panel,pub geometry_scale:f32}
 #[derive(Debug)]
 pub enum CompositeCommand {
-    Draw(Panel, Rect),
+    Draw(PositionedPanel, Rect),
     Text(Label,Rect),
     Icon(SceneIcon,Rect),
-    Begin {opacity:f32, mask:Option<Panel>, clip:Rect},
+    Begin {opacity:f32, mask:Option<PositionedPanel>, clip:Rect},
     End,
 }
 impl LayerNode {
@@ -119,13 +123,13 @@ impl LayerNode {
             p.rect=t.rect(Rect(p.rect)).0;
             p.radius*=t.scale;
             p.outline_width*=t.scale;
-            p
+            PositionedPanel{panel:p,geometry_scale:t.scale}
         });
         let mask=if self.mask_to_panel {panel} else {None};
         let isolate=mask.is_some() || (opacity<1.0 && (!self.children.is_empty() || ([self.panel.is_some(),self.label.is_some(),self.icon.is_some()].into_iter().filter(|v|*v).count()>1)));
         if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip});}
         if let Some(mut p)=panel {
-            if !isolate {p.opacity*=opacity;}
+            if !isolate {p.panel.opacity*=opacity;}
             out.push(CompositeCommand::Draw(p,clip));
         }
         if let Some(mut label)=self.label.clone() {
@@ -161,8 +165,25 @@ mod composite_tests {
         let commands=root.composition(Rect([0.0,0.0,100.0,100.0]));
         assert_eq!(commands.len(),4);
         assert!(matches!(commands[0],CompositeCommand::Begin{opacity:0.5,mask:Some(_),..}));
-        assert!(matches!(commands[1],CompositeCommand::Draw(Panel{opacity:1.0,..},_)));
-        assert!(matches!(commands[2],CompositeCommand::Draw(Panel{opacity:1.0,..},_)));
+        assert!(matches!(commands[1],CompositeCommand::Draw(PositionedPanel{panel:Panel{opacity:1.0,..},..},_)));
+        assert!(matches!(commands[2],CompositeCommand::Draw(PositionedPanel{panel:Panel{opacity:1.0,..},..},_)));
         assert!(matches!(commands[3],CompositeCommand::End));
+    }
+}
+
+#[cfg(test)]
+mod transform_contract_tests {
+    use super::*;
+    #[test] fn invalid_rects_do_not_leak_into_clips() {
+        let r=Rect([0.0,0.0,100.0,100.0]);
+        assert!(r.intersect(Rect([f32::NAN,0.0,20.0,20.0])).is_none());
+        assert!(r.intersect(Rect([0.0,0.0,-1.0,20.0])).is_none());
+    }
+    #[test] fn nested_scale_is_preserved_in_panel_command() {
+        let panel=Panel{rect:[0.0,0.0,580.0,54.0],radius:27.0,transition:1.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.9,opacity:1.0};
+        let root=LayerNode{transform:Transform{scale:2.0,..Default::default()},children:vec![LayerNode{transform:Transform{scale:1.5,..Default::default()},panel:Some(panel),..Default::default()}],..Default::default()};
+        let plan=root.composition(Rect([0.0,0.0,2000.0,1000.0]));
+        let CompositeCommand::Draw(p,_)=&plan[0] else {panic!("expected panel")};
+        assert_eq!(p.geometry_scale,3.0);assert_eq!(p.panel.rect[3],162.0);assert_eq!(p.panel.radius,81.0);
     }
 }

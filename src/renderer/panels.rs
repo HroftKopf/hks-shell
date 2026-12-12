@@ -41,8 +41,13 @@ impl PanelUniform {
     }
     pub(super) fn resolve_with_curve(panel:Panel,context:RenderContext,clip:Rect,curve:&Curve)->Option<Self> {
         if !panel.rect.iter().all(|v|v.is_finite()) || panel.rect[2]<1.0 || panel.rect[3]<1.0 {return None;}
+        Self::resolve_scaled(panel,context,clip,curve,1.0)
+    }
+    pub(super) fn resolve_scaled(panel:Panel,context:RenderContext,clip:Rect,curve:&Curve,scale:f32)->Option<Self> {
+        if !Rect(panel.rect).valid() || !clip.valid() || !scale.is_finite() || scale<=0.0 {return None;}
         let [_,_,w,h]=panel.rect;
-        let (hw,hh,r)=curve.panel(w,h,panel.radius);
+        let (hw,hh,r)=curve.panel(w/scale,h/scale,panel.radius/scale);
+        let (hw,hh,r)=(hw*scale,hh*scale,r*scale);
         let [sx,sy]=context.raster_scale();
         Some(Self { rect:panel.rect, raster:[sx,sy,0.0,0.0],
             panel:[hw,hh,r,curve.span], fill:panel.fill, outline:panel.outline,
@@ -185,5 +190,20 @@ mod tests {
     #[test]
     fn uniform_layout_matches_wgsl() {
         assert_eq!(std::mem::size_of::<PanelUniform>(), (7+PLANES)*16);
+    }
+}
+
+#[cfg(test)]
+mod scaled_tests {
+    use super::*;
+    #[test] fn scaled_compact_keeps_local_contour() {
+        let p=Panel{rect:[0.0,0.0,580.0,54.0],radius:27.0,transition:1.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.9,opacity:1.0};
+        let c=RenderContext::new(2000,1000,1.2,1.2);
+        let clip=Rect([0.0,0.0,2000.0,1000.0]);
+        let curve=Curve::for_height(1.0,27.0,54.0);
+        let a=PanelUniform::resolve_scaled(p,c,clip,&curve,1.0).unwrap();
+        let mut b=p;b.rect=b.rect.map(|x|x*2.0);b.radius*=2.0;b.outline_width*=2.0;
+        let b=PanelUniform::resolve_scaled(b,c,clip,&curve,2.0).unwrap();
+        assert_eq!(a.planes,b.planes);assert_eq!(a.panel[2]*2.0,b.panel[2]);assert_eq!(a.panel[3],b.panel[3]);
     }
 }

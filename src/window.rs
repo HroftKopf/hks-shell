@@ -24,7 +24,7 @@ use raw_window_handle::{RawDisplayHandle,RawWindowHandle,WaylandDisplayHandle,Wa
 use wayland_client::{Connection,Dispatch,Proxy,QueueHandle,delegate_noop,globals::{registry_queue_init,GlobalListContents},protocol::{wl_compositor,wl_registry,wl_surface}};
 use wayland_protocols::xdg::shell::client::{xdg_wm_base,xdg_surface,xdg_toplevel};
 use wayland_protocols::wp::{viewporter::client::{wp_viewporter,wp_viewport},fractional_scale::v1::client::{wp_fractional_scale_manager_v1,wp_fractional_scale_v1}};
-use crate::renderer::{groups::GroupRenderer,hierarchy::{Label,SceneIcon,Rect,LayerNode,Transform},layout::horizontal_split,panels::Panel,scale::RenderContext};
+use crate::renderer::{groups::GroupRenderer,hierarchy::{Label,SceneIcon,Rect,LayerNode,Transform},layout::{horizontal_split,vertical_rows},panels::Panel,scale::RenderContext};
 
 use wayland_protocols::ext::background_effect::v1::client::{ext_background_effect_manager_v1 as bg,ext_background_effect_surface_v1 as bg_surface};
 use wayland_client::{WEnum,protocol::wl_region};
@@ -93,14 +93,12 @@ fn preview_scene(size:[u32;2])->LayerNode {
         mask_to_panel:true,..Default::default()
     };
     if let Some(layout)=horizontal_split([w,h],16.0,12.0,200.0,1.0) {
-        let [sx,sy,sw,_]=layout.sidebar.0;
-        let mut sidebar=LayerNode{panel:Some(panel(layout.sidebar.0,[0.18,0.18,0.19,0.48])),
-            children:["Settings","Launcher","Language","Appearance","About"].into_iter().enumerate().map(|(i,name)|
-                LayerNode{label:Some(Label{text:name.into(),rect:Rect([sx+42.0,sy+22.0+i as f32*42.0,sw-54.0,32.0]),
-                    font_size:16.0,color:[240,240,240,255]}),..Default::default()}).collect(),
-            ..Default::default()};
-        for (i,name) in ["preferences-system","system-search","preferences-desktop-locale","preferences-desktop-theme","help-about"].into_iter().enumerate() {
-            sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:name.into(),rect:Rect([sx+14.0,sy+22.0+i as f32*42.0,18.0,18.0]),opacity:1.0}),..Default::default()});
+        let mut sidebar=LayerNode{panel:Some(panel(layout.sidebar.0,[0.18,0.18,0.19,0.48])),mask_to_panel:true,..Default::default()};
+        let rows=vertical_rows(layout.sidebar,14.0,32.0,10.0,5);
+        for ((r,name),icon) in rows.into_iter().zip(["Settings","Launcher","Language","Appearance","About"]).zip(["preferences-system","system-search","preferences-desktop-locale","preferences-desktop-theme","help-about"]) {
+            let [x,y,w,h]=r.0;
+            sidebar.children.push(LayerNode{clip:Some(r),label:Some(Label{text:name.into(),rect:Rect([x+28.0,y+8.0,w-28.0,h]),font_size:16.0,color:[240,240,240,255]}),
+                icon:Some(SceneIcon{name:icon.into(),rect:Rect([x,y+8.0,18.0,18.0]),opacity:1.0}),..Default::default()});
         }
         let [x,y,cw,ch]=layout.content.0;
         let content=LayerNode{

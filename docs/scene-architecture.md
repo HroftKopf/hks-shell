@@ -151,3 +151,15 @@ are CPU wall times, not GPU timestamps or compositor FPS. Animated height no
 longer resizes full-row shaping buffers; unchanged input, chip, rows and hints
 reuse their shaped buffers. Selection and icon placement remain live. Swapchain
 resize and compositor blur semantics remain unchanged pending measurements.
+
+## Fourteenth increment: composition correctness and resource ownership
+
+Stable checkpoint: checkpoint/launcher-perf-stable (20497b1). Composition
+commands carry local-to-world geometry scale separately, so a scaled compact
+panel retains its local support planes and corner radius. Reject invalid clip
+rectangles. The masked group's own background bypasses its first coverage
+multiply; the group applies the silhouette once. Persistent group uniform and
+binding slots update only when data changes; retained textures are cleared on
+resize. Preview sidebar uses reusable vertical row layout and a continuous
+mask. This increment does not change the legacy launcher render path. Tests
+added for geometry scale, clipping and layout; build/GPU validation pending.

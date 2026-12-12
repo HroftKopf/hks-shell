@@ -47,7 +47,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let logical = frag.xy / u.raster.xy;
     let visible = all(logical >= u.clip.xy) && all(logical < u.clip.xy + u.clip.zw);
     if (!visible) { return vec4<f32>(0.0); }
-    let coverage = 1.0 - smoothstep(-aa, aa, d);
+    let coverage = select(1.0 - smoothstep(-aa, aa, d), 1.0, u.style.z > 0.5);
     let inner = 1.0 - smoothstep(-aa, aa, d + max(u.style.x, 0.0));
     let ring = max(coverage - inner, 0.0);
     let fa = clamp(u.fill.a, 0.0, 1.0) * coverage;

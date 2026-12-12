@@ -22,3 +22,12 @@ mod tests {
         assert!(horizontal_split([400.0,500.0],16.0,12.0,200.0,240.0).is_none());
     }
 }
+
+/// Fixed-height rows in a logical content rectangle, independent of raster scale.
+pub fn vertical_rows(bounds:Rect,padding:f32,row_height:f32,gap:f32,count:usize)->Vec<Rect> {
+    if !bounds.valid() || ![padding,row_height,gap].into_iter().all(|v|v.is_finite()&&v>=0.0) || row_height==0.0 {return Vec::new();}
+    let [x,y,w,h]=bounds.0;let inner=Rect([x+padding,y+padding,w-2.0*padding,h-2.0*padding]);
+    if !inner.valid(){return Vec::new();}
+    (0..count).map_while(|i| Rect([inner.0[0],inner.0[1]+i as f32*(row_height+gap),inner.0[2],row_height]).intersect(inner)).collect()
+}
+#[cfg(test)] mod row_tests {use super::*;#[test] fn rows_clip_to_available_height(){let r=vertical_rows(Rect([0.0,0.0,200.0,100.0]),10.0,30.0,5.0,10);assert_eq!(r.len(),3);assert_eq!(r[2].0,[10.0,80.0,180.0,10.0]);}}
