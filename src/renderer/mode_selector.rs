@@ -2,16 +2,29 @@
 //! Keep the constants and distance law in glass.wgsl in sync.
 use crate::geometry::Curve;
 pub const HEIGHT: f32 = 54.0;
-pub const DURATION: f32 = 0.320;
+pub const DURATION: f32 = 0.215;
+pub const BLUR_LEVELS:u8=6;
 
 fn smooth(a:f32,b:f32,x:f32)->f32 {
     let t=((x-a)/(b-a)).clamp(0.0,1.0); t*t*(3.0-2.0*t)
 }
 pub fn unit(w:f32)->f32 {(w/580.0).clamp(0.0,1.0)}
-fn stride(w:f32,p:f32)->f32 {(42.0+20.0*p)*unit(w)}
+fn stride(w:f32,p:f32)->f32 {(42.0+20.0*smooth(0.0,0.68,p))*unit(w)}
 pub fn main_width(w:f32,p:f32)->f32 {w-3.0*stride(w,p)}
-pub fn center(w:f32,p:f32,i:usize)->f32 {w-27.0*unit(w)-(2-i) as f32*stride(w,p)}
-pub fn icon_alpha(p:f32)->f32 {smooth(0.58,0.98,p)}
+/// Advance independently of the search panel: overshoot by 6 logical px,
+/// then return smoothly. The last circle uses the existing shadow margin.
+pub fn bounce(p:f32)->f32 {
+    -16.0*(1.0-smooth(0.0,0.60,p))
+        +6.0*smooth(0.60,0.78,p)*(1.0-smooth(0.78,1.0,p))
+}
+pub fn center(w:f32,p:f32,i:usize)->f32 {
+    w-27.0*unit(w)-(2-i) as f32*stride(w,p)+bounce(p)*unit(w)
+}
+pub fn icon_alpha(p:f32)->f32 {smooth(0.20,0.60,p)}
+/// Quantized Gaussian sigma (maximum 3 logical px); stable raster cache keys.
+pub fn icon_blur_level(p:f32)->u8 {
+    ((1.0-smooth(0.34,0.88,p))*BLUR_LEVELS as f32).round() as u8
+}
 pub fn input_right(w:f32,p:f32)->f32 {w-10.0-(w-main_width(w,p))*smooth(0.0,0.44,p)}
 pub fn hit(w:f32,p:f32,x:f32,y:f32)->Option<usize> {
     if p<0.82 {return None;}
@@ -91,9 +104,20 @@ mod tests {
         }
         assert_eq!(hit(w,0.0,553.0,27.0),None);
     }
+    #[test] fn bounce_and_icon_focus_have_exact_endpoints() {
+        assert_eq!(main_width(580.0,0.78),394.0);
+        assert_eq!(bounce(0.78),6.0);
+        assert_eq!(bounce(1.0),0.0);
+        assert!(center(580.0,0.78,2)>center(580.0,1.0,2));
+        assert_eq!(icon_alpha(0.0),0.0);
+        assert_eq!(icon_alpha(1.0),1.0);
+        assert_eq!(icon_blur_level(0.25),BLUR_LEVELS);
+        assert_eq!(icon_blur_level(0.88),0);
+        assert_eq!(icon_blur_level(1.0),0);
+    }
     #[test] fn optimized_mask_matches_exhaustive_samples() {
         let c=Curve::for_height(1.0,27.0,HEIGHT);
-        for p in [0.1,0.42,0.65,0.82,1.0] {
+        for p in [0.1,0.42,0.65,0.78,0.82,1.0] {
             let (w,h)=(580,74);
             let scale=1.0;
             let center=[290.0,37.0];

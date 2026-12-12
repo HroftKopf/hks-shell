@@ -126,6 +126,13 @@ fn liquid_union(a:f32,b:f32,k:f32)->f32 {
     return min(a,b)-h*h*k*0.25;
 }
 // Same logical geometry as renderer/mode_selector.rs.
+fn mode_stride(unit:f32,t:f32)->f32 {
+    return (42.0+20.0*smoothstep(0.0,0.68,t))*unit;
+}
+fn mode_bounce(t:f32)->f32 {
+    return -16.0*(1.0-smoothstep(0.0,0.60,t))
+        +6.0*smoothstep(0.60,0.78,t)*(1.0-smoothstep(0.78,1.0,t));
+}
 fn launcher_distance(p:vec2<f32>)->f32 {
     let res=u.resolution;
     let half=res*0.5;
@@ -135,7 +142,7 @@ fn launcher_distance(p:vec2<f32>)->f32 {
     let t=clamp(u.mode_sel.y,0.0,1.0);
     if t<=0.0 || res.y>54.01 {return old;}
     let unit=clamp(res.x/580.0,0.0,1.0);
-    let stride=(42.0+20.0*t)*unit;
+    let stride=mode_stride(unit,t);
     let width=res.x-3.0*stride;
     let mid=vec2<f32>(width*0.5,27.0);
     var d=sd_squircle(p-mid,mid, min(rr,min(mid.x,mid.y)-0.5),0.0);
@@ -146,7 +153,7 @@ fn launcher_distance(p:vec2<f32>)->f32 {
     }
     let k=20.0*unit*(1.0-smoothstep(0.72,0.98,t));
     for(var i=0u;i<3u;i+=1u) {
-        let cx=res.x-27.0*unit-f32(2u-i)*stride;
+        let cx=res.x-27.0*unit-f32(2u-i)*stride+mode_bounce(t)*unit;
         d=liquid_union(d,length(p-vec2<f32>(cx,27.0))-26.5*unit,k);
     }
     return mix(old,d,smoothstep(0.0,0.42,t));
@@ -267,8 +274,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let t=clamp(u.mode_sel.y,0.0,1.0);
     if t>0.0 && res.y<=54.01 && u.mode_sel.x>=1.0 {
         let unit=clamp(res.x/580.0,0.0,1.0);
-        let stride=(42.0+20.0*t)*unit;
-        let cx=res.x-27.0*unit-(3.0-u.mode_sel.x)*stride;
+        let stride=mode_stride(unit,t);
+        let cx=res.x-27.0*unit-(3.0-u.mode_sel.x)*stride+mode_bounce(t)*unit;
         let d=length(p-vec2<f32>(cx,27.0))-26.5*unit;
         let selected=(1.0-smoothstep(-0.75,0.75,d))*coverage*smoothstep(0.82,1.0,t);
         rgb=mix(rgb,vec3<f32>(1.0),selected*0.20);

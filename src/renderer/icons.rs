@@ -38,6 +38,8 @@ pub const RESULT_ICON_SIZES: [u32; 2] = [29, 32];
 pub enum IconSource {
     Svg(resvg::usvg::Tree),
     Raster(image::RgbaImage),
+    /// Cached padded Gaussian variant of a mode icon (no duplicate SVG tree).
+    ModeBlur { base:u16, level:u8 },
 }
 
 /// Number of opacity levels a glyph id can encode (bucket `BUCKETS-1` = fully
@@ -70,7 +72,7 @@ impl IconCache {
     pub fn report_memory(&self,phase:&str){
         if std::env::var_os("HKS_MEMORY_PROFILE").is_none(){return;}
         let full=self.full.borrow();let faded=self.faded.borrow();
-        let decoded_raster_bytes:usize=self.sources.iter().map(|s|match s{IconSource::Raster(img)=>img.as_raw().len(),IconSource::Svg(_)=>0}).sum();
+        let decoded_raster_bytes:usize=self.sources.iter().map(|s|match s{IconSource::Raster(img)=>img.as_raw().len(),IconSource::Svg(_)|IconSource::ModeBlur{..}=>0}).sum();
         let svg_count=self.sources.iter().filter(|s|matches!(s,IconSource::Svg(_))).count();
         eprintln!("[memory] {phase} icons names={} sources={} svg={} decoded_raster_bytes={} full_entries={} full_bytes={} faded_entries={} faded_bytes={}",self.ids.len(),self.sources.len(),svg_count,decoded_raster_bytes,full.entries.len(),full.bytes,faded.entries.len(),faded.bytes);
     }
@@ -99,6 +101,19 @@ impl IconCache {
         resolved
     }
 
+    /// Reuse a base SVG and allocate only a small derived cache identity.
+    pub(super) fn mode_blur_id(&mut self,base:u16,level:u8)->Option<u16> {
+        if level==0 || level>super::mode_selector::BLUR_LEVELS {return None;}
+        let key=format!("internal:mode-blur:{base}:{level}");
+        if let Some(&cached)=self.ids.get(&key){return cached;}
+        if self.sources.get(base as usize).is_none(){return None;}
+        if self.sources.len()>=(u16::MAX as usize+1)/ALPHA_BUCKETS as usize {return None;}
+        let id=self.sources.len() as u16;
+        self.sources.push(IconSource::ModeBlur{base,level});
+        self.ids.insert(key,Some(id));
+        Some(id)
+    }
+
     /// Full-alpha bitmap for a base icon at `w`x`h` (rasterized+cached once).
     fn full_bitmap(&self, base: u16, w: u32, h: u32) -> Option<Vec<u8>> {
         let key = (base, w, h);
@@ -106,7 +121,21 @@ impl IconCache {
             return Some(data.clone());
         }
         let source = self.sources.get(base as usize)?;
-        let data = rasterize_source(source, w, h)?;
+        let data = match source {
+            IconSource::ModeBlur {base,level} => {
+                // A 32px glyph contains the original 24px icon and a 4px
+                // transparent border; premultiplied RGBA stays premultiplied.
+                let iw=((w as f32*0.75).round() as u32).max(1);
+                let ih=((h as f32*0.75).round() as u32).max(1);
+                let inner=image::RgbaImage::from_raw(iw,ih,self.full_bitmap(*base,iw,ih)?)?;
+                let mut padded=image::RgbaImage::new(w,h);
+                let x=(w-iw)/2;let y=(h-ih)/2;
+                for (ix,iy,px) in inner.enumerate_pixels(){padded.put_pixel(x+ix,y+iy,*px);}
+                let sigma=(w.min(h) as f32/32.0)*3.0*(*level as f32/super::mode_selector::BLUR_LEVELS as f32);
+                image::imageops::blur(&padded,sigma.max(0.1)).into_raw()
+            }
+            _=>rasterize_source(source,w,h)?,
+        };
         self.full.borrow_mut().insert(key, &data, FULL_BUDGET);
         Some(data)
     }
@@ -285,6 +314,7 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
             resvg::render(tree, transform, &mut pixmap.as_mut());
             pixmap.data().to_vec()
         }
+        IconSource::ModeBlur{..}=>return None, // resolved through IconCache
         IconSource::Raster(img) => {
             let resized = image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3);
             let mut data = resized.into_raw();
@@ -323,3 +353,20 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)] mod bitmap_budget_tests {use super::*;#[test] fn budget_and_replacement(){let mut c=BitmapCache::default();c.insert((1,1,1),&[0;4],8);c.insert((1,1,1),&[0;3],8);assert_eq!(c.bytes,3);c.insert((2,1,1),&[0;6],8);assert_eq!(c.bytes,6);assert_eq!(c.entries.len(),1);c.insert((3,1,1),&[0;9],8);assert_eq!(c.bytes,6);}}
+
+#[cfg(test)]
+mod mode_blur_tests {
+    use super::*;
+    #[test]
+    fn blur_variant_is_cached_and_softens_alpha() {
+        let mut c=IconCache::default();
+        let base=c.id("filetype:mode-apps").unwrap();
+        let blur=c.mode_blur_id(base,super::super::mode_selector::BLUR_LEVELS).unwrap();
+        assert_eq!(Some(blur),c.mode_blur_id(base,super::super::mode_selector::BLUR_LEVELS));
+        let sharp=c.full_bitmap(base,24,24).unwrap();
+        let soft=c.full_bitmap(blur,32,32).unwrap();
+        assert_eq!(soft.len(),32*32*4);
+        assert!(soft.chunks_exact(4).map(|p|p[3]).max().unwrap()<sharp.chunks_exact(4).map(|p|p[3]).max().unwrap());
+        assert_eq!(soft,c.full_bitmap(blur,32,32).unwrap());
+    }
+}

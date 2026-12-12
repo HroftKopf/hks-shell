@@ -395,7 +395,7 @@ shared layout and composition primitives while preserving the launcher path.
 ## Experimental liquid mode selector
 
 The default search bar is clean: implicit All scope, no chip or inline mode
-buttons. Tab opens a 320 ms compact chooser, then Tab/Shift+Tab cycle scopes;
+buttons. Tab opens a 215 ms compact chooser, then Tab/Shift+Tab cycle scopes;
 click or Enter confirms, Escape cancels to All. Editing the query confirms
 the scope and restores results after closing the chooser. Existing expanded
 results temporarily collapse before the morph and are restored on completion;
@@ -404,7 +404,11 @@ is shown in the empty-input placeholder after confirmation.
 
 The compact 580x54 logical silhouette blends the approved continuous panel
 into a smooth union of a shrinking left panel and three circular droplets.
-The necks separate as smoothing decreases; icons fade in late. The final
+The necks separate as smoothing decreases. Droplets overshoot 6 logical px
+and settle independently of the search panel. Icons fade in from 20% progress
+and sharpen through six cached Gaussian-blur levels (up to 3 logical px),
+without an additional GPU pass. The last droplet uses the client shadow margin
+for its brief overshoot; compositors without this margin may clip its edge. The final
 panel is 394 px wide with three 54 px nominal buttons and 8 px gaps. The same
 distance law drives the client blur/input mask on compatible Niri, using
 conservative integer scanlines (no extra surface or GPU pass). The legacy
