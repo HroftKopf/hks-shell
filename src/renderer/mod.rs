@@ -339,6 +339,10 @@ impl Uniforms {
     }
 }
 
+/// Presentation errors are distinct from a normal skipped frame.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub(crate) enum RenderOutcome { Presented, Retry, SurfaceInvalid }
+
 pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
     instance: wgpu::Instance,
@@ -1773,26 +1777,63 @@ impl Renderer {
         self.inline_hint_calculator=false;
         self.copy_hover=0.0;self.hover_top=0.0;self.scrollbar_hover=false;
         self.rebuild_panel_curve();self.rebuild_mode_glyphs();self.write_uniforms();
-        {let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&self.device,&self.config);}
+        {
+            let _swap=crate::perf::span(crate::perf::Stage::Swapchain);
+            let scope=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            surface.configure(&self.device,&self.config);
+            if let Some(error)=pollster::block_on(scope.pop()){
+                eprintln!("[gpu-lifetime] reattach validation: {error}");
+                return false;
+            }
+        }
         self.surface=Some(surface);
         true
     }
 
     pub fn collect_gpu_profile(&mut self){if let Some(p)=self.gpu_profile.as_mut(){p.collect(&self.device);}}
 
-    pub fn render(&mut self) -> bool {
+    pub(crate) fn render(&mut self) -> RenderOutcome {
         self.collect_gpu_profile();
         let acquire=crate::perf::span(crate::perf::Stage::Acquire);
-        let Some(surface)=self.surface.as_ref() else {return false;};
-        let frame = match surface.get_current_texture() {
+        let Some(surface)=self.surface.as_ref() else {return RenderOutcome::SurfaceInvalid;};
+        // wgpu 30 may report validation via an error scope, or panic before
+        // locating a configured device. Recover only the observed acquisition
+        // panic; unrelated panics retain their original diagnostics.
+        let acquired=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            let scope=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let frame=surface.get_current_texture();
+            let error=pollster::block_on(scope.pop());
+            (frame,error)
+        }));
+        let (frame,error)=match acquired {
+            Ok(value)=>value,
+            Err(payload)=>{
+                let message=payload.downcast_ref::<String>().map(String::as_str)
+                    .or_else(||payload.downcast_ref::<&str>().copied()).unwrap_or("");
+                if !message.contains("Surface is not configured for presentation") {std::panic::resume_unwind(payload);}
+                eprintln!("[gpu-lifetime] unconfigured surface during acquisition");
+                return RenderOutcome::SurfaceInvalid;
+            }
+        };
+        if let Some(error)=error{
+            eprintln!("[gpu-lifetime] surface acquisition validation: {error}");
+            return RenderOutcome::SurfaceInvalid;
+        }
+        let frame = match frame {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            wgpu::CurrentSurfaceTexture::Outdated => {
                 let _swap=crate::perf::span(crate::perf::Stage::Swapchain);
+                let scope=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
                 surface.configure(&self.device, &self.config);
-                return false;
+                if let Some(error)=pollster::block_on(scope.pop()){
+                    eprintln!("[gpu-lifetime] surface reconfigure validation: {error}");
+                    return RenderOutcome::SurfaceInvalid;
+                }
+                return RenderOutcome::Retry;
             }
-            _ => return false,
+            wgpu::CurrentSurfaceTexture::Lost=>return RenderOutcome::SurfaceInvalid,
+            _ => return RenderOutcome::Retry,
         };
 
         drop(acquire);
@@ -2216,6 +2257,6 @@ impl Renderer {
         {let _submit=crate::perf::span(crate::perf::Stage::Submit);self.queue.submit(Some(commands));}
         if let (Some(p),Some(i))=(&mut self.gpu_profile,gpu_slot){p.submitted(i);}
         {let _present=crate::perf::span(crate::perf::Stage::Present);self.queue.present(frame);}
-        true
+        RenderOutcome::Presented
     }
 }

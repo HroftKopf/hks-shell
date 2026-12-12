@@ -563,3 +563,17 @@ body/lobe endpoints; confirmation starts from that identical endpoint.
 Vertical corner ramps use a C2 envelope with extra side-length budget rather
 than an abrupt change in ramp slope. No additional GPU pass is introduced.
 Native visual and memory validation are still required.
+
+## Surface lifetime under hotkey stress
+
+Hidden -> Opening -> Visible -> Closing -> Hidden serializes toggle requests.
+Opening settles after a successful final intro submission; repeated toggle
+requests during Opening/Closing are discarded, not queued. Layer configure
+and closed events are accepted only from the active wl_surface; fractional
+scale and frame callbacks already check their active proxies. A validation
+error or lost surface discards the renderer without parking it and leaves the
+daemon hidden; the next open initializes clean resources. Outdated surfaces
+are reconfigured and retried. The known wgpu 30 unconfigured-surface panic
+at acquisition has a narrowly scoped recovery path; unrelated panics still
+propagate. No changes to shader geometry or animation durations. Native
+compile and repeated hotkey stress testing remain necessary.

@@ -191,6 +191,30 @@ struct Ui {
     surface_height: i32,
 }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum WindowPhase { Hidden, Opening, Visible, Closing }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum ToggleAction { Open, Close, Ignore }
+impl WindowPhase {
+    fn toggle_action(self)->ToggleAction {
+        match self {
+            Self::Hidden=>ToggleAction::Open,
+            Self::Visible=>ToggleAction::Close,
+            Self::Opening|Self::Closing=>ToggleAction::Ignore,
+        }
+    }
+}
+#[cfg(test)]
+mod window_phase_tests {
+    use super::{WindowPhase,ToggleAction};
+    #[test] fn spam_cannot_interrupt_surface_transitions(){
+        assert_eq!(WindowPhase::Hidden.toggle_action(),ToggleAction::Open);
+        assert_eq!(WindowPhase::Opening.toggle_action(),ToggleAction::Ignore);
+        assert_eq!(WindowPhase::Visible.toggle_action(),ToggleAction::Close);
+        assert_eq!(WindowPhase::Closing.toggle_action(),ToggleAction::Ignore);
+    }
+}
+
 pub struct App {
     pub registry_state: RegistryState,
     pub seat_state: SeatState,
@@ -327,6 +351,7 @@ pub struct App {
 
     /// Present only while the launcher is shown; `None` when hidden.
     ui: Option<Ui>,
+    window_phase:WindowPhase,
     // Detached renderer: no live WGPU surface or raw wl_surface handle.
     parked_renderer: Option<Renderer>,
 
@@ -445,6 +470,7 @@ impl App {
             reveal_anim: Instant::now(),
             reveal_armed: false,
             ui: None,
+            window_phase:WindowPhase::Hidden,
             parked_renderer:None,
             held_key: None,
             nav_press: Instant::now(),
@@ -467,13 +493,10 @@ impl App {
     /// Toggle the launcher between shown and hidden (the hotkey action).
     pub fn toggle(&mut self, queue_handle: &QueueHandle<Self>) {
         if self.tab_input_locked {return;}
-        if self.close_anim.is_some() {
-            self.hide_now();
-            self.show(queue_handle);
-        } else if self.ui.is_some() {
-            self.hide();
-        } else {
-            self.show(queue_handle);
+        match self.window_phase.toggle_action(){
+            ToggleAction::Open=>self.show(queue_handle),
+            ToggleAction::Close=>self.hide(),
+            ToggleAction::Ignore=>{},
         }
     }
 
@@ -528,9 +551,12 @@ impl App {
     /// Create the layer surface, grab the keyboard, and reset to a clean query.
     /// The renderer is created on the first configure.
     pub fn show(&mut self, queue_handle: &QueueHandle<Self>) {
-        if self.ui.is_some() {
-            return;
-        }
+        if self.window_phase!=WindowPhase::Hidden || self.ui.is_some() {return;}
+        self.window_phase=WindowPhase::Opening;
+        self.dirty=false;
+        self.held_key=None;
+        self.pointer_serial=0;
+        self.cursor_is_pointer=false;
         self.query.clear();
         self.cursor = 0;
         self.ghost_tail.clear();self.ghost_accept=None;
@@ -644,11 +670,12 @@ impl App {
 
     /// Unmap and destroy the surface (the frost follows geometry, so hiding
     /// means truly unmapping — a transparent frame would leave the glass band).
-    /// The process and the search index stay alive. Close is instant — the
-    /// close animation is intentionally omitted (a different one is planned).
+    /// The process and search index stay alive; the close animation finishes
+    /// before the surface is destroyed. No hotkey can interrupt teardown.
     pub fn hide(&mut self) {
         if self.close_anim.is_some() || self.ui.is_none() { return; }
         if self.ui.as_ref().is_none_or(|ui| ui.renderer.is_none()) { self.hide_now(); return; }
+        self.window_phase=WindowPhase::Closing;
         self.held_key = None;
         self.scrollbar_drag=None;
         let pose = self.intro_t().map(opening_pose).unwrap_or([1.0,1.0,1.0,0.0]);
@@ -665,6 +692,8 @@ impl App {
         self.held_key = None;
         self.scrollbar_drag=None;
         self.intro_active = false;
+        self.intro_armed=false;
+        self.dirty=false;
         if let Some(mut ui) = self.ui.take() {
             if std::env::var_os("HKS_PERSIST_GPU").is_some() || std::env::var_os("HKS_GPU_PREWARM").is_some() {
                 if let Some(mut renderer)=ui.renderer.take(){
@@ -680,7 +709,17 @@ impl App {
             // Dropping `ui` destroys the renderer (wgpu surface) before the
             // layer surface (which destroys the wl_surface) — see Ui field order.
         }
+        self.window_phase=WindowPhase::Hidden;
         self.icon_cache.borrow().report_memory("hidden");
+    }
+
+    /// A failed presentation surface is never parked for reuse. The daemon
+    /// and index survive, and the next open initializes a clean renderer.
+    fn discard_failed_surface(&mut self){
+        eprintln!("[gpu-lifetime] invalid presentation surface; discarding renderer");
+        if let Some(ui)=self.ui.as_mut(){drop(ui.renderer.take());}
+        self.parked_renderer=None;
+        self.hide_now();
     }
 
     fn ensure_renderer(&mut self, connection: &Connection) {
@@ -1873,7 +1912,7 @@ impl App {
     /// integer steps (blur follows) with the sub-pixel scale carrying motion
     /// between them, and redraw every frame (vsync-paced).
     pub fn tick_intro(&mut self) {
-        if self.ui.is_none() || !self.intro_active {
+        if self.window_phase!=WindowPhase::Opening || self.ui.is_none() || !self.intro_active {
             return;
         }
         // Hold at t=0 until the surface is actually on screen (renderer created
@@ -2036,16 +2075,24 @@ impl App {
                 ui.frame_callback=Some(ui.layer_surface.wl_surface().frame(qh,()));
                 ui.frame_gate.release();
             }
-            if !r.render() {
-                // A failed acquisition has not committed the callback. Retry
-                // without waiting for a callback that the server cannot send yet.
-                ui.frame_gate.release();
-                self.dirty=true;
-            } else {
-                let now=Instant::now();
-                crate::perf::frame_interval(crate::perf::Stage::PresentInterval,&mut ui.last_anim_present,now,animating);
-                if ui.frame_pacing && ui.frame_callback.is_some(){ui.frame_gate.submitted(now);}
-                if unlock_tab{self.tab_input_locked=false;}
+            match r.render(){
+                crate::renderer::RenderOutcome::Retry=>{
+                    // The callback was not committed; let the next frame retry.
+                    ui.frame_gate.release();
+                    self.dirty=true;
+                }
+                crate::renderer::RenderOutcome::Presented=>{
+                    let now=Instant::now();
+                    crate::perf::frame_interval(crate::perf::Stage::PresentInterval,&mut ui.last_anim_present,now,animating);
+                    if ui.frame_pacing && ui.frame_callback.is_some(){ui.frame_gate.submitted(now);}
+                    if unlock_tab{self.tab_input_locked=false;}
+                    if self.window_phase==WindowPhase::Opening && !self.intro_active {
+                        self.window_phase=WindowPhase::Visible;
+                    }
+                }
+                crate::renderer::RenderOutcome::SurfaceInvalid=>{
+                    self.discard_failed_surface();
+                }
             }
         }
     }
@@ -2482,10 +2529,10 @@ impl LayerShellHandler for App {
         &mut self,
         _connection: &Connection,
         _queue_handle: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
     ) {
-        // Compositor destroyed our surface — drop our state and stay a hidden
-        // daemon rather than exiting.
+        // An event from a previously destroyed layer must not close its successor.
+        if !self.ui.as_ref().is_some_and(|ui|ui.layer_surface.wl_surface()==layer.wl_surface()){return;}
         self.hide_now();
     }
 
@@ -2493,10 +2540,12 @@ impl LayerShellHandler for App {
         &mut self,
         connection: &Connection,
         _queue_handle: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
         _configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        // Configure is asynchronous; never attach to an old surface's event.
+        if !self.ui.as_ref().is_some_and(|ui|ui.layer_surface.wl_surface()==layer.wl_surface()){return;}
         let _configure=crate::perf::span(crate::perf::Stage::Configure);
         // Diagnostic (2.2.1): log the ordering of the first configure vs the
         // first preferred_scale, so we know whether the scale is known by the
