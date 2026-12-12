@@ -44,6 +44,8 @@ fn main() {
         Ok(None) => {
             if !start_hidden {
                 ipc::send_toggle();
+            }else{
+                eprintln!("hks-shell: daemon already running; new binary was not started");
             }
             return;
         }
@@ -53,6 +55,7 @@ fn main() {
         }
     };
 
+    eprintln!("hks-shell: material-scroll-v3 (uniform glass, pinned scroll end)");
     let connection =
         Connection::connect_to_env().expect("failed to connect to the Wayland compositor");
 

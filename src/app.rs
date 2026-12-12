@@ -276,6 +276,7 @@ pub struct App {
     scroll_tick_at: Option<Instant>,
     /// Pointer's relative position within the grabbed scrollbar thumb.
     scrollbar_drag: Option<f32>,
+    scroll_end_pinned: bool,
 
     /// Panel-height animation (design px): the shell grows/shrinks smoothly as
     /// results appear/disappear. `panel_h` is the live height driven toward
@@ -420,6 +421,7 @@ impl App {
             scroll_target: 0.0,
             scroll_tick_at:None,
             scrollbar_drag:None,
+            scroll_end_pinned:false,
             panel_h: SURFACE_HEIGHT as f32,
             panel_from: SURFACE_HEIGHT as f32,
             panel_to: SURFACE_HEIGHT as f32,
@@ -536,6 +538,7 @@ impl App {
         self.selected = 0;
         self.scroll_px = 0.0;
         self.scroll_target = 0.0;
+        self.scroll_end_pinned=false;
         self.scroll_tick_at=None;
         self.scrollbar_drag=None;
         self.results.clear();
@@ -942,11 +945,32 @@ impl App {
         if self.collapsing {return self.panel_from.max(self.panel_to);}
         let target=self.target_height() as f32;
         if self.panel_animating(){return target;}
-        self.ui.as_ref().map_or(target,|ui|target.min(ui.surface_height as f32).min(self.panel_h))
+        self.ui.as_ref().map_or(target,|ui|{
+            let actual=ui.renderer.as_ref().map_or(ui.surface_height as f32,|r|r.visible_panel_height());
+            target.min(actual).min(self.panel_h)
+        })
     }
     /// Maximum scroll offset in logical px (0 when everything fits).
     fn max_scroll_px(&self) -> f32 {
         result_scroll_limit(self.results.len(),self.scroll_view_height())
+    }
+
+    // Preserve an explicitly reached end across configure/height changes.
+    // Never force an arbitrary intermediate scroll position to the end.
+    fn reconcile_scroll_range(&mut self,max:f32){
+        (self.scroll_px,self.scroll_target)=reconcile_scroll(
+            self.scroll_px,self.scroll_target,max,self.scroll_end_pinned && !self.collapsing);
+    }
+    fn report_scroll(&self,event:&str){
+        if std::env::var_os("HKS_SCROLL_DEBUG").is_none(){return;}
+        let h=self.scroll_view_height();
+        let actual=self.ui.as_ref().and_then(|u|u.renderer.as_ref())
+            .map_or(h,|r|r.visible_panel_height());
+        let n=self.results.len();
+        let max=self.max_scroll_px();
+        let last_bottom=RESULTS_TOP+n as f32*ROW_H-self.scroll_px;
+        eprintln!("[scroll-v3] {event}: rows={n} view={h:.2} renderer={actual:.2} offset={:.2} target={:.2} max={max:.2} last_bottom={last_bottom:.2} remaining={:.2} pinned={}",
+            self.scroll_px,self.scroll_target,max-self.scroll_px,self.scroll_end_pinned);
     }
 
     /// Snap the scroll target (row-aligned) so `selected` is fully visible.
@@ -960,7 +984,9 @@ impl App {
         } else if sel_bottom > view_bottom {
             self.scroll_target = sel_bottom - visible;
         }
-        self.scroll_target = self.scroll_target.clamp(0.0, self.max_scroll_px());
+        let max=self.max_scroll_px();
+        self.scroll_target = self.scroll_target.clamp(0.0,max);
+        self.scroll_end_pinned=max>0.0 && self.scroll_target>=max;
     }
 
     /// Whether a smooth scroll animation is in progress.
@@ -985,8 +1011,10 @@ impl App {
         let now=Instant::now();
         let dt=self.scroll_tick_at.replace(now).map_or(1.0/180.0,|t|now.saturating_duration_since(t).as_secs_f32());
         self.scroll_px += diff * crate::animation::decay_step(0.22,180.0,dt);
-        if (self.scroll_target-self.scroll_px).abs()<0.4 {self.scroll_px=self.scroll_target;self.scroll_tick_at=None;}
+        let settled=(self.scroll_target-self.scroll_px).abs()<0.4;
+        if settled {self.scroll_px=self.scroll_target;self.scroll_tick_at=None;}
         self.refresh_visual();
+        if settled && self.scroll_end_pinned{self.report_scroll("wheel-settled");}
     }
 
     /// Manual key-repeat (we don't drive sctk's calloop repeat): after an
@@ -1288,6 +1316,7 @@ impl App {
             self.scrollbar_drag=None;return;
         };
         let next=scrollbar_offset(y,anchor,top,bottom,height,max);
+        self.scroll_end_pinned=max>0.0 && next>=max;
         if next!=self.scroll_px{
             self.scroll_px=next;
             self.scroll_target=next;
@@ -1449,6 +1478,7 @@ impl App {
         self.sel_anim = Instant::now() - Duration::from_secs(1);
         self.scroll_px = 0.0;
         self.scroll_target = 0.0;
+        self.scroll_end_pinned=false;
         self.caret_clock = Instant::now(); // caret solid right after typing
         // Stagger-reveal only the first list shown after opening (consume the
         // arm); typing or switching modes afterwards shows the list instantly.
@@ -1850,12 +1880,12 @@ impl App {
         let total=rows.len();
         let scroll_height=self.scroll_view_height();
         let max_scroll=result_scroll_limit(total,scroll_height);
-        self.scroll_px=self.scroll_px.clamp(0.0,max_scroll);
-        self.scroll_target=self.scroll_target.clamp(0.0,max_scroll);
-        let selection=(!rows.is_empty()).then_some(RESULTS_TOP+self.selected as f32*ROW_H-self.scroll_px);
+        // Compute all borrowed row information before updating scroll.
+        let calc=rows.first().is_some_and(|r|r.source==ResultSource::Calculator);
+        self.reconcile_scroll_range(max_scroll);
+        let selection=(total>0).then_some(RESULTS_TOP+self.selected as f32*ROW_H-self.scroll_px);
         let hovered=if self.collapsing {None} else {self.hovered_row.filter(|&i|i!=self.selected && i<total)};
         let hover_top=hovered.map(|i|RESULTS_TOP+i as f32*ROW_H-self.scroll_px);
-        let calc=rows.first().is_some_and(|r|r.source==ResultSource::Calculator);
         let track_top=if calc {RESULTS_TOP+ROW_H+12.0} else {RESULTS_TOP};
         let (sb_top,sb_h)=scrollbar_geometry(total,surface_height,track_top,self.scroll_px,max_scroll);
         let reveal=self.reveal_t();
@@ -1893,8 +1923,7 @@ impl App {
         };
         let scroll_height=self.scroll_view_height();
         let max_scroll = result_scroll_limit(row_count,scroll_height);
-        self.scroll_px = self.scroll_px.clamp(0.0, max_scroll);
-        self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
+        self.reconcile_scroll_range(max_scroll);
         let rows: &[SearchResult] = if self.collapsing {
             &self.render_rows
         } else {
@@ -2098,6 +2127,14 @@ mod inline_completion_tests{
     }
 }
 
+fn reconcile_scroll(px:f32,target:f32,max:f32,pinned:bool)->(f32,f32){
+    let settled=(px-target).abs()<0.4;
+    if pinned {
+        (if settled {max}else{px.clamp(0.0,max)},max)
+    }else{
+        (px.clamp(0.0,max),target.clamp(0.0,max))
+    }
+}
 fn result_viewport_height(panel_height:f32)->f32{
     (panel_height-RESULTS_TOP-RESULTS_END_PAD).max(0.0)
 }
@@ -2141,6 +2178,16 @@ mod scrollbar_drag_tests{
         }
         assert_eq!(result_scroll_limit(10,RESULTS_TOP+10.0*ROW_H+RESULTS_END_PAD),0.0);
         assert!(result_scroll_limit(5,260.0)>0.0);
+    }
+    #[test]
+    fn pinned_end_survives_visible_height_change(){
+        let n=150;
+        let old=result_scroll_limit(n,607.0);
+        let new=result_scroll_limit(n,570.0);
+        assert_eq!(reconcile_scroll(old,old,new,true),(new,new));
+        assert_eq!(reconcile_scroll(old-100.0,old,new,true),(old-100.0,new));
+        assert_eq!(reconcile_scroll(150.0,150.0,new,false),(150.0,150.0));
+        assert_eq!(RESULTS_TOP+n as f32*ROW_H-new,570.0-RESULTS_END_PAD);
     }
     #[test]
     fn rounded_corner_endpoint_captures_last_row(){
@@ -2395,6 +2442,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button, .. } if *button == 0x110 => {
                     if self.scrollbar_drag.take().is_some(){
+                        self.report_scroll("drag-release");
                         let (dx,dy)=self.panel_position(event.position.0,event.position.1);
                         self.update_cursor(dx,dy);
                         self.update_hovered_row(Some((dx,dy)));
@@ -2423,8 +2471,11 @@ impl PointerHandler for App {
 
         if scroll_delta != 0 && self.scrollbar_drag.is_none() && self.max_scroll_px()>0.0 {
             // Nudge the target; tick_scroll eases scroll_px toward it.
+            let max=self.max_scroll_px();
             self.scroll_target =
-                (self.scroll_target + scroll_delta as f32 * ROW_H).clamp(0.0, self.max_scroll_px());
+                (self.scroll_target + scroll_delta as f32 * ROW_H).clamp(0.0,max);
+            self.scroll_end_pinned=max>0.0 && self.scroll_target>=max;
+            if self.scroll_end_pinned{self.report_scroll("wheel-end-target");}
         }
     }
 }

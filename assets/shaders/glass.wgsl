@@ -308,27 +308,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0,0.0,0.0,shadow_alpha*u.anim.w);
     }
 
-    let inside = max(-dist, 0.0);
-    let material_fade = smootherstep(0.0, max(u.material_fade_width, 1.0), inside);
-    let eas = clamp(u.edge_alpha_scale, 0.0, 1.0);
-    let edge_material_scale = eas + (1.0 - eas) * material_fade;
-
-    let n = p / res;
-    let top_left = (1.0 - n.x) * 0.45 + (1.0 - n.y) * 0.55;
-    let edge_factor = 1.0 - smootherstep(0.0, max(u.border_width, 0.01), inside);
-    let border_highlight = edge_factor * pow(max(top_left, 0.0), 2.2) * u.highlight_strength;
-
-    var rgb = u.tint;
-    rgb = rgb + (vec3<f32>(1.0, 1.0, 1.0) - rgb) * border_highlight;
-
-    let glass_alpha=mix(u.base_alpha,u.palette[0].w,smootherstep(54.0,150.0,res.y));
-    var a = clamp(glass_alpha * edge_material_scale + border_highlight * 0.12, 0.0, 1.0);
-
-    // Keep an unmodified material sample for the outline ring. Inner controls
-    // and row plates must not brighten or thicken the perimeter.
-    // V14 compact material: a single tint/alpha, no moving highlight,
-    // directional shadow or depth-dependent opacity.
-    if res.y<=54.01 {rgb=u.tint; a=clamp(u.base_alpha,0.0,1.0);}
+    // Identical material for compact, expanded and liquid mode shapes.
+    // Backdrop blur is supplied by the same compositor region protocol.
+    var rgb=u.tint;
+    var a=clamp(u.base_alpha,0.0,1.0);
     let edge_rgb = rgb;
     let edge_alpha = a;
     // Clip only at the search divider here. The final inner silhouette

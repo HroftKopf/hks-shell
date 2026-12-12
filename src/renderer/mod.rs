@@ -1448,6 +1448,9 @@ impl Renderer {
         self.write_uniforms();
     }
 
+    pub(crate) fn visible_panel_height(&self)->f32{
+        self.visual_height.unwrap_or(self.context.logical.1 as f32)
+    }
     /// Set the smooth-scroll offset (logical px the results are shifted up by).
     pub fn set_scroll_offset(&mut self, px: f32) {
         if self.scroll_offset==px {return;}
