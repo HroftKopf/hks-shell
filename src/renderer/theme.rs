@@ -25,7 +25,7 @@ impl Palette {
         foreground:[34,48,57],
         secondary:[75,94,105],
         symbol:[69,84,93],
-        accent:[41,100,202],
+        accent:[57,111,200],
         on_accent:[255,255,255],
         expanded_opacity:0.50,
     };

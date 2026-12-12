@@ -389,7 +389,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.sel_height > 0.5) {
         // Slightly larger inset on the right so the plate clears the scrollbar
         // thumb (its left edge sits at res.x - 11.5) instead of touching it.
-        // Rows inset from the panel edge; selected plate radius 20.5.
+        // Rows inset from the panel edge; selected plate radius 17.0.
         let inset = 12.0;
         let hl_center = vec2<f32>(res.x * 0.5, u.sel_top + u.sel_height * 0.5);
         let hl_d = sd_control(p-hl_center,2u);

@@ -249,8 +249,8 @@ impl Uniforms {
         // lengths, not launcher height, determine each control's ramps.
         let specs=[
             (1.8,22.6,0.9,small),
-            (row_w,48.0,20.5,params.corner_smoothing_row),
-            (row_w,(sel_height-5.0).max(0.002),20.5,params.corner_smoothing_row),
+            (row_w,48.0,17.0,params.corner_smoothing_row),
+            (row_w,(sel_height-5.0).max(0.002),17.0,params.corner_smoothing_row),
             (row_w,54.0+calc_grow.max(0.0),23.5,params.corner_smoothing_card),
             (34.0,34.0,12.0,small),
             (34.0+2.0*grow,34.0+2.0*grow,12.0+grow*0.5,small),
