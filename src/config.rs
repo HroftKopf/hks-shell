@@ -277,7 +277,7 @@ mod tests {
     fn light_theme_accepts_old_name(){
         let light:Config=toml::from_str("theme = \"light\"").unwrap();
         let old:Config=toml::from_str("theme = \"macos-style\"").unwrap();
-        assert_eq!(light.theme,Theme::Light);
+        assert_eq!(light.theme,super::Theme::Light);
         assert_eq!(old.theme,light.theme);
     }
     #[test]
