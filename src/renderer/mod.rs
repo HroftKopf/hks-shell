@@ -88,8 +88,11 @@ const CALC_EXPR_FONT: f32 = 11.5; // small "expr =" line above the answer
 const CALC_LEFT: f32 = 34.0; // calc field text left pad (no row icon)
 const RESULT_LEFT: f32 = 69.6; // name start (tile-left + tile + gap), +3px right
 pub const RESULTS_TOP: f32 = BAR_H + 7.0; // results top padding
-// Keep the full scrollbar inside the straight side, above the 27px corner.
-pub const SCROLLBAR_BOTTOM_PAD:f32=32.0;
+// Visual endpoint is independent of the last row's content clearance.
+pub const SCROLLBAR_BOTTOM_PAD:f32=21.0;
+pub(crate) fn scrollbar_track_bottom(height:f32)->f32{
+    (height-SCROLLBAR_BOTTOM_PAD).max(0.0)
+}
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
 const NAME_DY: f32 = 13.0;
 const ICON_LEFT: f32 = 20.0; // icon tile left
@@ -208,7 +211,7 @@ struct Uniforms {
     panel: [f32; 4],
     outline: [f32;4], // RGB and opacity
     effects: [f32;4], // outline width, shadow opacity, softness, y offset
-    margin: [f32;4], // physical margin in x/y, reserved z/w
+    margin: [f32;4], // physical margin in x/y, logical scrollbar bottom in z
     planes: [[f32; 4]; crate::geometry::PLANES],
     mode_profile: mode_selector::PackedProfile,
     mode_centers: [f32;4],
@@ -256,8 +259,8 @@ impl Uniforms {
             (row_w,54.0+calc_grow.max(0.0),18.0,params.corner_smoothing_card),
             (34.0,34.0,12.0,small),
             (34.0,34.0,12.0,small),
-            (3.0,(h-SCROLLBAR_BOTTOM_PAD-sb_track_top).max(0.002),1.5,small),
-            (5.0,(scrollbar_height-2.0).max(0.002),2.5,small),
+            (3.0,(scrollbar_track_bottom(h)-sb_track_top).max(0.002),1.5,small),
+            (5.0,scrollbar_height.max(0.002),2.5,small),
         ];
         let mut shape_rects=[[0.0;4];8];
         let mut shape_planes=[[[0.0;4];32];8];
@@ -306,7 +309,7 @@ impl Uniforms {
             panel: layer.panel,
             outline: layer.outline,
             effects: layer.effects,
-            margin: layer.margin,
+            margin: [layer.margin[0],layer.margin[1],scrollbar_track_bottom(h),0.0],
             planes: curve.planes,
             mode_profile: if lh<=BAR_H+0.01 {mode_selector::profile(curve,lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
             mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw,1.0,0)],
