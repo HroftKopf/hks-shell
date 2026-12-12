@@ -742,6 +742,12 @@ impl App {
                     self.fill_query(accept);
                     return;
                 }
+                if self.cursor==self.query.len() {
+                    if let Some((_,accept))=self.result_completion(){
+                        self.fill_query(accept);
+                        return;
+                    }
+                }
                 self.move_cursor(1);
             }
             Keysym::Home => self.set_cursor(0),
@@ -1138,6 +1144,23 @@ impl App {
         self.query = text;
         self.cursor = self.query.len();
         self.on_query_changed();
+    }
+
+    /// Prefix completion follows the current keyboard selection. Do not
+    /// replace fuzzy queries, explicit filters or clipboard content.
+    fn result_completion(&self)->Option<(String,String)>{
+        if self.collapsing || self.mode_chooser_active() || self.cursor!=self.query.len()
+            || !self.ghost_tail.is_empty() || self.query.trim().is_empty()
+            || self.query.trim()!=self.query {
+            return None;
+        }
+        let req=SearchRequest::build(self.mode,&self.query);
+        if !matches!(req.scope,Scope::None) || req.extension.is_some(){return None;}
+        let result=self.results.get(self.selected)?;
+        if !matches!(result.source,ResultSource::App|ResultSource::FileName|ResultSource::FileContent)
+            || !matches!(&result.action,Action::Launch{..}|Action::Open{..}){return None;}
+        let tail=completion_suffix(&self.query,&result.title)?;
+        Some((tail,result.title.clone()))
     }
 
     /// Recompute the inline `in:<dir>` completion for the current query. Sets
@@ -1914,7 +1937,24 @@ impl App {
         let sel_grow = self.sel_grow;
         let reveal_t = self.reveal_t();
         let cursor = self.cursor.min(text.len());
-        let ghost_tail = self.ghost_tail.clone();
+        let (inline_hint,calculator_hint)=if self.collapsing || self.mode_chooser_active() || placeholder || self.cursor!=self.query.len(){
+            (None,false)
+        }else if let Some(answer)=big_answer.as_ref(){
+            (Some(format!("= {answer}")),true)
+        }else if !self.ghost_tail.is_empty(){
+            (Some(self.ghost_tail.clone()),false)
+        }else if let Some(result)=self.results.get(self.selected){
+            let action=match &result.action {
+                Action::Launch{..}|Action::Open{..}=>Some("Open"),
+                Action::Copy{..}=>Some("Copy"),
+                Action::None=>None,
+            };
+            let hint=action.map(|label|match self.result_completion(){
+                Some((tail,_))=>format!("{tail} — {label}"),
+                None=>format!("— {label}"),
+            });
+            (hint,false)
+        }else{(None,false)};
         if let Some(ui) = self.ui.as_mut()
             && let Some(renderer) = ui.renderer.as_mut()
         {
@@ -1925,10 +1965,11 @@ impl App {
             renderer.set_chip("",0.0);
             renderer.set_mode_highlight(mode_index, mode_pos);
             renderer.set_text(&text, placeholder, cursor);
-            renderer.set_ghost(&ghost_tail);
+            // The common inline pill replaces the unframed ghost text.
+            renderer.set_ghost("");
             renderer.set_hints(&hints, &sel_hints);
             renderer.set_answer(big_answer.as_deref());
-            renderer.set_inline_answer(if self.collapsing {None}else{big_answer.as_deref()});
+            renderer.set_inline_hint(inline_hint.as_deref(),calculator_hint);
             renderer.set_calc_expr(calc_expr.as_deref());
             // With a calc field the search-row divider drops to below it
             // (drawn as the separator), so hide the one under the bar.
@@ -1948,6 +1989,33 @@ impl App {
             renderer.set_scrollbar(sb_top, sb_h, sb_track_top);
         }
         self.dirty = true;
+    }
+}
+
+/// Case-insensitive prefix without slicing a UTF-8 string at a byte
+/// boundary inferred from another string.
+fn completion_suffix(query:&str,title:&str)->Option<String>{
+    if query.is_empty() || title.contains(['\n','\r']) {return None;}
+    let mut chars=title.char_indices();
+    let mut end=0;
+    for q in query.chars(){
+        let (i,t)=chars.next()?;
+        if !q.to_lowercase().eq(t.to_lowercase()){return None;}
+        end=i+t.len_utf8();
+    }
+    let tail=title.get(end..)?;
+    (!tail.is_empty()).then(||tail.to_owned())
+}
+#[cfg(test)]
+mod inline_completion_tests{
+    use super::completion_suffix;
+    #[test] fn matches_prefix_only(){
+        assert_eq!(completion_suffix("dis","Discord").as_deref(),Some("cord"));
+        assert_eq!(completion_suffix("ПРА","Практика.docx").as_deref(),Some("ктика.docx"));
+        assert_eq!(completion_suffix("dsc","Discord"),None);
+        assert_eq!(completion_suffix("Discord","Discord"),None);
+        assert_eq!(completion_suffix("","Discord"),None);
+        assert_eq!(completion_suffix("a","a\nb"),None);
     }
 }
 

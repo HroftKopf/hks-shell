@@ -213,7 +213,7 @@ struct Uniforms {
     shape_rects: [[f32;4];8],
     shape_planes: [[[f32;4];32];8],
     palette: [[f32;4];5],
-    calc_inline: [f32;4],
+    inline_hint: [f32;4],
 }
 
 // Portable minimum uniform binding limit (16 KiB).
@@ -310,7 +310,7 @@ impl Uniforms {
             shape_rects,
             shape_planes,
             palette: params.palette.uniforms(),
-            calc_inline:[0.0;4],
+            inline_hint:[0.0;4],
         }
     }
 }
@@ -437,8 +437,9 @@ pub struct Renderer {
     mode_stretch: f32,
     /// Big calculator answer drawn over the first result row (empty = none).
     answer_buffer: Buffer,
-    inline_answer_buffer: Buffer,
-    inline_answer_key: Option<String>,
+    inline_hint_buffer: Buffer,
+    inline_hint_key: Option<String>,
+    inline_hint_calculator:bool,
     has_answer: bool,
     /// Small "expr =" line drawn above the big answer (empty = none).
     calc_expr_buffer: Buffer,
@@ -613,10 +614,10 @@ impl Renderer {
             Metrics::new(ANSWER_FONT, ANSWER_FONT + 4.0),
         );
         answer_buffer.set_size(Some(width as f32), Some(height as f32));
-        let mut inline_answer_buffer=Buffer::new(&mut font_system,Metrics::new(14.0,LINE_HEIGHT));
-        inline_answer_buffer.set_size(Some(width as f32),Some(BAR_H));
-        inline_answer_buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
-        inline_answer_buffer.shape_until_scroll(&mut font_system,false);
+        let mut inline_hint_buffer=Buffer::new(&mut font_system,Metrics::new(14.0,LINE_HEIGHT));
+        inline_hint_buffer.set_size(Some(width as f32),Some(BAR_H));
+        inline_hint_buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
+        inline_hint_buffer.shape_until_scroll(&mut font_system,false);
         let mut calc_expr_buffer = Buffer::new(
             &mut font_system,
             Metrics::new(CALC_EXPR_FONT, CALC_EXPR_FONT + 3.0),
@@ -820,8 +821,9 @@ impl Renderer {
             mode_pos: 0.0,
             mode_stretch: 0.0,
             answer_buffer,
-            inline_answer_buffer,
-            inline_answer_key:None,
+            inline_hint_buffer,
+            inline_hint_key:None,
+            inline_hint_calculator:false,
             has_answer: false,
             calc_expr_buffer,
             has_calc_expr: false,
@@ -1121,29 +1123,30 @@ impl Renderer {
         self.hint_shape_key=Some((width,hints.to_vec(),sel_hints.to_vec()));
     }
 
-    /// Inline result is separate from the query: never changes its text,
-    /// caret positions, completion behavior or clipboard contents.
-    pub fn set_inline_answer(&mut self,answer:Option<&str>){
-        if self.inline_answer_key.as_deref()==answer{return;}
-        self.inline_answer_key=answer.map(str::to_owned);
-        let text=answer.map(|s|format!("=  {s}")).unwrap_or_default();
-        self.inline_answer_buffer.set_text(&text,&Attrs::new().family(Family::Name("Inter")),Shaping::Advanced,None);
-        self.inline_answer_buffer.shape_until_scroll(&mut self.font_system,false);
+    /// Shared inline assistant: formatted display text only. Acceptance and
+    /// activation remain in the app, never in the paint layer.
+    pub fn set_inline_hint(&mut self,hint:Option<&str>,calculator:bool){
+        if self.inline_hint_key.as_deref()==hint && self.inline_hint_calculator==calculator{return;}
+        self.inline_hint_key=hint.map(str::to_owned);
+        self.inline_hint_calculator=calculator;
+        self.inline_hint_buffer.set_text(hint.unwrap_or(""),&Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),Shaping::Advanced,None);
+        self.inline_hint_buffer.shape_until_scroll(&mut self.font_system,false);
         self.glyphs_dirty=true;
         self.write_uniforms();
     }
     // x, width, header calculator icon visible, reserved.
-    fn inline_calc_layout(&self)->[f32;4]{
-        if self.inline_answer_key.is_none() || self.mode_stretch>0.001 || self.query_line_w<=0.0 {
+    fn inline_hint_layout(&self)->[f32;4]{
+        if self.inline_hint_key.is_none() || self.mode_stretch>0.001 || self.query_line_w<=0.0 {
             return [0.0;4];
         }
         let end=self.input_left/self.render_scale-self.input_scroll+self.query_line_w;
         let width=self.context.logical.0 as f32;
-        let icon=if end<width-58.0 {1.0}else{0.0};
-        let x=end+7.0;
-        let text_w=self.inline_answer_buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max);
-        let pill_w=text_w+18.0;
-        if icon==0.0 || x+pill_w>width-54.0 || x<self.input_left/self.render_scale {
+        let icon=if self.inline_hint_calculator && end<width-58.0 {1.0}else{0.0};
+        let x=end+4.0;
+        let text_w=self.inline_hint_buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max);
+        let pill_w=text_w+10.0;
+        let right=if icon>0.0 {width-54.0}else{mode_selector::input_right(width,self.mode_stretch)};
+        if x+pill_w>right || x<self.input_left/self.render_scale || text_w<=0.0 {
             return [0.0,0.0,icon,0.0];
         }
         [x,pill_w,icon,0.0]
@@ -1382,7 +1385,7 @@ impl Renderer {
                 self.params.shadow_opacity,self.params.shadow_softness,self.params.shadow_offset_y);
             uniforms.effects[1]=opacity;uniforms.effects[2]=sigma;uniforms.effects[3]=offset;
         }
-        uniforms.calc_inline=self.inline_calc_layout();
+        uniforms.inline_hint=self.inline_hint_layout();
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
@@ -1628,7 +1631,8 @@ impl Renderer {
         self.mode_pos=0.0;self.mode_stretch=0.0;
         self.chip_text_left=CHIP_LEFT*scale;self.input_left=CHIP_LEFT*scale;
         self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-2.0;
-        self.inline_answer_key=None;
+        self.inline_hint_key=None;
+        self.inline_hint_calculator=false;
         self.copy_hover=0.0;self.hover_top=0.0;
         self.rebuild_panel_curve();self.rebuild_mode_glyphs();self.write_uniforms();
         {let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&self.device,&self.config);}
@@ -1687,8 +1691,8 @@ impl Renderer {
                 }
             })
         } else { None };
-        let calc_inline=self.inline_calc_layout();
-        let calc_header_glyph=if calc_inline[2]>0.5 {
+        let inline_hint=self.inline_hint_layout();
+        let calc_header_glyph=if inline_hint[2]>0.5 {
             self.icon_id("filetype:calc").map(|base|{
                 let size=23.0;
                 CustomGlyph{id:IconCache::compose(base,self.presentation.opacity),
@@ -1789,10 +1793,10 @@ impl Renderer {
                             },
                             default_color: fade(Palette::color(palette.secondary,155)),
                         }));
-                    if calc_inline[1]>0.0 {
+                    if inline_hint[1]>0.0 {
                         areas.push(GlyphCommand::Text(TextLayer{
-                            buffer:&self.inline_answer_buffer,
-                            left:((calc_inline[0]+9.0)*self.render_scale).round(),
+                            buffer:&self.inline_hint_buffer,
+                            left:((inline_hint[0]+5.0)*self.render_scale).round(),
                             top:(TEXT_TOP*self.render_scale).round(),
                             scale:self.render_scale,
                             bounds:TextBounds{left:0,top:0,right:input_right,bottom:(BAR_H*self.render_scale) as i32},

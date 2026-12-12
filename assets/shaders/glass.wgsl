@@ -38,7 +38,7 @@ struct Uniforms {
     shape_rects: array<vec4<f32>,8>,
     shape_planes: array<array<vec4<f32>,32>,8>,
     palette: array<vec4<f32>,5>,
-    calc_inline: vec4<f32>,
+    inline_hint: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -335,16 +335,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // coverage already masks controls at the exact rounded bottom edge.
     let result_clip = smootherstep(59.0,60.0,p.y);
 
-    // Inline calculator result has its own quiet, light rounded plate.
-    if u.calc_inline.y>0.0 {
-        let half=vec2<f32>(u.calc_inline.y*0.5,13.0);
-        let center=vec2<f32>(u.calc_inline.x+half.x,27.0);
-        let d=sd_round_rect(p-center,half,8.0);
+    // Shared inline result, completion or action hint.
+    if u.inline_hint.y>0.0 {
+        let half=vec2<f32>(u.inline_hint.y*0.5,11.0);
+        let center=vec2<f32>(u.inline_hint.x+half.x,27.0);
+        let d=sd_round_rect(p-center,half,7.0);
         let k=(1.0-smootherstep(-0.75,0.75,d))*coverage;
         rgb=mix(rgb,vec3<f32>(1.0),k*0.78);
         a=mix(a,0.94,k);
     }
-    if u.calc_inline.z>0.5 {
+    if u.inline_hint.z>0.5 {
         let d=sd_round_rect(p-vec2<f32>(res.x-29.0,27.0),vec2<f32>(12.0),5.0);
         let k=(1.0-smootherstep(-0.75,0.75,d))*coverage;
         rgb=mix(rgb,vec3<f32>(1.0),k*0.38);
