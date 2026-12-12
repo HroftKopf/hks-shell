@@ -192,12 +192,23 @@ pub fn merge_shape(w:f32,t:f32)->[f32;4]{
     // Reparameterize all four tracks together to preserve their relative timing.
     let t=smooth(0.0,1.0,t);
     let width=w-(w-main_width(w,1.0))*(1.0-t).powf(2.6);
-    [width,1.0-smooth(0.18,0.45,t),1.0-smooth(0.32,0.64,t),
-        1.0-smooth(0.55,0.87,t)]
+    // These are union participation weights, NOT circle scales.
+    // Keep each button intact while the expanding body passes over it.
+    // The first two can be culled after their outer edge is safely behind
+    // the body's rounded corner. The last resolves into the final corner
+    // over the last four logical pixels, avoiding a silhouette snap.
+    let covered=|i:usize|{
+        let right=center(w,1.0,i)+radius_x(w,1.0,i);
+        1.0-smooth(right+32.0,right+40.0,width)
+    };
+    [width,covered(0),covered(1),1.0-smooth(w-4.0,w,width)]
 }
-pub fn merge_icon_alpha(t:f32,i:usize)->f32{
-    let lag=i as f32*0.025;
-    1.0-smooth(lag,0.36+lag,t)
+pub fn merge_icon_alpha(w:f32,t:f32,i:usize)->f32{
+    let width=merge_shape(w,t)[0];
+    let cx=center(w,1.0,i);
+    // Keep the symbol visible until the foreground actually crosses it.
+    // The glyph batch also clips its covered pixels at the moving edge.
+    1.0-smooth(cx+7.0,cx+18.0,width)
 }
 pub fn merge_icon_blur(t:f32)->u8{
     (smooth(0.0,0.30,t)*BLUR_LEVELS as f32).round() as u8
@@ -220,13 +231,14 @@ fn merge_distance(curve:&Curve,h:f32,shape:[f32;4],centers:[f32;3],rx0:f32,x:f32
     for i in 0..3{
         let f=shape[i+1];
         if f<=0.001{continue;}
-        let rx=rx0*f;
-        let ry=27.0*f;
+        let rx=rx0;
+        let ry=27.0;
         let q=((x-centers[i])/rx).hypot((y-27.0)/ry);
         let b=(q-1.0)*rx.min(ry);
-        let k=8.0*taper*f;
-        d=if k>0.0001{let m=(k-(d-b).abs()).max(0.0)/k;
+        let k=8.0*taper;
+        let joined=if k>0.0001{let m=(k-(d-b).abs()).max(0.0)/k;
             d.min(b)-m*m*k*0.25}else{d.min(b)};
+        d+=(joined-d)*f;
     }
     d
 }
@@ -277,6 +289,20 @@ mod merge_tests{
             for j in 1..4{assert!(next[j]<=old[j]&&next[j]>=0.0);}
             old=next;
         }
+    }
+    #[test] fn exposed_buttons_keep_full_union_weight(){
+        let w=540.0;
+        for i in 0..3{
+            for j in 0..=100{
+                let t=j as f32/100.0;
+                let shape=merge_shape(w,t);
+                if shape[0]<center(w,1.0,i)-radius_x(w,1.0,i){
+                    assert_eq!(shape[i+1],1.0);
+                    assert_eq!(merge_icon_alpha(w,t,i),1.0);
+                }
+            }
+        }
+        assert_eq!(merge_shape(w,1.0),[w,0.0,0.0,0.0]);
     }
     #[test] fn merge_tracks_have_exact_endpoints(){
         assert_eq!(merge_height(0.0,567.0),HEIGHT);

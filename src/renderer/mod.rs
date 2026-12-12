@@ -901,7 +901,7 @@ impl Renderer {
             });
         }
         for (i,&icon) in MODE_ICONS.iter().enumerate() {
-            let alpha=(if self.mode_merging {mode_selector::merge_icon_alpha(1.0-p,i)}
+            let alpha=(if self.mode_merging {mode_selector::merge_icon_alpha(w,1.0-p,i)}
                 else {mode_selector::icon_alpha(p,i)})*self.presentation.opacity;
             let level=if self.mode_merging {mode_selector::merge_icon_blur(1.0-p)}
                 else{mode_selector::icon_blur_level(p,i)};
@@ -2002,7 +2002,13 @@ impl Renderer {
                                     as u8,
                             ),
                         }));
-                        // Mode-selector icons (Apps/Files/Clipboard) on the right.
+                        // Header symbols remain in front. Detached mode
+                        // glyphs are behind the growing body: clip them at
+                        // its moving right edge instead of fading early.
+                    let header_count=if self.mode_merging{
+                        self.mode_glyphs.iter().take_while(|g|g.left<50.0).count()
+                    }else{self.mode_glyphs.len()};
+                    let (header,detached)=self.mode_glyphs.split_at(header_count);
                     areas.push(GlyphCommand::Icon(IconLayer {
                             buffer: &self.icon_anchor,
                             left: 0.0,
@@ -2015,8 +2021,19 @@ impl Renderer {
                                 bottom: self.panel_px.1 as i32,
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            glyphs: &self.mode_glyphs,
+                            glyphs: header,
                         }));
+                    if !detached.is_empty(){
+                        areas.push(GlyphCommand::Icon(IconLayer {
+                            buffer:&self.icon_anchor,left:0.0,top:0.0,scale:self.render_scale,
+                            bounds:TextBounds{
+                                left:((body_width-0.5)*sx).ceil() as i32,
+                                top:0,right:self.panel_px.0 as i32,bottom:self.panel_px.1 as i32,
+                            },
+                            default_color:fade(TextColor::rgba(255,255,255,255)),
+                            glyphs:detached,
+                        }));
+                    }
                         // Small "expr =" line above the answer (empty otherwise).
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.calc_expr_buffer,

@@ -55,6 +55,7 @@ const MAX_ROWS: usize = 10;
 // End-of-list clearance only. Rows still clip at the actual rounded outline
 // while scrolling, not at an inset horizontal line.
 const RESULTS_END_PAD: f32 = 16.0;
+const INFO_END_PAD:f32=7.0;
 
 /// Duration of the selection-lift animation (icon/tile grow, hint slide-in).
 const SEL_GROW_DUR: f32 = 0.22;
@@ -1674,7 +1675,10 @@ impl App {
                 .and_then(|u| u.renderer.as_ref())
                 .map(|r| r.calc_grow())
                 .unwrap_or(0.0);
-            let natural=RESULTS_TOP+row_offset(rows,self.browse_separator().filter(|&s|s<rows))+RESULTS_END_PAD+calc_pad+calc_grow;
+            let end_pad=if self.results.len()==1 && matches!(&self.results[0].action,Action::None){
+                INFO_END_PAD
+            }else{RESULTS_END_PAD};
+            let natural=RESULTS_TOP+row_offset(rows,self.browse_separator().filter(|&s|s<rows))+end_pad+calc_pad+calc_grow;
             // Keep the content (not the transparent shadow) on the output.
             // Short screens simply show fewer rows with the same scroll math.
             let available=(self.output_height as f32
@@ -2290,6 +2294,9 @@ fn result_viewport_height(panel_height:f32)->f32{
     (panel_height-RESULTS_TOP-RESULTS_END_PAD).max(0.0)
 }
 fn result_scroll_limit(total:usize,panel_height:f32,section:Option<usize>)->f32{
+    // The compact informational panel intentionally has a smaller end
+    // inset. A single fully fitting row must not acquire a fake scrollbar.
+    if total==1 && panel_height>=RESULTS_TOP+ROW_H+INFO_END_PAD{return 0.0;}
     (row_offset(total,section)-result_viewport_height(panel_height)).max(0.0)
 }
 
@@ -2314,6 +2321,10 @@ mod scrollbar_drag_tests{
         assert_eq!(scrollbar_offset(260.0,0.5,60.0,460.0,40.0,1800.0),900.0);
         assert_eq!(scrollbar_offset(470.0,0.5,60.0,460.0,40.0,1800.0),1800.0);
         assert_eq!(scrollbar_offset(200.0,0.5,60.0,100.0,40.0,1800.0),0.0);
+    }
+    #[test]
+    fn short_info_panel_does_not_scroll(){
+        assert_eq!(result_scroll_limit(1,RESULTS_TOP+ROW_H+INFO_END_PAD,None),0.0);
     }
     #[test]
     fn final_row_is_fully_visible_at_scroll_limit(){

@@ -210,13 +210,15 @@ fn merging_distance(p:vec2<f32>)->f32{
     for(var i=0u;i<3u;i+=1u){
         let f=u.merge[i+1u];
         if f<=0.001{continue;}
-        let radii=vec2<f32>(u.mode_centers.w,27.0)*f;
+        let radii=vec2<f32>(u.mode_centers.w,27.0);
         let b=(length((p-vec2<f32>(u.mode_centers[i],27.0))/radii)-1.0)*min(radii.x,radii.y);
-        let k=8.0*taper*f;
+        let k=8.0*taper;
+        var joined=min(d,b);
         if k>0.0001{
             let m=max(k-abs(d-b),0.0)/k;
-            d=min(d,b)-m*m*k*0.25;
-        }else{d=min(d,b);}
+            joined-=m*m*k*0.25;
+        }
+        d=mix(d,joined,f);
     }
     return d;
 }
