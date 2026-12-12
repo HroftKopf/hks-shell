@@ -30,7 +30,7 @@ pub(crate) mod hierarchy;
 mod resources;
 pub(crate) mod layout;
 use resources::CurveCache;
-use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES, RootComposition, begin_color_pass};
+use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES, begin_color_pass};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
 use scale::{LogicalPx, RenderContext};
@@ -269,10 +269,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
-    transition_pipeline: wgpu::RenderPipeline,
-    transition_uniform: wgpu::Buffer,
-    transition_sampler: wgpu::Sampler,
-    transition_target: Option<wgpu::Texture>,
+    root_effect: composition::RootEffect,
     transition_pose: [f32; 4],
     uniform_buffer: wgpu::Buffer,
     uniforms_dirty: std::cell::Cell<bool>,
@@ -668,31 +665,14 @@ impl Renderer {
             cache: None,
         });
 
-        let transition_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("launcher transition"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/transition.wgsl").into()),
-        });
-        let transition_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("launcher transition"),
-            layout: None,
-            vertex: wgpu::VertexState { module: &transition_shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &transition_shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
-            primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
-        });
-        let transition_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("transition pose"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
-        });
-        let transition_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
-        });
+        let root_effect = composition::RootEffect::new(&device,format);
         let mut renderer = Self {
             surface,
             device,
             queue,
             config,
             pipeline,
-            transition_pipeline, transition_uniform, transition_sampler,
-            transition_target: None, transition_pose: [1.0,1.0,1.0,0.0],
+            root_effect, transition_pose: [1.0,1.0,1.0,0.0],
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(false),
             row_shape_key:None,hint_shape_key:None,input_shape_key:None,chip_shape_key:None,
@@ -1451,18 +1431,7 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let transitioning = RootComposition::from_pose(self.transition_pose).isolated();
-        let source_view = if transitioning {
-            let size = wgpu::Extent3d { width: self.config.width, height: self.config.height, depth_or_array_layers: 1 };
-            if self.transition_target.as_ref().is_none_or(|t| t.size() != size) {
-                self.transition_target = Some(self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("transition scene"), size, mip_level_count: 1, sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2, format: self.config.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
-                }));
-            }
-            self.transition_target.as_ref().map(|t| t.create_view(&Default::default()))
-        } else { self.transition_target = None; None };
+        let source_view=self.root_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),self.transition_pose);
 
         let glyphs=crate::perf::span(crate::perf::Stage::Glyphs);
         // Prepare text for this frame.
@@ -1754,23 +1723,9 @@ impl Renderer {
             }
         }
 
-        if let Some(source) = source_view.as_ref() {
-            let center_y = self.pad_px as f32 + self.visual_height.map(|h| h*self.render_scale).unwrap_or(self.panel_px.1 as f32)*0.5;
-            let [sx,sy,alpha,blur] = self.transition_pose;
-            let uniform = [sx,sy,alpha,blur*self.render_scale,self.config.width as f32*0.5,center_y,self.config.width as f32,self.config.height as f32];
-            self.queue.write_buffer(&self.transition_uniform, 0, bytemuck::cast_slice(&uniform));
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("transition bindings"), layout: &self.transition_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(source) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.transition_sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: self.transition_uniform.as_entire_binding() },
-                ],
-            });
-            let mut pass = begin_color_pass(&mut encoder,&view,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"transition composite");
-            pass.set_pipeline(&self.transition_pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.draw(0..3, 0..1);
+        if source_view.is_some() {
+            let center_y=self.pad_px as f32+self.visual_height.map(|h|h*self.render_scale).unwrap_or(self.panel_px.1 as f32)*0.5;
+            self.root_effect.encode(&self.queue,&mut encoder,&view,self.transition_pose,self.render_scale,[self.config.width as f32*0.5,center_y],(self.config.width,self.config.height));
         }
         let commands=encoder.finish();
         drop(encode);

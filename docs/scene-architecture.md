@@ -212,3 +212,16 @@ FrameGate models committed callback waits, failed acquisition retries and a
 behavior is unchanged. Dismissal bypasses the callback gate to preserve the
 approved 100ms fade and 60ms backdrop cutoff. Tests cover root isolation and
 frame gate state; compile and visual validation pending.
+
+## 4.4: shared isolated composition resources
+
+RootEffect now owns the existing full-scene transition shader, uniform,
+isolated target and cached binding; launcher no longer constructs composite
+passes or transition bindings itself. Generic nested groups and root effects
+share ColorTarget allocation and the color-pass contract. Neutral frames
+still draw directly; active effects reuse bindings until dimensions change.
+Shader, uniform layout, raster placement, draw order and backdrop timing
+are unchanged. Launcher remains a specialized material + retained glyph
+batch rather than a per-control LayerNode tree. This establishes reusable
+composition infrastructure, not full per-control scene graph migration.
+Build and visual regression validation pending.

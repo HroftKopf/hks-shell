@@ -87,3 +87,79 @@ impl RootComposition {
     pub fn isolated(self)->bool {self==Self::Isolated}
 }
 #[cfg(test)] mod root_tests {use super::*;#[test] fn neutral_path_has_no_group(){assert!(!RootComposition::from_pose([1.0,1.0,1.0,0.0]).isolated());assert!(RootComposition::from_pose([1.0,1.0,0.8,0.0]).isolated());assert!(RootComposition::from_pose([1.0,1.0,1.0,2.0]).isolated());}}
+
+/// Shared isolated render target, used by both root effects and nested groups.
+/// Color format and dimensions are fixed for the lifetime of a target.
+pub(super) struct ColorTarget {
+    pub texture:wgpu::Texture,
+    pub view:wgpu::TextureView,
+}
+impl ColorTarget {
+    pub fn new(device:&wgpu::Device,format:wgpu::TextureFormat,size:(u32,u32),label:&str)->Self {
+        let texture=device.create_texture(&wgpu::TextureDescriptor {
+            label:Some(label),size:wgpu::Extent3d{width:size.0,height:size.1,depth_or_array_layers:1},
+            mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,
+            usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[],
+        });
+        let view=texture.create_view(&Default::default());
+        Self{texture,view}
+    }
+}
+/// Whole-scene transform and blur. Owns the root target and its binding;
+/// material renderers remain responsible only for painting their content.
+pub(super) struct RootEffect {
+    pipeline:wgpu::RenderPipeline,
+    uniform:wgpu::Buffer,
+    sampler:wgpu::Sampler,
+    target:Option<ColorTarget>,
+    binding:Option<wgpu::BindGroup>,
+    key:Option<(wgpu::TextureFormat,(u32,u32))>,
+}
+impl RootEffect {
+    pub fn new(device:&wgpu::Device,format:wgpu::TextureFormat)->Self {
+        let transition_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("launcher transition"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/transition.wgsl").into()),
+        });
+        let transition_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("launcher transition"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &transition_shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState { module: &transition_shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
+            primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
+        });
+        let transition_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("transition pose"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let transition_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
+        });
+        Self{pipeline:transition_pipeline,uniform:transition_uniform,sampler:transition_sampler,target:None,binding:None,key:None}
+    }
+    pub fn prepare(&mut self,device:&wgpu::Device,format:wgpu::TextureFormat,size:(u32,u32),pose:[f32;4])->Option<wgpu::TextureView> {
+        if !RootComposition::from_pose(pose).isolated() {
+            self.binding=None;self.target=None;self.key=None;return None;
+        }
+        if self.key!=Some((format,size)) {
+            let target=ColorTarget::new(device,format,size,"transition scene");
+            let binding=device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label:Some("transition bindings"),layout:&self.pipeline.get_bind_group_layout(0),
+                entries:&[
+                    wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&target.view)},
+                    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)},
+                    wgpu::BindGroupEntry{binding:2,resource:self.uniform.as_entire_binding()},
+                ],
+            });
+            self.target=Some(target);self.binding=Some(binding);self.key=Some((format,size));
+        }
+        self.target.as_ref().map(|t|t.texture.create_view(&Default::default()))
+    }
+    pub fn encode(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,destination:&wgpu::TextureView,pose:[f32;4],scale:f32,center:[f32;2],size:(u32,u32)) {
+        let Some(binding)=self.binding.as_ref() else {return;};
+        let [sx,sy,alpha,blur]=pose;
+        let uniform=[sx,sy,alpha,blur*scale,center[0],center[1],size.0 as f32,size.1 as f32];
+        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&uniform));
+        let mut pass=begin_color_pass(encoder,destination,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"transition composite");
+        pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,binding,&[]);pass.draw(0..3,0..1);
+    }
+}

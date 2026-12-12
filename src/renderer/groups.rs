@@ -4,7 +4,7 @@
 use super::{hierarchy::{CompositeCommand,LayerNode,PositionedPanel,Rect},panels::{Panel,PanelRenderer,PanelUniform},scale::RenderContext};
 use wgpu::util::DeviceExt;
 
-struct Target { _texture:wgpu::Texture, view:wgpu::TextureView }
+use super::composition::ColorTarget;
 struct GroupSlot {buffer:wgpu::Buffer,bind:wgpu::BindGroup,snapshot:PanelUniform,depth:usize}
 pub struct GroupRenderer {
     panels:PanelRenderer,
@@ -13,7 +13,7 @@ pub struct GroupRenderer {
     pipeline:wgpu::RenderPipeline,
     format:wgpu::TextureFormat,
     size:(u32,u32),
-    targets:Vec<Target>,
+    targets:Vec<ColorTarget>,
     text_used:usize,
     panel_slots:Vec<super::panels::PreparedPanel>,
     curves:super::resources::CurveCache,
@@ -56,15 +56,7 @@ impl GroupRenderer {
         if self.size!=size {self.targets.clear();self.group_slots.clear();self.size=size;}
         // Retain targets at the high-water depth until a resize; slots may reference them.
         while self.targets.len()<depth {
-            let texture=device.create_texture(&wgpu::TextureDescriptor {
-                label:Some("isolated group target"),
-                size:wgpu::Extent3d {width:size.0,height:size.1,depth_or_array_layers:1},
-                mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:self.format,
-                usage:wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats:&[],
-            });
-            let view=texture.create_view(&Default::default());
-            self.targets.push(Target{_texture:texture,view});
+            self.targets.push(ColorTarget::new(device,self.format,size,"isolated group target"));
         }
     }
     /// Clear and encode the entire tree. The caller owns submission/present.
