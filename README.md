@@ -5,7 +5,7 @@ Designed around [Niri](https://github.com/YaLTeR/niri), with a translucent glass
 interface, continuous-corner geometry, and a resident daemon for quick access.
 
 <p align="center">
-  <img src="docs/launcher-idle.png" width="760" alt="hks-shell launcher over a Wayland desktop">
+  <img src="docs/launcher-idle.webp" width="760" alt="hks-shell launcher over a Wayland desktop">
 </p>
 
 ## Features
@@ -25,14 +25,13 @@ interface, continuous-corner geometry, and a resident daemon for quick access.
 
 ## Screenshots
 
-The existing screenshots show earlier launcher builds and illustrate the
-interface and search modes; they are not pixel-exact captures of the current
-rendering checkpoint.
+Screenshots of the launcher: idle search, application browsing, inline calculator
+and directory-scoped file search.
 
 <p align="center">
-  <img src="docs/launcher-results.png" width="760" alt="Unified app and file results">
-  <img src="docs/calculator.png" width="760" alt="Inline calculator">
-  <img src="docs/files-scope.png" width="760" alt="Directory-scoped file search">
+  <img src="docs/launcher-results.webp" width="760" alt="Application browsing in Apps mode">
+  <img src="docs/calculator.webp" width="760" alt="Inline calculator">
+  <img src="docs/files-scope.webp" width="760" alt="Directory-scoped file search">
 </p>
 
 ## Installation
