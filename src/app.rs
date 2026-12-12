@@ -349,6 +349,8 @@ pub struct App {
     /// Restore the previous browse/query after dismissing the mode chooser.
     chooser_resume: bool,
     mode_merging: bool,
+    merge_list_height:f32,
+    merge_query_dirty:bool,
 
     running: bool,
 }
@@ -453,6 +455,8 @@ impl App {
             mode_anim: Instant::now(),
             chooser_resume: false,
             mode_merging:false,
+            merge_list_height:BAR_H,
+            merge_query_dirty:false,
             running: true,
         }
     }
@@ -535,6 +539,8 @@ impl App {
         self.mode_to = 0.0;
         self.chooser_resume = false;
         self.mode_merging=false;
+        self.merge_list_height=BAR_H;
+        self.merge_query_dirty=false;
         self.results.clear();
         self.render_rows.clear();
         self.collapsing = false;
@@ -739,6 +745,8 @@ impl App {
             }
             Keysym::Up => self.move_selection(-1),
             Keysym::Down => {
+                if self.mode_merging{self.retarget_merge(0.0);return;}
+                if self.mode_chooser_active(){self.close_mode_chooser(false,true);return;}
                 // In the collapsed "bar only" state (empty query, nothing shown),
                 // Down expands the launcher into its browse listing; otherwise it
                 // moves the selection down the results.
@@ -857,6 +865,7 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: i32) {
+        if self.mode_merging{return;}
         self.scrollbar_drag=None;
         let n = self.results.len() as i32;
         let step = if delta < 0 { -1 } else { 1 };
@@ -946,6 +955,7 @@ impl App {
     /// Use the committed visible height once settled, rather than assuming
     /// the requested height and the current renderer extent are identical.
     fn scroll_view_height(&self)->f32{
+        if self.mode_merging && self.merge_list_height>BAR_H{return self.merge_list_height;}
         if self.collapsing {return self.panel_from.max(self.panel_to);}
         let target=self.target_height() as f32;
         if self.panel_animating(){return target;}
@@ -1057,12 +1067,12 @@ impl App {
 
     fn mode_chooser_active(&self)->bool { self.mode_to>0.0 || self.mode_pos>0.0 }
 
-    pub fn mode_animating(&self)->bool {(self.mode_pos-self.mode_to).abs()>0.00001}
+    pub fn mode_animating(&self)->bool {self.mode_merging || (self.mode_pos-self.mode_to).abs()>0.00001}
 
     pub fn tick_mode(&mut self) {
         if self.ui.is_none() || !self.mode_animating() {return;}
         // Compact chooser keeps the existing result layout unchanged.
-        if self.mode_to>0.0 && self.panel_h>BAR_H+0.01 {
+        if !self.mode_merging && self.mode_to>0.0 && self.panel_h>BAR_H+0.01 {
             self.mode_anim=Instant::now();return;
         }
         let base=if self.mode_merging {crate::renderer::mode_selector::MERGE_DURATION}else{crate::renderer::mode_selector::DURATION};
@@ -1072,23 +1082,78 @@ impl App {
         if t>=1.0 || (self.mode_pos-self.mode_to).abs()<=0.00001 {
             self.mode_pos=self.mode_to;
         }
-        let finished=self.mode_pos==0.0 && self.mode_to==0.0;
-        let merged=finished && self.mode_merging;
-        if merged {self.mode_merging=false;}
+        let finished=self.mode_pos==self.mode_to;
+        if self.mode_merging {
+            // mode_pos=1 means chooser, 0 means list. Height, body width,
+            // droplets and content all sample the same reversible phase.
+            let phase=1.0-self.mode_pos;
+            self.panel_h=crate::renderer::mode_selector::merge_height(phase,self.merge_list_height);
+            if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){
+                r.set_mode_highlight(self.mode.index() as f32,self.mode_pos,true);
+            }
+            self.set_panel_height(self.panel_h.round() as i32);
+            if finished {
+                self.mode_merging=false;
+                self.panel_from=self.panel_h;
+                self.panel_to=self.panel_h;
+                self.merge_list_height=BAR_H;
+                if self.mode_to>0.0 {
+                    self.chooser_resume=true;
+                    self.results.clear();
+                    self.render_rows.clear();
+                    self.collapsing=false;
+                    self.scroll_px=0.0;self.scroll_target=0.0;
+                    self.scroll_end_pinned=false;
+                }else if std::mem::take(&mut self.merge_query_dirty){
+                    self.on_query_changed();
+                    return;
+                }
+                self.refresh();
+            }
+            self.dirty=true;
+            return;
+        }
         if let Some(renderer)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()) {
-            renderer.set_mode_highlight(self.mode.index() as f32,self.mode_pos,self.mode_merging);
+            renderer.set_mode_highlight(self.mode.index() as f32,self.mode_pos,false);
         }
         self.dirty=true;
-        if finished{
-            if merged{self.refresh();}else{self.finish_mode_chooser();}
-        }
+        if finished && self.mode_to==0.0 {self.finish_mode_chooser();}
+    }
+
+    fn retarget_merge(&mut self,to:f32){
+        if self.mode_to==to{return;}
+        self.mode_from=self.mode_pos;
+        self.mode_to=to;
+        self.mode_anim=Instant::now();
+        self.panel_to=if to>0.0{BAR_H}else{self.merge_list_height};
+        self.dirty=true;
     }
 
     fn cycle_mode_chooser(&mut self,backward:bool) {
-        if self.mode_merging{return;}
         self.scrollbar_drag=None;
+        if self.mode_merging{
+            self.retarget_merge(if self.mode_to==0.0{1.0}else{0.0});
+            return;
+        }
         if self.mode_to==0.0 {
             self.end_intro();
+            if !self.results.is_empty() && self.panel_h>BAR_H+0.5 && self.mode_pos==0.0{
+                // Retain the mounted rows and current scroll offset until
+                // the reverse completes. A second Tab can restore them.
+                self.mode_merging=true;
+                self.merge_list_height=self.panel_h;
+                self.merge_query_dirty=false;
+                self.chooser_resume=true;
+                self.revealing=false;
+                self.scroll_target=self.scroll_px;
+                self.scroll_tick_at=None;
+                self.scroll_end_pinned=false;
+                self.hovered_row=None;self.copy_hover=false;
+                self.mode_from=0.0;self.mode_to=1.0;
+                self.set_panel_target(BAR_H);
+                self.mode_anim=Instant::now();
+                return;
+            }
             self.chooser_resume |= !self.results.is_empty() || self.collapsing;
             if !self.results.is_empty() {
                 self.render_rows=std::mem::take(&mut self.results);
@@ -1104,7 +1169,10 @@ impl App {
     }
 
     fn close_mode_chooser(&mut self,reset:bool,resume:bool) {
-        if self.mode_merging{return;}
+        if self.mode_merging{
+            if !reset {self.retarget_merge(0.0);}
+            return;
+        }
         if reset {self.mode=Mode::All;}
         self.chooser_resume |= resume;
         let into_list=self.chooser_resume || self.mode!=Mode::All || !self.query.is_empty();
@@ -1112,6 +1180,8 @@ impl App {
         if self.mode_pos==0.0 {self.finish_mode_chooser();}
         else if into_list && self.mode_pos>=0.999 && self.panel_h<=BAR_H+0.01{
             self.mode_merging=true;
+            self.merge_list_height=BAR_H;
+            self.merge_query_dirty=false;
             self.chooser_resume=false;
             self.on_query_changed();
         }else {self.refresh();}
@@ -1124,7 +1194,7 @@ impl App {
     }
 
     fn mode_button_at(&self,x:f32,y:f32)->Option<Mode> {
-        if self.mode_to==0.0 {return None;}
+        if self.mode_merging || self.mode_to==0.0 {return None;}
         crate::renderer::mode_selector::hit(self.surface_width as f32,self.mode_pos,x,y)
             .map(|i|crate::search::MODES[i+1])
     }
@@ -1457,6 +1527,13 @@ impl App {
     /// Re-run the search after the query changed, resize the panel and redraw.
     fn on_query_changed(&mut self) {
         self.scrollbar_drag=None;
+        if self.mode_merging && self.merge_list_height>BAR_H{
+            // Do not change the height endpoint or replace rows mid-morph.
+            self.merge_query_dirty=true;
+            self.retarget_merge(0.0);
+            self.refresh();
+            return;
+        }
         if self.mode_chooser_active() && !self.mode_merging {self.close_mode_chooser(false,true);return;}
         // The open stretch is an entrance flourish; once the user starts editing
         // (which grows/collapses the list), snap it to rest so the two don't
@@ -1487,7 +1564,7 @@ impl App {
 
         if new_results.is_empty() {
             // No list: keep the ordinary compact close.
-            if self.mode_merging{self.mode_merging=false;self.mode_from=self.mode_pos;self.mode_anim=Instant::now();}
+            if self.mode_merging{self.mode_merging=false;self.merge_list_height=BAR_H;self.mode_from=self.mode_pos;self.mode_anim=Instant::now();}
             // Nothing to show → collapse. Keep the current rows mounted for
             // rendering so the panel tweens shut *with* its rows (no teleport);
             // they're discarded when the collapse finishes (tick_panel).
@@ -1517,19 +1594,17 @@ impl App {
         self.scroll_target = 0.0;
         self.scroll_end_pinned=false;
         self.caret_clock = Instant::now(); // caret solid right after typing
-        // Start the confirmation clock after the synchronous search, so slow
-        // providers cannot consume the first frames of the animation.
-        if self.mode_merging && self.mode_pos>=0.999 {self.mode_anim=Instant::now();}
-        // Confirmation always reveals the list after the body grows.
-        // Ordinary typing retains the existing first-list-only reveal.
-        if self.mode_merging || self.reveal_armed {
-            self.revealing = true;
-            self.reveal_anim = if self.mode_merging{
-                self.mode_anim+Duration::from_millis(crate::renderer::mode_selector::MERGE_REVEAL_DELAY_MS)
-            }else{Instant::now()};
-            self.reveal_armed = false;
-        } else {
-            self.revealing = false;
+        // The reversible merge supplies its own shared content fade.
+        // Ordinary typing retains the existing first-list stagger.
+        if self.mode_merging {
+            self.revealing=false;
+            self.reveal_armed=false;
+        }else if self.reveal_armed{
+            self.revealing=true;
+            self.reveal_anim=Instant::now();
+            self.reveal_armed=false;
+        }else{
+            self.revealing=false;
         }
         // Push the calculator answer to the renderer first so its wrapped height
         // is measured before `sync_panel` sizes the panel to fit it.
@@ -1683,9 +1758,12 @@ impl App {
         // Keep it for this open session; demoting mid-animation would rescale
         // the surface again. Require the blur protocol which supplies the
         // matching input region for the unused transparent canvas.
-        let promote=self.mode_merging && target>BAR_H;
+        if self.mode_merging && self.merge_list_height<=BAR_H && target>BAR_H{
+            self.merge_list_height=target;
+        }
+        let promote=self.mode_merging && self.merge_list_height>BAR_H;
         if let Some(ui)=self.ui.as_mut() {
-            let required=target.ceil() as i32;
+            let required=target.max(if promote{self.merge_list_height}else{BAR_H}).ceil() as i32;
             let grow=ui.canvas_height.is_some_and(|capacity|required>capacity);
             let enable=promote && ui.canvas_height.is_none() && ui.background_effect.is_some();
             if grow || enable {
@@ -1703,6 +1781,13 @@ impl App {
                 ui.viewport.set_destination(w,h);
                 ui.blur_key=None;
             }
+        }
+        if self.mode_merging && self.merge_list_height>BAR_H{
+            self.panel_from=self.merge_list_height;
+            self.panel_to=if self.mode_to>0.0{BAR_H}else{self.merge_list_height};
+            self.refresh();
+            self.mode_anim=Instant::now();
+            return;
         }
         if (target - self.panel_to).abs() > 0.5 {
             self.panel_from = self.panel_h;
@@ -1730,17 +1815,12 @@ impl App {
     /// cubic-bezier(0.22, 0.61, 0.36, 1)). Resizes the surface per frame; the
     /// glass, shadow, blur region and content all grow together.
     pub fn tick_panel(&mut self) {
-        if self.ui.is_none() || !self.panel_animating() {
+        if self.ui.is_none() || self.mode_merging || !self.panel_animating() {
             return;
         }
-        // A chooser confirmation grows the panel from rest and finishes
-        // just before the horizontal absorption. Ordinary list resize
-        // retains its existing quick ease-out.
-        let dur = if self.mode_merging {crate::renderer::mode_selector::MERGE_HEIGHT_DURATION}else{0.19_f32};
         let t = self.panel_anim.elapsed().as_secs_f32();
-        let p = progress(t,dur);
-        let ease = if self.mode_merging {smoothstep(0.0,1.0,p)}
-            else{cubic_bezier(0.22, 0.61, 0.36, 1.0, p)};
+        let p = progress(t,0.19_f32);
+        let ease=cubic_bezier(0.22,0.61,0.36,1.0,p);
         self.panel_h = self.panel_from + (self.panel_to - self.panel_from) * ease;
         if p >= 1.0 || (self.panel_h-self.panel_to).abs()<=0.5 {
             self.panel_h = self.panel_to;
@@ -2570,7 +2650,7 @@ impl PointerHandler for App {
             }
         }
 
-        if scroll_delta != 0 && self.scrollbar_drag.is_none() && self.max_scroll_px()>0.0 {
+        if scroll_delta != 0 && !self.mode_merging && self.scrollbar_drag.is_none() && self.max_scroll_px()>0.0 {
             // Nudge the target; tick_scroll eases scroll_px toward it.
             let max=self.max_scroll_px();
             self.scroll_target =

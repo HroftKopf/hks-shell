@@ -362,7 +362,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let edge_alpha = a;
     // Clip only at the search divider here. The final inner silhouette
     // coverage already masks controls at the exact rounded bottom edge.
-    let list_alpha=select(1.0,smootherstep(0.0,0.05,u.anim.x),u.merge.x>0.0);
+    let list_alpha=clamp(u.interaction.z,0.0,1.0);
     let result_clip = smootherstep(59.0,60.0,p.y)*list_alpha;
 
     // Shared inline result, completion or action hint.

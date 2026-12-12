@@ -5,7 +5,13 @@ pub const HEIGHT: f32 = 54.0;
 pub const DURATION: f32 = 0.490;
 pub const MERGE_DURATION:f32=0.340;
 pub const MERGE_HEIGHT_DURATION:f32=0.310;
-pub const MERGE_REVEAL_DELAY_MS:u64=260;
+// Both directions sample the same height and content tracks.
+pub fn merge_height(t:f32,list_height:f32)->f32{
+    HEIGHT+(list_height-HEIGHT)*smooth(0.0,MERGE_HEIGHT_DURATION/MERGE_DURATION,t)
+}
+pub fn merge_list_alpha(t:f32)->f32{
+    smooth(0.65,1.0,t)
+}
 // Opt-in diagnostic only: freeze the morph at a reproducible phase.
 pub fn debug_phase()->Option<f32>{
     std::env::var("HKS_MODE_DEBUG_PHASE").ok()?.parse::<f32>().ok().filter(|v|v.is_finite()).map(|v|v.clamp(0.0,1.0))
@@ -270,6 +276,19 @@ mod merge_tests{
             assert!(next[0]>=old[0]&&next[0]<=w);
             for j in 1..4{assert!(next[j]<=old[j]&&next[j]>=0.0);}
             old=next;
+        }
+    }
+    #[test] fn merge_tracks_have_exact_endpoints(){
+        assert_eq!(merge_height(0.0,567.0),HEIGHT);
+        assert_eq!(merge_height(1.0,567.0),567.0);
+        assert_eq!(merge_list_alpha(0.0),0.0);
+        assert_eq!(merge_list_alpha(1.0),1.0);
+        let mut last=(HEIGHT,0.0);
+        for i in 0..=100{
+            let t=i as f32/100.0;
+            let next=(merge_height(t,567.0),merge_list_alpha(t));
+            assert!(next.0>=last.0 && next.1>=last.1);
+            last=next;
         }
     }
     #[test] fn merge_starts_and_ends_at_rest(){

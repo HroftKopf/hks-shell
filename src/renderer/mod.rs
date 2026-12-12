@@ -336,7 +336,7 @@ impl Uniforms {
             palette: params.palette.uniforms(),
             inline_hint:[0.0;4],
             merge:[0.0;4],
-            interaction:[0.0,1.0,0.0,0.0],
+            interaction:[0.0,1.0,1.0,0.0],
         }
     }
 }
@@ -991,13 +991,19 @@ impl Renderer {
         }
         self.update_row_glyphs();
     }
+    fn merge_content_alpha(&self)->f32{
+        if self.mode_merging{mode_selector::merge_list_alpha(1.0-self.mode_stretch)}else{1.0}
+    }
+    fn row_alpha(&self,i:usize)->f32{
+        reveal_alpha(self.reveal_t,i)*self.merge_content_alpha()
+    }
     fn update_row_glyphs(&mut self) {
         for k in 0..self.icon_glyphs.len() {
             let i=self.icon_rows[k];
             let size=ICON_INNER;
             let left=ICON_LEFT+ICON_SIZE*0.5-size*0.5;
             let top=RESULTS_TOP+row_offset(i,self.browse_separator())+ROW_H*0.5-self.scroll_offset-size*0.5;
-            let id=IconCache::compose(self.icon_bases[k],reveal_alpha(self.reveal_t,i));
+            let id=IconCache::compose(self.icon_bases[k],self.row_alpha(i));
             let glyph=&mut self.icon_glyphs[k];
             if glyph.id!=id || glyph.left!=left || glyph.top!=top || glyph.width!=size || glyph.height!=size {
                 glyph.id=id;glyph.left=left;glyph.top=top;glyph.width=size;glyph.height=size;self.glyphs_dirty=true;
@@ -1014,7 +1020,7 @@ impl Renderer {
         self.glyphs_dirty=true;
         self.reveal_t = t;
         for k in 0..self.icon_glyphs.len() {
-            let a = reveal_alpha(t, self.icon_rows[k]);
+            let a = self.row_alpha(self.icon_rows[k]);
             self.icon_glyphs[k].id = IconCache::compose(self.icon_bases[k], a);
         }
         self.write_uniforms();
@@ -1296,11 +1302,13 @@ impl Renderer {
         }
         self.mode_pos=pos;
         let progress_changed=self.mode_stretch!=p || self.mode_merging!=merging;
+        let update_rows=progress_changed && (self.mode_merging || merging);
         self.mode_stretch=p;
         self.mode_merging=merging;
         if p<1.0 || merging{self.mode_hover=None;}
         self.glyphs_dirty=true;
         self.rebuild_mode_glyphs();
+        if update_rows{self.update_row_glyphs();}
         if progress_changed {
             let raw=self.input_left/self.render_scale+self.caret_offset;
             self.input_scroll=(raw-self.mode_input_right(self.context.logical.0 as f32)).max(0.0);
@@ -1477,6 +1485,7 @@ impl Renderer {
         uniforms.inline_hint=self.inline_hint_layout();
         uniforms.interaction[0]=if self.scrollbar_hover {1.0}else{0.0};
         uniforms.interaction[1]=self.scope_icon_blend.weights[0];
+        uniforms.interaction[2]=self.merge_content_alpha();
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
@@ -1806,7 +1815,7 @@ impl Renderer {
             self.icon_id(icons::COPY_ICON).map(|base| {
                 let size = 22.425;
                 CustomGlyph {
-                    id: IconCache::compose(base, self.presentation.opacity),
+                    id: IconCache::compose(base, self.presentation.opacity*self.merge_content_alpha()),
                     left: self.context.logical.0 as f32 - 34.0 - size * 0.5,
                     top: RESULTS_TOP + 28.5 - self.scroll_offset - size * 0.5,
                     width: size, height: size, color: Some(Palette::color(self.params.palette.symbol,255)),
@@ -1841,9 +1850,12 @@ impl Renderer {
         let clip_bottom=((visible_h-rim)*sy).floor().max(0.0).min(self.panel_px.1 as f32) as i32;
         let clip_top = (((RESULTS_TOP-1.0)*self.render_scale).ceil() as i32).min(clip_bottom);
         let clip_left = (12.0*self.render_scale).ceil() as i32;
-        let clip_right = (self.panel_px.0 as i32-clip_left).max(clip_left);
-        let clip_bands=if self.mode_merging && self.reveal_t<=0.0 {Vec::new()}else{
-            self.curve.bottom_clip_bands(ctx.logical.0 as f32,visible_h,self.params.radius,
+        let body_width=if self.mode_merging{
+            mode_selector::merge_shape(ctx.logical.0 as f32,1.0-self.mode_stretch)[0]
+        }else{ctx.logical.0 as f32};
+        let clip_right = ((body_width*sx).floor() as i32-clip_left).max(clip_left);
+        let clip_bands=if self.merge_content_alpha()<=0.0 {Vec::new()}else{
+            self.curve.bottom_clip_bands(body_width,visible_h,self.params.radius,
                 sx,sy,rim,[clip_left,clip_top,clip_right,clip_bottom])
         };
         let merge_input_right=self.mode_input_right(self.panel_px.0 as f32/self.render_scale);
@@ -1877,7 +1889,7 @@ impl Renderer {
                     // button on the card's right so big numbers don't overlap it,
                     // and at the card's bottom edge so a low-sitting answer can't
                     // poke out under the plate.
-                    let calc_right = self.panel_px.0 as i32 - reference_px(64.0).round() as i32;
+                    let calc_right = (self.panel_px.0 as i32 - reference_px(64.0).round() as i32).min(clip_right);
                     let calc_bottom =
                         (((RESULTS_TOP + 55.5 + self.calc_grow) * self.render_scale) as i32).min(clip_bottom);
                     // The answer sits below the (possibly wrapped) expression line.
@@ -1985,7 +1997,7 @@ impl Renderer {
                             default_color: Palette::color(
                                 palette.on_accent,
                                 ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
-                                    * reveal_alpha(self.reveal_t, self.selected))
+                                    * self.row_alpha(self.selected))
                                     as u8,
                             ),
                         }));
@@ -2016,7 +2028,7 @@ impl Renderer {
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(Palette::color(palette.secondary,225)),
+                            default_color: fade(Palette::color(palette.secondary,(225.0*self.merge_content_alpha()) as u8)),
                         }));
                         // Big calculator answer over the first row (empty otherwise).
                     areas.push(GlyphCommand::Text(TextLayer {
@@ -2030,7 +2042,7 @@ impl Renderer {
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(Palette::color(palette.foreground,255)),
+                            default_color: fade(Palette::color(palette.foreground,(255.0*self.merge_content_alpha()) as u8)),
                         }));
                         // Copy glyph is part of the existing glyph batch.
                     if let Some(ref glyph) = copy_glyph {
@@ -2067,7 +2079,7 @@ impl Renderer {
                     // alpha so the list appears one row at a time. (Icons fade
                     // via their glyph id; tiles + selection fade in the shader.)
                     for i in 0..self.n_rows {
-                        let a = reveal_alpha(self.reveal_t, i);
+                        let a = self.row_alpha(i);
                         let band_start=RESULTS_TOP*self.render_scale-scroll_shift+i as f32*row_adv+row_gap_before(i,section)*self.render_scale;
                         let band_bot=((band_start+row_adv).ceil() as i32).min(clip_bottom);
                         let top=(band_start.floor() as i32).max(clip_top);
