@@ -1809,7 +1809,13 @@ impl App {
         let mut icons = Vec::new();
         for result in rows {
             titles.push(result.title.clone());
-            subtitles.push(result.subtitle.clone().unwrap_or_default());
+            let subtitle=result.subtitle.as_deref().filter(|s|!s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(||if let Action::Launch{program,..}=&result.action{
+                    format!("Application · {program}")
+                }else{String::new()});
+            // One line per row, even when desktop comments contain newlines.
+            subtitles.push(subtitle.split_whitespace().collect::<Vec<_>>().join(" "));
             icons.push(result.icon.clone());
         }
 

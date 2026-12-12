@@ -119,7 +119,7 @@ pub fn recent_files() -> Vec<SearchResult> {
             id: Some(format!("file:{}", path.display())),
             source: ResultSource::FileName,
             title: name,
-            subtitle: path.parent().map(|d| d.display().to_string()),
+            subtitle: Some(super::files::file_details(&path,&ext)),
             icon: Some(icon_for_ext(&ext).to_string()),
             score: 0,
             action: Action::Open { path },

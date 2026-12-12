@@ -82,7 +82,7 @@ pub const BAR_H: f32 = crate::geometry::COMPACT_HEIGHT; // search-row height
 pub const ROW_H: f32 = 53.0; // result-row height
 const RESULT_FONT: f32 = 14.0; // app name
 const COMPACT_FONT: f32 = 12.0; // clipboard rows (entries can be long)
-const SUB_FONT: f32 = 11.0;
+const SUB_FONT: f32 = 11.5;
 const ANSWER_FONT: f32 = 22.0; // big calculator result
 const CALC_EXPR_FONT: f32 = 11.5; // small "expr =" line above the answer
 const CALC_LEFT: f32 = 34.0; // calc field text left pad (no row icon)
@@ -831,6 +831,20 @@ impl Renderer {
         let p=self.mode_stretch;
         let sharp_size=MODE_ICON*mode_selector::unit(w);
         self.mode_glyphs.clear();
+        // Replace the magnifier with the active scope symbol. This is
+        // independent of whether the mode chooser is currently expanded.
+        if self.mode_pos>=1.0 {
+            let index=(self.mode_pos.round() as usize).saturating_sub(1).min(2);
+            if let Some(base)=self.icon_id(MODE_ICONS[index]) {
+                let size=22.0;
+                self.mode_glyphs.push(CustomGlyph{
+                    id:IconCache::compose(base,self.presentation.opacity),
+                    left:28.0-size*0.5,top:26.0-size*0.5,width:size,height:size,
+                    color:Some(Palette::color(self.params.palette.symbol,255)),
+                    snap_to_physical_pixel:true,metadata:0,
+                });
+            }
+        }
         for (i,&icon) in MODE_ICONS.iter().enumerate() {
             let alpha=mode_selector::icon_alpha(p,i)*self.presentation.opacity;
             let level=mode_selector::icon_blur_level(p,i);
@@ -882,9 +896,10 @@ impl Renderer {
             self.results_buffer
                 .set_wrap(glyphon::cosmic_text::Wrap::None);
             self.results_buffer
-                .set_text(&titles.join("\n"), &attrs, Shaping::Advanced, None);
+                .set_text(&titles.join("\n"), &attrs.clone().weight(glyphon::cosmic_text::Weight::MEDIUM), Shaping::Advanced, None);
             self.results_buffer
                 .shape_until_scroll(&mut self.font_system, false);
+            self.subs_buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
             self.subs_buffer
                 .set_text(&subtitles.join("\n"), &attrs, Shaping::Advanced, None);
             self.subs_buffer
@@ -1163,9 +1178,11 @@ impl Renderer {
         let p=progress.clamp(0.0,1.0);
         if self.mode_pos==pos && self.mode_stretch==p {return;}
         self.mode_pos=pos;
-        if self.mode_stretch!=p {
-            self.mode_stretch=p;self.glyphs_dirty=true;
-            self.rebuild_mode_glyphs();
+        let progress_changed=self.mode_stretch!=p;
+        self.mode_stretch=p;
+        self.glyphs_dirty=true;
+        self.rebuild_mode_glyphs();
+        if progress_changed {
             let raw=self.input_left/self.render_scale+self.caret_offset;
             self.input_scroll=(raw-mode_selector::input_right(self.context.logical.0 as f32,p)).max(0.0);
             self.caret_base_x=raw-self.input_scroll;
@@ -1840,13 +1857,16 @@ impl Renderer {
                     // via their glyph id; tiles + selection fade in the shader.)
                     for i in 0..self.n_rows {
                         let a = reveal_alpha(self.reveal_t, i);
-                        let band_bot = ((row_top + (i as f32 + 1.0) * row_adv) as i32).min(clip_bottom);
-                        let top = ((row_top + i as f32 * row_adv) as i32).max(clip_top);
+                        let band_start=RESULTS_TOP*self.render_scale-scroll_shift+i as f32*row_adv;
+                        let band_bot=((band_start+row_adv).ceil() as i32).min(clip_bottom);
+                        let top=(band_start.floor() as i32).max(clip_top);
+                        let detailed=self.row_shape_key.as_ref().and_then(|key|key.4.get(i))
+                            .is_some_and(|s|!s.is_empty()) && self.row_count>0.0;
                         if top >= band_bot { continue; }
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.results_buffer,
                             left: reference_px(self.results_left).round(),
-                            top: aligned_top(i),
+                            top: aligned_top(i)-if detailed {(7.5*self.render_scale).round()}else{0.0},
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: clip_left,
@@ -1856,6 +1876,18 @@ impl Renderer {
                             },
                             default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.foreground},(255.0*a) as u8),
                         }));
+                    if detailed {
+                        areas.push(GlyphCommand::Text(TextLayer {
+                            buffer:&self.subs_buffer,
+                            left:reference_px(self.results_left).round(),
+                            top:aligned_top(i)+(9.0*self.render_scale).round(),
+                            scale:self.render_scale,
+                            bounds:TextBounds{left:clip_left,top,right:title_right.min(clip_right).max(clip_left),bottom:band_bot},
+                            default_color:Palette::color(
+                                if i==self.selected {palette.on_accent}else{palette.secondary},
+                                ((if i==self.selected {180.0}else{220.0})*a) as u8),
+                        }));
+                    }
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.hint_buffer,
                             left: (-25.0 * self.render_scale).round(),

@@ -48,7 +48,9 @@ impl DesktopAppProvider {
             let subtitle = entry
                 .comment(&locales)
                 .or_else(|| entry.generic_name(&locales))
-                .map(|c| c.into_owned());
+                .map(|c| c.into_owned())
+                .filter(|s|!s.trim().is_empty())
+                .or_else(||Some(format!("Application · {}",program)));
 
             apps.push(AppEntry {
                 id: app_id(&entry),
