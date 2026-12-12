@@ -52,6 +52,9 @@ use crate::search::{Action, Mode, ResultSource, Scope, Search, SearchRequest, Se
 
 /// Max result rows shown (scroll comes later).
 const MAX_ROWS: usize = 10;
+// End-of-list clearance only. Rows still clip at the actual rounded outline
+// while scrolling, not at an inset horizontal line.
+const RESULTS_END_PAD: f32 = 16.0;
 
 /// Duration of the selection-lift animation (icon/tile grow, hint slide-in).
 const SEL_GROW_DUR: f32 = 0.22;
@@ -935,18 +938,19 @@ impl App {
 
     /// Maximum scroll offset in logical px (0 when everything fits).
     fn max_scroll_px(&self) -> f32 {
-        (self.results.len().saturating_sub(MAX_ROWS) as f32 * ROW_H).max(0.0)
+        result_scroll_limit(self.results.len(),self.target_height() as f32)
     }
 
     /// Snap the scroll target (row-aligned) so `selected` is fully visible.
     fn scroll_into_view(&mut self) {
         let sel_top = self.selected as f32 * ROW_H;
         let sel_bottom = sel_top + ROW_H;
-        let view_bottom = self.scroll_target + MAX_ROWS as f32 * ROW_H;
+        let visible=result_viewport_height(self.target_height() as f32);
+        let view_bottom = self.scroll_target + visible;
         if sel_top < self.scroll_target {
             self.scroll_target = sel_top;
         } else if sel_bottom > view_bottom {
-            self.scroll_target = sel_bottom - MAX_ROWS as f32 * ROW_H;
+            self.scroll_target = sel_bottom - visible;
         }
         self.scroll_target = self.scroll_target.clamp(0.0, self.max_scroll_px());
     }
@@ -1236,7 +1240,7 @@ impl App {
     /// than the visible 5px thumb, so it remains easy to grab.
     fn scrollbar_metrics(&self)->Option<(f32,f32,f32,f32,f32)>{
         if self.collapsing || self.mode_chooser_active() || self.close_anim.is_some()
-            || self.results.len()<=MAX_ROWS {return None;}
+            || self.max_scroll_px()<=0.0 {return None;}
         let h=self.ui.as_ref()?.surface_height;
         let track_top=if self.results.first().is_some_and(|r|r.source==ResultSource::Calculator){
             RESULTS_TOP+ROW_H+12.0
@@ -1509,7 +1513,13 @@ impl App {
                 .and_then(|u| u.renderer.as_ref())
                 .map(|r| r.calc_grow())
                 .unwrap_or(0.0);
-            (BAR_H + rows as f32 * ROW_H + 16.0 + calc_pad + calc_grow) as i32
+            let natural=RESULTS_TOP+rows as f32*ROW_H+RESULTS_END_PAD+calc_pad+calc_grow;
+            // Keep the content (not the transparent shadow) on the output.
+            // Short screens simply show fewer rows with the same scroll math.
+            let available=(self.output_height as f32
+                - (self.output_height as f32*self.vertical_anchor).floor()-8.0)
+                .max(RESULTS_TOP+ROW_H+RESULTS_END_PAD);
+            natural.min(available).ceil() as i32
         }
     }
 
@@ -1827,7 +1837,8 @@ impl App {
         let Some(surface_height)=self.ui.as_ref().map(|ui|ui.surface_height) else {return;};
         let rows=if self.collapsing {&self.render_rows} else {&self.results};
         let total=rows.len();
-        let max_scroll=(total.saturating_sub(MAX_ROWS) as f32*ROW_H).max(0.0);
+        let scroll_height=if self.collapsing {self.panel_from.max(self.panel_to)}else{self.target_height() as f32};
+        let max_scroll=result_scroll_limit(total,scroll_height);
         self.scroll_px=self.scroll_px.clamp(0.0,max_scroll);
         self.scroll_target=self.scroll_target.clamp(0.0,max_scroll);
         let selection=(!rows.is_empty()).then_some(RESULTS_TOP+self.selected as f32*ROW_H-self.scroll_px);
@@ -1869,7 +1880,8 @@ impl App {
         } else {
             self.results.len()
         };
-        let max_scroll = (row_count.saturating_sub(MAX_ROWS) as f32 * ROW_H).max(0.0);
+        let scroll_height=if self.collapsing {self.panel_from.max(self.panel_to)}else{self.target_height() as f32};
+        let max_scroll = result_scroll_limit(row_count,scroll_height);
         self.scroll_px = self.scroll_px.clamp(0.0, max_scroll);
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
         let rows: &[SearchResult] = if self.collapsing {
@@ -2075,6 +2087,13 @@ mod inline_completion_tests{
     }
 }
 
+fn result_viewport_height(panel_height:f32)->f32{
+    (panel_height-RESULTS_TOP-RESULTS_END_PAD).max(0.0)
+}
+fn result_scroll_limit(total:usize,panel_height:f32)->f32{
+    (total as f32*ROW_H-result_viewport_height(panel_height)).max(0.0)
+}
+
 fn scrollbar_offset(y:f32,anchor:f32,top:f32,bottom:f32,thumb_h:f32,max:f32)->f32{
     let travel=bottom-top-thumb_h;
     if travel<=0.0 || max<=0.0{return 0.0;}
@@ -2092,6 +2111,21 @@ mod scrollbar_drag_tests{
         assert_eq!(scrollbar_offset(200.0,0.5,60.0,100.0,40.0,1800.0),0.0);
     }
     #[test]
+    fn final_row_is_fully_visible_at_scroll_limit(){
+        for total in [11,25,100,1000] {
+            for height in [260.0_f32,450.0,600.0,607.0] {
+                let max=result_scroll_limit(total,height);
+                let last_bottom=RESULTS_TOP+total as f32*ROW_H-max;
+                assert!((last_bottom-(height-RESULTS_END_PAD)).abs()<0.01);
+                let (top,thumb)=scrollbar_geometry(total,height as i32,RESULTS_TOP,max,max);
+                assert!((top+thumb-(height-16.0)).abs()<0.01);
+                assert!((scrollbar_offset(top+thumb*0.5,0.5,RESULTS_TOP,height-16.0,thumb,max)-max).abs()<0.01);
+            }
+        }
+        assert_eq!(result_scroll_limit(10,RESULTS_TOP+10.0*ROW_H+RESULTS_END_PAD),0.0);
+        assert!(result_scroll_limit(5,260.0)>0.0);
+    }
+    #[test]
     fn grabbing_thumb_does_not_jump(){
         let max=1000.0;
         let scroll=370.0;
@@ -2104,9 +2138,12 @@ mod scrollbar_drag_tests{
 }
 
 fn scrollbar_geometry(total:usize,surface_height:i32,track_top:f32,scroll_px:f32,max_scroll:f32)->(f32,f32) {
-    if total<=MAX_ROWS {return (0.0,0.0);}
-    let track_h=((surface_height as f32-16.0)-track_top).max(1.0);
-    let thumb_h=(MAX_ROWS as f32/total as f32*track_h).max(24.0).min(track_h);
+    if total==0 || max_scroll<=0.0 {return (0.0,0.0);}
+    let track_h=surface_height as f32-16.0-track_top;
+    if track_h<=0.0{return (0.0,0.0);}
+    let content=total as f32*ROW_H;
+    let visible=(content-max_scroll).clamp(0.0,content);
+    let thumb_h=(visible/content*track_h).max(24.0).min(track_h);
     let frac=if max_scroll>0.0 {(scroll_px/max_scroll).clamp(0.0,1.0)} else {0.0};
     (track_top+frac*(track_h-thumb_h),thumb_h)
 }
@@ -2353,7 +2390,7 @@ impl PointerHandler for App {
             }
         }
 
-        if scroll_delta != 0 && self.scrollbar_drag.is_none() && self.results.len() > MAX_ROWS {
+        if scroll_delta != 0 && self.scrollbar_drag.is_none() && self.max_scroll_px()>0.0 {
             // Nudge the target; tick_scroll eases scroll_px toward it.
             self.scroll_target =
                 (self.scroll_target + scroll_delta as f32 * ROW_H).clamp(0.0, self.max_scroll_px());
