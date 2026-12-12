@@ -407,3 +407,23 @@ mod mode_blur_tests {
         assert_eq!(soft,c.full_bitmap(blur,32,32).unwrap());
     }
 }
+
+/// Fixed, supersampled mask layers for detached mode symbols. All blur levels
+/// have identical padding and center, including level zero. Built only once
+/// per GPU renderer and independent of output scale.
+pub(super) fn mode_symbol_masks(name:&str,size:u32,levels:u32)->Vec<Vec<u8>>{
+    let mut padded=image::RgbaImage::new(size,size);
+    let inner=size*3/4;
+    if let Some(data)=resolve_icon(name).and_then(|s|rasterize_source(&s,inner,inner)) {
+        if let Some(img)=image::RgbaImage::from_raw(inner,inner,data){
+            let offset=((size-inner)/2) as i64;
+            image::imageops::replace(&mut padded,&img,offset,offset);
+        }
+    }
+    (0..=levels).map(|i|{
+        let img=if i==0{padded.clone()}else{
+            image::imageops::blur(&padded,(size as f32/32.0)*3.0*i as f32/levels.max(1) as f32)
+        };
+        img.pixels().map(|px|px.0[3]).collect()
+    }).collect()
+}
