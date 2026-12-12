@@ -277,3 +277,15 @@ scissor bounds and inverse transform. Compare identical workloads with and
 without fixed canvas, including GPU times and resident memory. Supersampling
 is removed from the project roadmap by user decision; native fractional
 scaling remains. Build and visual validation pending.
+
+## 5.3 / 5.4 / 5.6: initial backing allocation and bounded effect pass
+
+Cold attach and retained renderer reattach receive the canvas capacity before
+configuring the surface, removing the compact-to-capacity reconfigure. Real
+scale changes and surface recovery can still require additional configurations.
+The transition pass clears the entire destination, then scissors its fragment
+work to the transformed source paint bounds with the full blur kernel and
+bilinear safety margin. Source texture size, shader weights, uniform layout,
+blur timing, and default non-canvas path remain unchanged. The optimization
+targets client-side effects, not Niri's backdrop blur. Build, visual and
+performance validation pending.

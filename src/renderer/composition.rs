@@ -154,12 +154,16 @@ impl RootEffect {
         }
         self.target.as_ref().map(|t|t.texture.create_view(&Default::default()))
     }
-    pub fn encode(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,destination:&wgpu::TextureView,pose:[f32;4],scale:f32,center:[f32;2],size:(u32,u32)) {
+    pub fn encode(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,destination:&wgpu::TextureView,pose:[f32;4],scale:f32,center:[f32;2],size:(u32,u32),paint_bottom:Option<u32>) {
         let Some(binding)=self.binding.as_ref() else {return;};
         let [sx,sy,alpha,blur]=pose;
         let uniform=[sx,sy,alpha,blur*scale,center[0],center[1],size.0 as f32,size.1 as f32];
         queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&uniform));
         let mut pass=begin_color_pass(encoder,destination,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"transition composite");
+        if let Some(bottom)=paint_bottom {
+            let bottom=super::scale::effect_paint_height(bottom,center[1],sy,blur*scale,size.1);
+            pass.set_scissor_rect(0,0,size.0,bottom);
+        }
         pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,binding,&[]);pass.draw(0..3,0..1);
     }
 }

@@ -127,3 +127,23 @@ pub fn inverse_root(point:[f32;2],destination:(i32,i32),buffer:(u32,u32),center:
         }
     }
 }
+
+/// Conservative lower edge of the destination effect support. The shader's
+/// five taps extend by blur_px in source coordinates; add two texels for
+/// bilinear filtering and rounding. The whole target is still cleared.
+pub fn effect_paint_height(source_bottom:u32,center_y:f32,scale_y:f32,blur_px:f32,target_height:u32)->u32 {
+    if source_bottom>=target_height || !center_y.is_finite() || !scale_y.is_finite() || scale_y<=0.0 || !blur_px.is_finite(){return target_height.max(1);}
+    let bottom=center_y+(source_bottom as f32+blur_px.max(0.0)+2.0-center_y)*scale_y;
+    (bottom.ceil() as u32).clamp(1,target_height.max(1))
+}
+#[cfg(test)] mod effect_bounds_tests {
+    use super::*;
+    #[test] fn includes_transformed_kernel_and_filter_support(){
+        for center in [147.4,400.0] {for sy in [0.95,1.0,1.15] {for blur in [0.0,6.0,14.4] {
+            let b=effect_paint_height(295,center,sy,blur,1152);
+            assert!(b as f32>=center+(295.0+blur+1.0-center)*sy);
+            assert!(b<1152);
+        }}}
+        assert_eq!(effect_paint_height(1152,147.4,0.95,0.0,1152),1152);
+    }
+}

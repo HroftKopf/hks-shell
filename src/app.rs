@@ -670,15 +670,16 @@ impl App {
         let surface_ptr = ui.layer_surface.wl_surface().id().as_ptr() as *mut c_void;
 
         let started=Instant::now();
+        let canvas_height=ui.canvas_height.map(|h|h as u32);
         let parked=self.parked_renderer.take();
         let mut renderer=if let Some(mut r)=parked {
-            if r.reattach_surface(display_ptr,surface_ptr,ui.surface_width as u32,ui.surface_height as u32,render_scale,glass_params,ui.background_effect.is_some()) {
+            if r.reattach_surface(display_ptr,surface_ptr,ui.surface_width as u32,ui.surface_height as u32,render_scale,glass_params,ui.background_effect.is_some(),canvas_height) {
                 eprintln!("[gpu-lifetime] reused renderer in {:.3} ms",started.elapsed().as_secs_f64()*1000.0);
                 r
             } else {
                 drop(r);
                 eprintln!("[gpu-lifetime] incompatible surface; rebuilding renderer");
-                Renderer::new(display_ptr,surface_ptr,ui.surface_width as u32,ui.surface_height as u32,render_scale,glass_params,icon_cache.clone(),ui.background_effect.is_some())
+                Renderer::new(display_ptr,surface_ptr,ui.surface_width as u32,ui.surface_height as u32,render_scale,glass_params,icon_cache.clone(),ui.background_effect.is_some(),canvas_height)
             }
         } else {
         eprintln!("[2.2.2a] renderer created at render_scale = {render_scale}");
@@ -691,8 +692,8 @@ impl App {
             glass_params,
             icon_cache,
             ui.background_effect.is_some(),
+            canvas_height,
         )};
-        if let Some(capacity)=ui.canvas_height {renderer.set_canvas_height(capacity as u32);}
         renderer.set_transition(opening_pose(0.0));
         ui.renderer=Some(renderer);
     }

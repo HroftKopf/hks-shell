@@ -442,15 +442,16 @@ impl Renderer {
         params: GlassParams,
         icon_cache: Rc<RefCell<IconCache>>,
         continuous: bool,
+        canvas_height: Option<u32>,
     ) -> Self {
-        Self::initialize(display_ptr,surface_ptr,width,height,render_scale,params,icon_cache,continuous,true)
+        Self::initialize(display_ptr,surface_ptr,width,height,render_scale,params,icon_cache,continuous,true,canvas_height)
     }
 
     pub fn prewarm(display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,params:GlassParams,icon_cache:Rc<RefCell<IconCache>>,continuous:bool)->Self {
-        Self::initialize(display_ptr,surface_ptr,width,height,1.0,params,icon_cache,continuous,false)
+        Self::initialize(display_ptr,surface_ptr,width,height,1.0,params,icon_cache,continuous,false,None)
     }
 
-    fn initialize(display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,render_scale:f32,params:GlassParams,icon_cache:Rc<RefCell<IconCache>>,continuous:bool,attach:bool)->Self {
+    fn initialize(display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,render_scale:f32,params:GlassParams,icon_cache:Rc<RefCell<IconCache>>,continuous:bool,attach:bool,canvas_height:Option<u32>)->Self {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
 
@@ -498,11 +499,13 @@ impl Renderer {
         let context=RenderContext::new(width,height,render_scale,render_scale);
         let panel_px=context.buffer;
         let pad_px = physical(crate::geometry::SHADOW_PAD as u32,render_scale);
+        let canvas_height=canvas_height.map(|h|h.max(height));
+        let backing=RenderContext::new(width,canvas_height.unwrap_or(height),render_scale,render_scale);
         let mut config = surface
             .get_default_config(
                 &adapter,
-                panel_px.0 + 2*pad_px,
-                panel_px.1 + 2*pad_px,
+                backing.buffer.0 + 2*pad_px,
+                backing.buffer.1 + 2*pad_px,
             )
             .expect("surface not supported by adapter");
         config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
@@ -693,7 +696,7 @@ impl Renderer {
             pipeline,
             root_effect, gpu_profile, transition_pose: [1.0,1.0,1.0,0.0],
             uniform_buffer,
-            uniforms_dirty: std::cell::Cell::new(false),
+            uniforms_dirty: std::cell::Cell::new(canvas_height.is_some()),
             row_shape_key:None,hint_shape_key:None,input_shape_key:None,chip_shape_key:None,
             ghost_shape_key:None,answer_shape_key:None,expr_shape_key:None,glyphs_dirty:true,icon_names_key:None,
             bind_group,
@@ -702,7 +705,7 @@ impl Renderer {
             curve_cache: CurveCache::default(),
             continuous,
             panel_px,
-            canvas_height:None,visual_height:None,
+            canvas_height,visual_height:canvas_height.map(|_|height as f32),
             context,
             pad_px,
             destination: None,
@@ -1442,7 +1445,7 @@ impl Renderer {
 
     /// Reuse GPU resources on a new Wayland surface. Reject incompatible
     /// adapters/formats instead of reusing pipelines with the wrong format.
-    pub fn reattach_surface(&mut self,display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,scale:f32,params:GlassParams,continuous:bool)->bool {
+    pub fn reattach_surface(&mut self,display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,scale:f32,params:GlassParams,continuous:bool,canvas_height:Option<u32>)->bool {
         if self.surface.is_some() || !scale.is_finite() || scale<=0.0 || width==0 || height==0 {return false;}
         let Ok(surface)=Self::create_surface(&self.instance,display_ptr,surface_ptr) else {return false;};
         let caps=surface.get_capabilities(&self.adapter);
@@ -1450,11 +1453,13 @@ impl Renderer {
         let context=RenderContext::new(width,height,scale,scale);
         let pad=physical(crate::geometry::SHADOW_PAD as u32,scale);
         let Some(w)=context.buffer.0.checked_add(pad.saturating_mul(2)) else {return false;};
-        let Some(h)=context.buffer.1.checked_add(pad.saturating_mul(2)) else {return false;};
+        let canvas_height=canvas_height.map(|h|h.max(height));
+        let backing=RenderContext::new(width,canvas_height.unwrap_or(height),scale,scale);
+        let Some(h)=backing.buffer.1.checked_add(pad.saturating_mul(2)) else {return false;};
         let limit=self.device.limits().max_texture_dimension_2d;
         if w>limit || h>limit {return false;}
         // Reset all per-opening presentation; retain expensive font and GPU objects.
-        self.canvas_height=None;self.visual_height=None;
+        self.canvas_height=canvas_height;self.visual_height=canvas_height.map(|_|height as f32);
         self.params=params;self.continuous=continuous;self.geometry_tween=None;
         self.presentation=Presentation::default();
         self.transition_pose=[1.0,1.0,1.0,0.0];
@@ -1805,7 +1810,8 @@ impl Renderer {
         if source_view.is_some() {
             if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,2);}
             let center_y=self.pad_px as f32+self.visual_height.map(|h|h*self.render_scale).unwrap_or(self.panel_px.1 as f32)*0.5;
-            self.root_effect.encode(&self.queue,&mut encoder,&view,self.transition_pose,self.render_scale,[self.config.width as f32*0.5,center_y],(self.config.width,self.config.height));
+            let paint_bottom=self.visual_height.map(|h|scale::canvas_paint_height(h,self.render_scale,self.pad_px,self.config.height));
+            self.root_effect.encode(&self.queue,&mut encoder,&view,self.transition_pose,self.render_scale,[self.config.width as f32*0.5,center_y],(self.config.width,self.config.height),paint_bottom);
         }
         if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){if source_view.is_some(){p.stamp(&mut encoder,i,3);}p.resolve(&mut encoder,i);}
         let commands=encoder.finish();
