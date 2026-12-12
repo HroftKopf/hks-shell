@@ -225,3 +225,15 @@ are unchanged. Launcher remains a specialized material + retained glyph
 batch rather than a per-control LayerNode tree. This establishes reusable
 composition infrastructure, not full per-control scene graph migration.
 Build and visual regression validation pending.
+
+## 5.2: asynchronous GPU timestamp profiling
+
+HKS_GPU_PROFILE=1 enables supported encoder timestamp queries. Four bounded
+readback slots, nonblocking polling, skipped samples when the ring is busy.
+Scene and transition times plus separate direct/effect totals are reported
+in milliseconds every two seconds or at dismissal. HKS_PROFILE=1 additionally
+reports CPU wall times. GPU samples exclude compositor backdrop blur, display
+presentation, and glyph upload work outside the measured encoder. Last queued
+samples can be lost when a surface is destroyed; no blocking drain is added.
+No device feature or query allocation changes in the normal path. Build and
+runtime validation pending.

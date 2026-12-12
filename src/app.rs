@@ -608,6 +608,8 @@ impl App {
     }
 
     fn hide_now(&mut self) {
+        if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){r.collect_gpu_profile();}
+        crate::perf::report();
         self.close_anim = None;
         self.held_key = None;
         self.intro_active = false;
@@ -1348,6 +1350,7 @@ impl App {
 
     /// Update the caret opacity from the blink phase (called each frame tick).
     pub fn update_caret(&mut self) {
+        if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){r.collect_gpu_profile();}
         let alpha = caret_alpha(self.caret_clock.elapsed());
         // Only redraw when the caret actually changed — otherwise the whole panel
         // (and the compositor frost/noise behind it) would re-render every tick.

@@ -30,6 +30,7 @@ pub(crate) mod hierarchy;
 mod resources;
 pub(crate) mod layout;
 use resources::CurveCache;
+mod gpu_profile;
 use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES, begin_color_pass};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
@@ -270,6 +271,7 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     root_effect: composition::RootEffect,
+    gpu_profile: Option<gpu_profile::GpuProfile>,
     transition_pose: [f32; 4],
     uniform_buffer: wgpu::Buffer,
     uniforms_dirty: std::cell::Cell<bool>,
@@ -449,7 +451,7 @@ impl Renderer {
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hks-shell device"),
-            required_features: wgpu::Features::empty(),
+            required_features: gpu_profile::GpuProfile::features(&adapter),
             required_limits: wgpu::Limits {max_texture_dimension_2d:adapter.limits().max_texture_dimension_2d,..wgpu::Limits::downlevel_defaults()},
             experimental_features: wgpu::ExperimentalFeatures::default(),
             memory_hints: wgpu::MemoryHints::default(),
@@ -666,13 +668,14 @@ impl Renderer {
         });
 
         let root_effect = composition::RootEffect::new(&device,format);
+        let gpu_profile=gpu_profile::GpuProfile::new(&device,&queue);
         let mut renderer = Self {
             surface,
             device,
             queue,
             config,
             pipeline,
-            root_effect, transition_pose: [1.0,1.0,1.0,0.0],
+            root_effect, gpu_profile, transition_pose: [1.0,1.0,1.0,0.0],
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(false),
             row_shape_key:None,hint_shape_key:None,input_shape_key:None,chip_shape_key:None,
@@ -1413,7 +1416,10 @@ impl Renderer {
         self.write_uniforms();
     }
 
+    pub fn collect_gpu_profile(&mut self){if let Some(p)=self.gpu_profile.as_mut(){p.collect(&self.device);}}
+
     pub fn render(&mut self) -> bool {
+        self.collect_gpu_profile();
         let acquire=crate::perf::span(crate::perf::Stage::Acquire);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -1701,6 +1707,8 @@ impl Renderer {
                 label: Some("glass encoder"),
             });
 
+        let gpu_slot=self.gpu_profile.as_mut().and_then(|p|p.begin(source_view.is_some()));
+        if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,0);}
         {
             let mut pass = begin_color_pass(&mut encoder,source_view.as_ref().unwrap_or(&view),wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"glass pass");
             // The analytic launcher shader is still a single background command.
@@ -1723,13 +1731,17 @@ impl Renderer {
             }
         }
 
+        if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,1);}
         if source_view.is_some() {
+            if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,2);}
             let center_y=self.pad_px as f32+self.visual_height.map(|h|h*self.render_scale).unwrap_or(self.panel_px.1 as f32)*0.5;
             self.root_effect.encode(&self.queue,&mut encoder,&view,self.transition_pose,self.render_scale,[self.config.width as f32*0.5,center_y],(self.config.width,self.config.height));
         }
+        if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){if source_view.is_some(){p.stamp(&mut encoder,i,3);}p.resolve(&mut encoder,i);}
         let commands=encoder.finish();
         drop(encode);
         {let _submit=crate::perf::span(crate::perf::Stage::Submit);self.queue.submit(Some(commands));}
+        if let (Some(p),Some(i))=(&mut self.gpu_profile,gpu_slot){p.submitted(i);}
         {let _present=crate::perf::span(crate::perf::Stage::Present);self.queue.present(frame);}
         true
     }

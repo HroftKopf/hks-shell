@@ -19,6 +19,7 @@ impl Drop for Span {
     }
 }
 pub fn report_if_idle() {
+    gpu_report_if_due();
     if !enabled(){return;}
     SAMPLES.with(|s| {
         let mut s=s.borrow_mut();
@@ -26,7 +27,7 @@ pub fn report_if_idle() {
         report_samples(&mut s);
     });
 }
-pub fn report() {if enabled(){SAMPLES.with(|s|report_samples(&mut s.borrow_mut()));}}
+pub fn report() {if enabled(){SAMPLES.with(|s|report_samples(&mut s.borrow_mut()));}GPU_SAMPLES.with(|s|gpu_report(&mut s.borrow_mut()));}
 fn report_samples(s:&mut Samples) {
     if s.values.iter().all(Vec::is_empty){return;}
     eprintln!("[perf] CPU wall time in ms; nested spans are not additive");
@@ -37,5 +38,18 @@ fn report_samples(s:&mut Samples) {
         let p95=v[((n-1)*95+99)/100];
         eprintln!("[perf] {stage:?} n={n} avg={avg:.3} p95={p95:.3} max={:.3}",v[n-1]);
         v.clear();
+    }
+}
+
+struct GpuSamples {values:[Vec<f64>;4],last:Instant}
+thread_local!{static GPU_SAMPLES:RefCell<GpuSamples>=RefCell::new(GpuSamples{values:std::array::from_fn(|_|Vec::new()),last:Instant::now()});}
+pub fn gpu_sample(stage:usize,ms:f64){GPU_SAMPLES.with(|s|{let mut s=s.borrow_mut();let v=&mut s.values[stage];if v.len()<LIMIT {v.push(ms);}});}
+fn gpu_report_if_due(){GPU_SAMPLES.with(|s|{let mut s=s.borrow_mut();if s.last.elapsed()>=Duration::from_secs(2){gpu_report(&mut s);}});}
+fn gpu_report(s:&mut GpuSamples){
+    s.last=Instant::now();
+    for (name,v) in ["Scene","Transition","DirectTotal","EffectTotal"].into_iter().zip(&mut s.values){
+        if v.is_empty(){continue;}
+        v.sort_by(f64::total_cmp);let n=v.len();let avg=v.iter().sum::<f64>()/n as f64;
+        eprintln!("[gpu] {name} n={n} avg={avg:.3} p95={:.3} max={:.3} ms",v[((n-1)*95+99)/100],v[n-1]);v.clear();
     }
 }
