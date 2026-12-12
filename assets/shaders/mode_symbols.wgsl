@@ -18,15 +18,15 @@ fn vs_main(@builtin(vertex_index) vertex:u32,@builtin(instance_index) index:u32)
     return VertexOut(vec4<f32>(ndc,0.0,1.0),uv,index);
 }
 @fragment
-fn fs_main(in:VertexOut)->@location(0) vec4<f32>{
-    let s=u.symbols[in.index];
+fn fs_main(input:VertexOut)->@location(0) vec4<f32>{
+    let s=u.symbols[input.index];
     let level=clamp(s.meta.x,0.0,6.0);
     let lo=i32(floor(level));
     let hi=min(lo+1,6);
-    let base=i32(in.index)*7;
-    let a=textureSampleLevel(masks,linear_sampler,in.uv,base+lo,0.0).r;
-    let b=textureSampleLevel(masks,linear_sampler,in.uv,base+hi,0.0).r;
-    let clip=smoothstep(s.meta.y-s.meta.z*0.5,s.meta.y+s.meta.z*0.5,in.uv.x);
+    let base=i32(input.index)*7;
+    let a=textureSampleLevel(masks,linear_sampler,input.uv,base+lo,0.0).r;
+    let b=textureSampleLevel(masks,linear_sampler,input.uv,base+hi,0.0).r;
+    let clip=smoothstep(s.meta.y-s.meta.z*0.5,s.meta.y+s.meta.z*0.5,input.uv.x);
     let alpha=mix(a,b,fract(level))*s.color.a*clip;
     return vec4<f32>(s.color.rgb*alpha,alpha);
 }
