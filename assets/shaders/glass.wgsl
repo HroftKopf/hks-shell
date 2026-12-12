@@ -270,12 +270,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let dist=launcher_distance(p);
     // Isotropic AA: Euclidean gradient length, rather than fwidth's L1 norm
     // which widens the feather at diagonal edges. Derivatives must be taken
-    // before per-fragment branches. Convert the gradient to a design-space
-    // normal for the continuous directional shadow.
+    // before per-fragment branches.
     let grad = vec2<f32>(dpdx(dist),dpdy(dist));
     let aa = max(0.5*length(grad),0.0001);
-    let normal = grad*vec2<f32>(csx,csy);
-    let ny = clamp(normal.y/max(length(normal),0.0001),-1.0,1.0);
     let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0);
     var coverage = 1.0 - smoothstep(-feather,feather,dist);
     var inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
@@ -294,20 +291,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Dynamic sigma is bounded by geometry::MAX_SHADOW_SIGMA; the
         // transparent margin accommodates the maximum tail and y offset.
         let sigma = clamp(u.effects.z, 1.0, 25.0);
-        // One soft exterior shadow on the entire perimeter. Weight by the
-        // outward normal, not vertical position: long sides stay consistent,
-        // and the intensity changes gradually around each curved corner.
-        let directional = 0.42
-            + 0.58*smootherstep(0.0,1.0,max(ny,0.0))
-            - 0.24*smootherstep(0.0,1.0,max(-ny,0.0));
-        if (dist > 0.0 && dist < 3.25*sigma+abs(u.effects.w)) {
+        // Uniform exterior shadow: the small Y offset alone makes the
+        // bottom slightly stronger. Do not attenuate the top and sides
+        // by their normal, or cut a transparent groove along the outline.
+        if (coverage<1.0 && dist < 3.25*sigma+abs(u.effects.w)) {
             let shadow_d = launcher_distance(p-vec2<f32>(0.0,u.effects.w));
             let z = shadow_d/sigma;
             let falloff = gaussian_shadow_edge(z);
             let tail = 1.0-smootherstep(2.75,3.25,z);
-            // Strictly zero on and inside the contour, no shadow under glass.
-            let outside = smootherstep(0.0,max(2.0*aa,1.0),dist);
-            shadow_alpha = falloff * tail * outside * directional * clamp(u.effects.y,0.0,1.0);
+            // Same exterior coverage convention as the compact shadow.
+            shadow_alpha = falloff * tail * (1.0-coverage) * clamp(u.effects.y,0.0,1.0);
         }
     }
     if (coverage <= 0.0) {

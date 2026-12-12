@@ -36,9 +36,11 @@ pub fn shadow_profile(width: f32, height: f32, opacity: f32, sigma: f32, offset:
     let opacity = if opacity.is_finite() {opacity.clamp(0.0,1.0)} else {0.16};
     let sigma = if sigma.is_finite() {sigma.clamp(1.0,18.0)} else {14.0};
     let offset = if offset.is_finite() {offset.clamp(0.0,5.0)} else {4.0};
+    // Retain the compact look as the panel grows: only a modest
+    // increase in softness and offset, not a long bottom-heavy halo.
     [opacity*(1.0-0.18*ease),
-     (sigma+7.0*ease).min(MAX_SHADOW_SIGMA),
-     (offset+2.0*ease).min(MAX_SHADOW_OFFSET)]
+     (sigma+2.5*ease).min(MAX_SHADOW_SIGMA),
+     (offset+0.5*ease).min(MAX_SHADOW_OFFSET)]
 }
 
 impl Curve {
@@ -409,6 +411,18 @@ mod tests {
         let c=Curve::for_height(0.64,27.0,100.0);
         assert!(c.corner_extent>33.0);
         assert!((c.span-1.0).abs()<1e-5);
+    }
+
+    #[test]
+    fn expanded_shadow_stays_close_to_compact_style() {
+        let compact=shadow_profile(540.0,54.0,0.23,9.0,4.0);
+        assert_eq!(compact,[0.23,9.0,4.0]);
+        for h in 54..=720{
+            let [opacity,sigma,offset]=shadow_profile(540.0,h as f32,0.23,9.0,4.0);
+            assert!(sigma>=9.0 && sigma<=11.5);
+            assert!(offset>=4.0 && offset<=4.5);
+            assert!(opacity>=0.18 && opacity<=0.23);
+        }
     }
 
     #[test]
