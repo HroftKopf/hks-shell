@@ -237,3 +237,16 @@ presentation, and glyph upload work outside the measured encoder. Last queued
 samples can be lost when a surface is destroyed; no blocking drain is added.
 No device feature or query allocation changes in the normal path. Build and
 runtime validation pending.
+
+## 5.9: experimental persistent GPU resources
+
+HKS_PERSIST_GPU=1 parks the renderer after dismissal, dropping the WGPU
+surface before the Wayland surface owner. Instance, adapter, device, queue,
+pipelines, font system, glyph atlas, and caches remain resident. A new
+compatible surface is configured on the next open; incompatible formats or
+limits fall back to fresh initialization. Per-opening state is refreshed,
+root effect targets released, and GPU readback continues without blocking.
+The ordinary path still drops the renderer. Compare [gpu-lifetime] reuse
+milliseconds and Configure spans to the cold baseline. First opening remains
+cold; resident RAM/VRAM increases while hidden. Build and visual validation
+pending.

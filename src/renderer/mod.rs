@@ -265,7 +265,9 @@ impl Uniforms {
 }
 
 pub struct Renderer {
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -412,6 +414,25 @@ impl Renderer {
     /// # Safety
     /// `display_ptr` / `surface_ptr` must be valid pointers to the live
     /// `wl_display` / `wl_surface` and outlive this renderer.
+    fn create_surface(instance:&wgpu::Instance,display_ptr:*mut c_void,surface_ptr:*mut c_void)->Result<wgpu::Surface<'static>,wgpu::CreateSurfaceError> {
+        let raw_display = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
+            NonNull::new(display_ptr).expect("null wl_display pointer"),
+        ));
+        let raw_window = RawWindowHandle::Wayland(WaylandWindowHandle::new(
+            NonNull::new(surface_ptr).expect("null wl_surface pointer"),
+        ));
+
+        unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(raw_display),
+                    raw_window_handle: raw_window,
+                })
+
+        }
+
+    }
+
     pub fn new(
         display_ptr: *mut c_void,
         surface_ptr: *mut c_void,
@@ -425,21 +446,7 @@ impl Renderer {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
 
-        let raw_display = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
-            NonNull::new(display_ptr).expect("null wl_display pointer"),
-        ));
-        let raw_window = RawWindowHandle::Wayland(WaylandWindowHandle::new(
-            NonNull::new(surface_ptr).expect("null wl_surface pointer"),
-        ));
-
-        let surface = unsafe {
-            instance
-                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle: Some(raw_display),
-                    raw_window_handle: raw_window,
-                })
-                .expect("failed to create wgpu surface")
-        };
+        let surface=Self::create_surface(&instance,display_ptr,surface_ptr).expect("failed to create wgpu surface");
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
@@ -670,7 +677,8 @@ impl Renderer {
         let root_effect = composition::RootEffect::new(&device,format);
         let gpu_profile=gpu_profile::GpuProfile::new(&device,&queue);
         let mut renderer = Self {
-            surface,
+            surface:Some(surface),
+            instance,adapter,
             device,
             queue,
             config,
@@ -1110,7 +1118,7 @@ impl Renderer {
         let (w,h)=(canvas.buffer.0+2*self.pad_px,canvas.buffer.1+2*self.pad_px);
         if (self.config.width,self.config.height)!=(w,h) {
             self.config.width=w;self.config.height=h;
-            self.surface.configure(&self.device,&self.config);
+            if let Some(surface)=self.surface.as_ref(){surface.configure(&self.device,&self.config);}
         }
     }
     pub fn set_visual_height(&mut self,height:f32) {
@@ -1142,7 +1150,7 @@ impl Renderer {
         self.pad_px=pad;
         self.config.width=width;
         self.config.height=height;
-        self.surface.configure(&self.device,&self.config);
+        if let Some(surface)=self.surface.as_ref(){surface.configure(&self.device,&self.config);}
         self.write_uniforms();
         true
     }
@@ -1416,16 +1424,64 @@ impl Renderer {
         self.write_uniforms();
     }
 
+    /// Must run before the owner destroys the raw wl_surface.
+    pub fn detach_surface(&mut self) {
+        self.surface.take();
+        self.root_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),[1.0,1.0,1.0,0.0]);
+        self.destination=None;
+    }
+
+    /// Reuse GPU resources on a new Wayland surface. Reject incompatible
+    /// adapters/formats instead of reusing pipelines with the wrong format.
+    pub fn reattach_surface(&mut self,display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,scale:f32,params:GlassParams,continuous:bool)->bool {
+        if self.surface.is_some() || !scale.is_finite() || scale<=0.0 || width==0 || height==0 {return false;}
+        let Ok(surface)=Self::create_surface(&self.instance,display_ptr,surface_ptr) else {return false;};
+        let caps=surface.get_capabilities(&self.adapter);
+        if !caps.formats.contains(&self.config.format) || !caps.alpha_modes.contains(&self.config.alpha_mode) || !caps.present_modes.contains(&wgpu::PresentMode::Fifo) {return false;}
+        let context=RenderContext::new(width,height,scale,scale);
+        let pad=physical(crate::geometry::SHADOW_PAD as u32,scale);
+        let Some(w)=context.buffer.0.checked_add(pad.saturating_mul(2)) else {return false;};
+        let Some(h)=context.buffer.1.checked_add(pad.saturating_mul(2)) else {return false;};
+        let limit=self.device.limits().max_texture_dimension_2d;
+        if w>limit || h>limit {return false;}
+        // Reset all per-opening presentation; retain expensive font and GPU objects.
+        self.canvas_height=None;self.visual_height=None;
+        self.params=params;self.continuous=continuous;self.geometry_tween=None;
+        self.presentation=Presentation::default();
+        self.transition_pose=[1.0,1.0,1.0,0.0];
+        self.context=context;self.panel_px=context.buffer;self.pad_px=pad;self.render_scale=scale;
+        self.config.width=w;self.config.height=h;
+        self.destination=None;
+        self.row_shape_key=None;self.hint_shape_key=None;self.input_shape_key=None;
+        self.chip_shape_key=None;self.ghost_shape_key=None;self.answer_shape_key=None;self.expr_shape_key=None;
+        self.icon_names_key=None;
+        self.icon_bases.clear();self.icon_rows.clear();self.icon_glyphs.clear();
+        self.glyphs_dirty=true;
+        self.text_buffer.set_size(Some(width as f32),Some(height as f32));
+        self.ghost_buffer.set_size(Some(width as f32),Some(height as f32));
+        self.icon_anchor.set_size(Some(width as f32),Some(height as f32));
+        self.chip_buffer.set_size(Some(width as f32),Some(height as f32));
+        self.chip_width=62.0;
+        self.chip_text_left=CHIP_LEFT*scale;self.input_left=(CHIP_LEFT+62.0+CHIP_GAP)*scale;
+        self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-2.0;
+        self.copy_hover=0.0;self.hover_top=0.0;
+        self.rebuild_panel_curve();self.rebuild_mode_glyphs();self.write_uniforms();
+        surface.configure(&self.device,&self.config);
+        self.surface=Some(surface);
+        true
+    }
+
     pub fn collect_gpu_profile(&mut self){if let Some(p)=self.gpu_profile.as_mut(){p.collect(&self.device);}}
 
     pub fn render(&mut self) -> bool {
         self.collect_gpu_profile();
         let acquire=crate::perf::span(crate::perf::Stage::Acquire);
-        let frame = match self.surface.get_current_texture() {
+        let Some(surface)=self.surface.as_ref() else {return false;};
+        let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
+                surface.configure(&self.device, &self.config);
                 return false;
             }
             _ => return false,

@@ -319,6 +319,8 @@ pub struct App {
 
     /// Present only while the launcher is shown; `None` when hidden.
     ui: Option<Ui>,
+    // Detached renderer: no live WGPU surface or raw wl_surface handle.
+    parked_renderer: Option<Renderer>,
 
     /// Held key for manual key-repeat (arrows + backspace), plus its timing.
     held_key: Option<Keysym>,
@@ -430,6 +432,7 @@ impl App {
             reveal_anim: Instant::now(),
             reveal_armed: false,
             ui: None,
+            parked_renderer:None,
             held_key: None,
             nav_press: Instant::now(),
             nav_last: Instant::now(),
@@ -496,6 +499,10 @@ impl App {
         }
         self.query.clear();
         self.cursor = 0;
+        self.ghost_tail.clear();self.ghost_accept=None;
+        self.hovered_row=None;self.copy_hover=false;
+        self.sel_grow=1.0;self.sel_anim=Instant::now()-Duration::from_secs(1);
+        self.last_caret_alpha=-1.0;
         self.mode = Mode::All;
         self.mode_pos = Mode::All.index() as f32;
         self.mode_from = self.mode_pos;
@@ -613,7 +620,13 @@ impl App {
         self.close_anim = None;
         self.held_key = None;
         self.intro_active = false;
-        if let Some(ui) = self.ui.take() {
+        if let Some(mut ui) = self.ui.take() {
+            if std::env::var_os("HKS_PERSIST_GPU").is_some() {
+                if let Some(mut renderer)=ui.renderer.take(){
+                    renderer.detach_surface();
+                    self.parked_renderer=Some(renderer);
+                }
+            }
             if let Some(effect) = &ui.background_effect { effect.destroy(); }
             ui.viewport.destroy();
             if let Some(fs) = &ui.fractional_scale {
@@ -639,8 +652,20 @@ impl App {
         let display_ptr = connection.backend().display_ptr() as *mut c_void;
         let surface_ptr = ui.layer_surface.wl_surface().id().as_ptr() as *mut c_void;
 
+        let started=Instant::now();
+        let parked=self.parked_renderer.take();
+        let mut renderer=if let Some(mut r)=parked {
+            if r.reattach_surface(display_ptr,surface_ptr,ui.surface_width as u32,ui.surface_height as u32,render_scale,glass_params,ui.background_effect.is_some()) {
+                eprintln!("[gpu-lifetime] reused renderer in {:.3} ms",started.elapsed().as_secs_f64()*1000.0);
+                r
+            } else {
+                drop(r);
+                eprintln!("[gpu-lifetime] incompatible surface; rebuilding renderer");
+                Renderer::new(display_ptr,surface_ptr,ui.surface_width as u32,ui.surface_height as u32,render_scale,glass_params,icon_cache.clone(),ui.background_effect.is_some())
+            }
+        } else {
         eprintln!("[2.2.2a] renderer created at render_scale = {render_scale}");
-        let mut renderer=Renderer::new(
+        Renderer::new(
             display_ptr,
             surface_ptr,
             ui.surface_width as u32,
@@ -649,7 +674,7 @@ impl App {
             glass_params,
             icon_cache,
             ui.background_effect.is_some(),
-        );
+        )};
         if let Some(capacity)=ui.canvas_height {renderer.set_canvas_height(capacity as u32);}
         renderer.set_transition(opening_pose(0.0));
         ui.renderer=Some(renderer);
@@ -1351,6 +1376,7 @@ impl App {
     /// Update the caret opacity from the blink phase (called each frame tick).
     pub fn update_caret(&mut self) {
         if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){r.collect_gpu_profile();}
+        else if let Some(r)=self.parked_renderer.as_mut(){r.collect_gpu_profile();}
         let alpha = caret_alpha(self.caret_clock.elapsed());
         // Only redraw when the caret actually changed — otherwise the whole panel
         // (and the compositor frost/noise behind it) would re-render every tick.
