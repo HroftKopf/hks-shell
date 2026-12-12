@@ -134,6 +134,35 @@ pub type PackedProfile=[[f32;4];PROFILE_VECS];
 fn capsule(x:f32,w:f32)->f32 {
     729.0-(27.0-x).max(x-(w-27.0)).max(0.0).powi(2)
 }
+// Shape the connected chain explicitly, rather than relying on ellipse
+// overlap. Each half of a bridge is a quintic curve with horizontal
+// tangent and zero second derivative at the shoulder and the valley.
+// Blend back to the independent caps during the actual pinch-off.
+fn quintic(t:f32)->f32 {
+    let t=t.clamp(0.0,1.0);
+    t*t*t*(10.0+t*(-15.0+6.0*t))
+}
+fn bridge_height(t:f32,left:f32,right:f32,valley:f32)->f32 {
+    if t<0.5 {
+        left+(valley-left)*quintic(t*2.0)
+    } else {
+        valley+(right-valley)*quintic((t-0.5)*2.0)
+    }
+}
+fn shape_bridge(h:f32,x:f32,a:f32,b:f32,ra:f32,rb:f32,hold:f32)->f32 {
+    if b<=a || x<=a || x>=b || hold<=0.0 {return h;}
+    let t=(x-a)/(b-a);
+    let valley=ra.min(rb)*0.68;
+    let target=bridge_height(t,ra,rb,valley).powi(2);
+    // C2 spatial window near both centers preserves the existing cap
+    // tangent; the positive lift cannot cut into an existing shoulder.
+    let window=quintic(t/0.18)*quintic((1.0-t)/0.18);
+    let delta=target-h;
+    let lift=if delta<=0.0 {0.0} else if delta<36.0 {
+        delta*quintic(delta/36.0)
+    } else {delta};
+    h+lift*hold*window
+}
 fn smax(a:f32,b:f32,k:f32)->f32 {
     if k<0.00001{return a.max(b);}
     let h=(k-(a-b).abs()).max(0.0)/k;
@@ -152,6 +181,12 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
     let ranges=[(0.20,0.43),(0.46,0.68),(0.59,0.80)];
     let ks=ranges.map(|(a,b)|760.0*(1.0-smooth(a,b,p)));
     let m=smooth(0.0,0.22,p);
+    // Explicit necks remain visible when the small trailing lobes move
+    // apart faster than their radii grow. Release left to right.
+    let hold=[
+        1.0-smooth(0.52,0.66,p),
+        1.0-smooth(0.63,0.80,p),
+    ];
     let mut raw=[0.0_f32;N];
     for (j,v) in raw.iter_mut().enumerate(){
         let x=j as f32*step-PAD;
@@ -159,6 +194,9 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
         for i in 0..3{
             let lobe=lobe_field(x,cs[i],rx[i],ry[i],shape[i]);
             h=smax(h,lobe,ks[i]);
+        }
+        for i in 0..2 {
+            h=shape_bridge(h,x,cs[i],cs[i+1],ry[i],ry[i+1],hold[i]);
         }
         // Smooth upper saturation, identical to V14. No hard Y intersection.
         if h>675.0 {
@@ -225,6 +263,18 @@ pub fn region(_curve:&Curve,w:f32,p:f32,dest:(i32,i32),scale:(f32,f32),center_xy
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn explicit_chain_retains_necks_before_release(){
+        let w=580.0;
+        for p in [0.40,0.48,0.52] {
+            let f=profile(w,p);
+            for i in 0..2 {
+                let x=(center(w,p,i)+center(w,p,i+1))*0.5;
+                assert!(sample(&f,w,x)>100.0,"neck {i} at {p}");
+            }
+        }
+        let f=profile(w,1.0);
+        for x in [460.0,522.0] {assert!(sample(&f,w,x)<0.0);}
+    }
     #[test] fn lobe_deforms_and_recovers(){
         let w=580.0;
         let p=0.40;
