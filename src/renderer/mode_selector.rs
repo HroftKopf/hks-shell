@@ -107,11 +107,11 @@ fn neck(w:f32,p:f32,i:usize)->f32 {
 }
 pub fn icon_alpha(p:f32,i:usize)->f32 {
     let lag=i as f32*0.035;
-    smooth(0.39+lag,0.72+lag,p)
+    smooth(0.50+lag,0.83+lag,p)
 }
 pub fn icon_blur_level(p:f32,i:usize)->u8 {
     let lag=i as f32*0.035;
-    ((1.0-smooth(0.53+lag,0.86+lag,p))*BLUR_LEVELS as f32).round() as u8
+    ((1.0-smooth(0.60+lag,0.91+lag,p))*BLUR_LEVELS as f32).round() as u8
 }
 pub fn input_right(w:f32,p:f32)->f32 {main_width(w,p)-10.0}
 pub fn hit(w:f32,p:f32,x:f32,y:f32)->Option<usize> {
@@ -203,6 +203,7 @@ mod tests {
         for i in 0..3 {
             assert_eq!(radius(w,1.0,i),26.5);
             assert_eq!(icon_alpha(0.0,i),0.0);
+            assert_eq!(icon_alpha(0.50,i),0.0);
             assert_eq!(icon_alpha(1.0,i),1.0);
             assert_eq!(icon_blur_level(0.48,i),BLUR_LEVELS);
             assert_eq!(icon_blur_level(1.0,i),0);
