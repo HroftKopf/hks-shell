@@ -13,7 +13,7 @@ pub fn unit(w:f32)->f32 {(w/580.0).clamp(0.0,1.0)}
 // recording contains repeated frames and camera motion; these are fitted
 // approximations, not exact measurements. The three lobes move independently.
 // Monotone cubic Hermite tracks with shared tangents: no stops at interior knots.
-fn track_width(p:f32)->f32 {
+fn raw_width(p:f32)->f32 {
     if p<=0.15 {let u=((p-0.0)/0.15).clamp(0.0,1.0);return 0.0+u*(0.0+u*(26.3492063+u*-6.3492063));}
     if p<=0.3 {let u=((p-0.15)/0.15).clamp(0.0,1.0);return 20.0+u*(33.6507937+u*(154.932992+u*-82.5837857));}
     if p<=0.43 {let u=((p-0.3)/0.13).clamp(0.0,1.0);return 126.0+u*(82.9966979+u*(57.8457866+u*-64.8424845));}
@@ -22,7 +22,7 @@ fn track_width(p:f32)->f32 {
     if p<=1.0 {let u=((p-0.74)/0.26).clamp(0.0,1.0);return 186.0+u*(0.0+u*(0.0+u*0.0));}
     186.0
 }
-fn track_x0(p:f32)->f32 {
+fn raw_x0(p:f32)->f32 {
     if p<=0.15 {let u=((p-0.0)/0.15).clamp(0.0,1.0);return -107.0+u*(0.0+u*(-3.5625+u*0.5625));}
     if p<=0.3 {let u=((p-0.15)/0.15).clamp(0.0,1.0);return -110.0+u*(-5.4375+u*(-53.6828673+u*30.1203673));}
     if p<=0.43 {let u=((p-0.3)/0.13).clamp(0.0,1.0);return -139.0+u*(-19.4498484+u*(-9.1003033+u*12.5501516));}
@@ -32,7 +32,7 @@ fn track_x0(p:f32)->f32 {
     if p<=1.0 {let u=((p-0.83)/0.17).clamp(0.0,1.0);return -152.0+u*(0.0+u*(3.0+u*-2.0));}
     -151.0
 }
-fn track_x1(p:f32)->f32 {
+fn raw_x1(p:f32)->f32 {
     if p<=0.15 {let u=((p-0.0)/0.15).clamp(0.0,1.0);return -65.0+u*(0.0+u*(-3.5625+u*0.5625));}
     if p<=0.3 {let u=((p-0.15)/0.15).clamp(0.0,1.0);return -68.0+u*(-5.4375+u*(-65.1084682+u*41.5459682));}
     if p<=0.43 {let u=((p-0.3)/0.13).clamp(0.0,1.0);return -97.0+u*(-9.5476609+u*(1.0953218+u*2.4523391));}
@@ -43,7 +43,7 @@ fn track_x1(p:f32)->f32 {
     if p<=1.0 {let u=((p-0.89)/0.11).clamp(0.0,1.0);return -91.0+u*(0.0+u*(6.0+u*-4.0));}
     -89.0
 }
-fn track_x2(p:f32)->f32 {
+fn raw_x2(p:f32)->f32 {
     if p<=0.15 {let u=((p-0.0)/0.15).clamp(0.0,1.0);return -27.0+u*(0.0+u*(-3.7826087+u*0.7826087));}
     if p<=0.3 {let u=((p-0.15)/0.15).clamp(0.0,1.0);return -30.0+u*(-5.2173913+u*(-47.4287189+u*32.6461102));}
     if p<=0.43 {let u=((p-0.3)/0.13).clamp(0.0,1.0);return -50.0+u*(-1.851632+u*(0.7032641+u*0.148368));}
@@ -54,18 +54,44 @@ fn track_x2(p:f32)->f32 {
     if p<=1.0 {let u=((p-0.92)/0.08).clamp(0.0,1.0);return -29.0+u*(0.0+u*(6.0+u*-4.0));}
     -27.0
 }
-fn track_rad1(p:f32)->f32 {
+fn raw_rad1(p:f32)->f32 {
     if p<=0.38 {let u=((p-0.0)/0.38).clamp(0.0,1.0);return 20.0+u*(0.0+u*(1.0042805+u*-0.0042805));}
     if p<=0.58 {let u=((p-0.38)/0.2).clamp(0.0,1.0);return 21.0+u*(1.0503787+u*(14.3992427+u*-9.9496213));}
     if p<=1.0 {let u=((p-0.58)/0.42).clamp(0.0,1.0);return 26.5+u*(0.0+u*(0.0+u*0.0));}
     26.5
 }
-fn track_rad2(p:f32)->f32 {
+fn raw_rad2(p:f32)->f32 {
     if p<=0.38 {let u=((p-0.0)/0.38).clamp(0.0,1.0);return 17.0+u*(0.0+u*(1.0250896+u*-0.0250896));}
     if p<=0.58 {let u=((p-0.38)/0.2).clamp(0.0,1.0);return 18.0+u*(1.0394265+u*(7.921147+u*-3.9605735));}
     if p<=0.72 {let u=((p-0.58)/0.14).clamp(0.0,1.0);return 23.0+u*(3.5+u*(3.5+u*-3.5));}
     if p<=1.0 {let u=((p-0.72)/0.28).clamp(0.0,1.0);return 26.5+u*(0.0+u*(0.0+u*0.0));}
     26.5
+}
+
+// Small symmetric temporal filter removes acceleration spikes between knots.
+fn track_width(p:f32)->f32 {
+    let h=0.045*smooth(0.0,0.12,p)*smooth(0.0,0.12,1.0-p);
+    (raw_width(p-h)*0.25+raw_width(p)*0.5+raw_width(p+h)*0.25)
+}
+fn track_x0(p:f32)->f32 {
+    let h=0.045*smooth(0.0,0.12,p)*smooth(0.0,0.12,1.0-p);
+    (raw_x0(p-h)*0.25+raw_x0(p)*0.5+raw_x0(p+h)*0.25)
+}
+fn track_x1(p:f32)->f32 {
+    let h=0.045*smooth(0.0,0.12,p)*smooth(0.0,0.12,1.0-p);
+    (raw_x1(p-h)*0.25+raw_x1(p)*0.5+raw_x1(p+h)*0.25)
+}
+fn track_x2(p:f32)->f32 {
+    let h=0.045*smooth(0.0,0.12,p)*smooth(0.0,0.12,1.0-p);
+    (raw_x2(p-h)*0.25+raw_x2(p)*0.5+raw_x2(p+h)*0.25)
+}
+fn track_rad1(p:f32)->f32 {
+    let h=0.045*smooth(0.0,0.12,p)*smooth(0.0,0.12,1.0-p);
+    (raw_rad1(p-h)*0.25+raw_rad1(p)*0.5+raw_rad1(p+h)*0.25)
+}
+fn track_rad2(p:f32)->f32 {
+    let h=0.045*smooth(0.0,0.12,p)*smooth(0.0,0.12,1.0-p);
+    (raw_rad2(p-h)*0.25+raw_rad2(p)*0.5+raw_rad2(p+h)*0.25)
 }
 
 pub fn main_width(w:f32,p:f32)->f32 {w-track_width(p)*unit(w)}

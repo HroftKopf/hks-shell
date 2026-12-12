@@ -126,7 +126,7 @@ fn liquid_union(a:f32,b:f32,k:f32)->f32 {
     return min(a,b)-h*h*k*0.25;
 }
 // Same logical geometry as renderer/mode_selector.rs.
-fn track_width(t:f32)->f32 {
+fn raw_width(t:f32)->f32 {
     if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return 0.0+q*(0.0+q*(26.3492063+q*-6.3492063));}
     if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return 20.0+q*(33.6507937+q*(154.932992+q*-82.5837857));}
     if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return 126.0+q*(82.9966979+q*(57.8457866+q*-64.8424845));}
@@ -135,7 +135,7 @@ fn track_width(t:f32)->f32 {
     if t<=1.0 {let q=clamp((t-0.74)/0.26,0.0,1.0);return 186.0+q*(0.0+q*(0.0+q*0.0));}
     return 186.0;
 }
-fn track_x0(t:f32)->f32 {
+fn raw_x0(t:f32)->f32 {
     if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -107.0+q*(0.0+q*(-3.5625+q*0.5625));}
     if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -110.0+q*(-5.4375+q*(-53.6828673+q*30.1203673));}
     if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -139.0+q*(-19.4498484+q*(-9.1003033+q*12.5501516));}
@@ -145,7 +145,7 @@ fn track_x0(t:f32)->f32 {
     if t<=1.0 {let q=clamp((t-0.83)/0.17,0.0,1.0);return -152.0+q*(0.0+q*(3.0+q*-2.0));}
     return -151.0;
 }
-fn track_x1(t:f32)->f32 {
+fn raw_x1(t:f32)->f32 {
     if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -65.0+q*(0.0+q*(-3.5625+q*0.5625));}
     if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -68.0+q*(-5.4375+q*(-65.1084682+q*41.5459682));}
     if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -97.0+q*(-9.5476609+q*(1.0953218+q*2.4523391));}
@@ -156,7 +156,7 @@ fn track_x1(t:f32)->f32 {
     if t<=1.0 {let q=clamp((t-0.89)/0.11,0.0,1.0);return -91.0+q*(0.0+q*(6.0+q*-4.0));}
     return -89.0;
 }
-fn track_x2(t:f32)->f32 {
+fn raw_x2(t:f32)->f32 {
     if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -27.0+q*(0.0+q*(-3.7826087+q*0.7826087));}
     if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -30.0+q*(-5.2173913+q*(-47.4287189+q*32.6461102));}
     if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -50.0+q*(-1.851632+q*(0.7032641+q*0.148368));}
@@ -167,18 +167,43 @@ fn track_x2(t:f32)->f32 {
     if t<=1.0 {let q=clamp((t-0.92)/0.08,0.0,1.0);return -29.0+q*(0.0+q*(6.0+q*-4.0));}
     return -27.0;
 }
-fn track_rad1(t:f32)->f32 {
+fn raw_rad1(t:f32)->f32 {
     if t<=0.38 {let q=clamp((t-0.0)/0.38,0.0,1.0);return 20.0+q*(0.0+q*(1.0042805+q*-0.0042805));}
     if t<=0.58 {let q=clamp((t-0.38)/0.2,0.0,1.0);return 21.0+q*(1.0503787+q*(14.3992427+q*-9.9496213));}
     if t<=1.0 {let q=clamp((t-0.58)/0.42,0.0,1.0);return 26.5+q*(0.0+q*(0.0+q*0.0));}
     return 26.5;
 }
-fn track_rad2(t:f32)->f32 {
+fn raw_rad2(t:f32)->f32 {
     if t<=0.38 {let q=clamp((t-0.0)/0.38,0.0,1.0);return 17.0+q*(0.0+q*(1.0250896+q*-0.0250896));}
     if t<=0.58 {let q=clamp((t-0.38)/0.2,0.0,1.0);return 18.0+q*(1.0394265+q*(7.921147+q*-3.9605735));}
     if t<=0.72 {let q=clamp((t-0.58)/0.14,0.0,1.0);return 23.0+q*(3.5+q*(3.5+q*-3.5));}
     if t<=1.0 {let q=clamp((t-0.72)/0.28,0.0,1.0);return 26.5+q*(0.0+q*(0.0+q*0.0));}
     return 26.5;
+}
+
+fn track_width(t:f32)->f32 {
+    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
+    return raw_width(t-h)*0.25+raw_width(t)*0.5+raw_width(t+h)*0.25;
+}
+fn track_x0(t:f32)->f32 {
+    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
+    return raw_x0(t-h)*0.25+raw_x0(t)*0.5+raw_x0(t+h)*0.25;
+}
+fn track_x1(t:f32)->f32 {
+    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
+    return raw_x1(t-h)*0.25+raw_x1(t)*0.5+raw_x1(t+h)*0.25;
+}
+fn track_x2(t:f32)->f32 {
+    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
+    return raw_x2(t-h)*0.25+raw_x2(t)*0.5+raw_x2(t+h)*0.25;
+}
+fn track_rad1(t:f32)->f32 {
+    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
+    return raw_rad1(t-h)*0.25+raw_rad1(t)*0.5+raw_rad1(t+h)*0.25;
+}
+fn track_rad2(t:f32)->f32 {
+    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
+    return raw_rad2(t-h)*0.25+raw_rad2(t)*0.5+raw_rad2(t+h)*0.25;
 }
 
 fn mode_center(w:f32,t:f32,i:u32)->f32 {
