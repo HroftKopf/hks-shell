@@ -525,3 +525,13 @@ to the right edge, radii, icon sizes, motion tracks and timing are unchanged.
 The theme supplies opaque white result-icon tiles and a subtle 14% shadow
 with 1.4px downward offset, using the existing tile contour and render pass.
 The old config keys remain parseable but cannot override fixed geometry.
+
+### Mode chooser to result list
+
+A fully opened chooser uses a distinct 220 ms absorption transition on
+confirmation. The existing 490 ms compact morph is unchanged. The body
+expands in width and height concurrently, absorbs the three lobes with a
+smooth union, and fades their blurred symbols early. Shared CPU/WGSL
+geometry drives the glass outline and compositor blur region. Results begin
+their stagger reveal after 170 ms. Early interruption of the compact
+morph retains the existing compact-close path. Native validation is pending.

@@ -216,6 +216,7 @@ struct Uniforms {
     shape_planes: [[[f32;4];32];8],
     palette: [[f32;4];5],
     inline_hint: [f32;4],
+    merge: [f32;4],
 }
 
 // Portable minimum uniform binding limit (16 KiB).
@@ -313,6 +314,7 @@ impl Uniforms {
             shape_planes,
             palette: params.palette.uniforms(),
             inline_hint:[0.0;4],
+            merge:[0.0;4],
         }
     }
 }
@@ -437,6 +439,7 @@ pub struct Renderer {
     /// stretch (px) for the liquid move between segments.
     mode_pos: f32,
     mode_stretch: f32,
+    mode_merging:bool,
     /// Big calculator answer drawn over the first result row (empty = none).
     answer_buffer: Buffer,
     inline_hint_buffer: Buffer,
@@ -822,6 +825,7 @@ impl Renderer {
             mode_glyphs: Vec::new(),
             mode_pos: 0.0,
             mode_stretch: 0.0,
+            mode_merging:false,
             answer_buffer,
             inline_hint_buffer,
             inline_hint_key:None,
@@ -864,15 +868,17 @@ impl Renderer {
             }
         }
         for (i,&icon) in MODE_ICONS.iter().enumerate() {
-            let alpha=mode_selector::icon_alpha(p,i)*self.presentation.opacity;
-            let level=mode_selector::icon_blur_level(p,i);
+            let alpha=(if self.mode_merging {mode_selector::merge_icon_alpha(1.0-p,i)}
+                else {mode_selector::icon_alpha(p,i)})*self.presentation.opacity;
+            let level=if self.mode_merging {mode_selector::merge_icon_blur(1.0-p)}
+                else{mode_selector::icon_blur_level(p,i)};
             let Some(base)=self.icon_id(icon) else {continue;};
             if alpha<=0.0 {continue;}
             let blurred=if level>0 {
                 self.icon_cache.borrow_mut().mode_blur_id(base,level)
             } else {None};
             let size=if blurred.is_some(){sharp_size*4.0/3.0}else{sharp_size};
-            let cx=mode_selector::center(w,p,i);
+            let cx=mode_selector::center(w,if self.mode_merging {1.0}else{p},i);
             self.mode_glyphs.push(CustomGlyph {
                 id:IconCache::compose(blurred.unwrap_or(base),alpha),
                 left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
@@ -1031,7 +1037,7 @@ impl Renderer {
         // Horizontal scroll: when the caret would run under the mode buttons on
         // the right, shift the whole input left so the caret/tail stays visible.
         let bar_w = self.context.logical.0 as f32;
-        let avail_right = mode_selector::input_right(bar_w,self.mode_stretch);
+        let avail_right = self.mode_input_right(bar_w);
         self.input_scroll = (raw_caret - avail_right).max(0.0);
         // Caret offset is measured unshifted (so set_chip can re-derive it as the
         // chip animates); the scroll is applied on top.
@@ -1232,17 +1238,22 @@ impl Renderer {
 
     /// Set the mode highlight: `pos` is the fractional segment index (animated),
     /// `stretch` is the horizontal stretch in px (0 = circle).
-    pub fn set_mode_highlight(&mut self, pos:f32, progress:f32) {
+    fn mode_input_right(&self,w:f32)->f32{
+        if self.mode_merging {mode_selector::merge_shape(w,1.0-self.mode_stretch)[0]-10.0}
+        else{mode_selector::input_right(w,self.mode_stretch)}
+    }
+    pub fn set_mode_highlight(&mut self, pos:f32, progress:f32,merging:bool) {
         let p=progress.clamp(0.0,1.0);
-        if self.mode_pos==pos && self.mode_stretch==p {return;}
+        if self.mode_pos==pos && self.mode_stretch==p && self.mode_merging==merging {return;}
         self.mode_pos=pos;
-        let progress_changed=self.mode_stretch!=p;
+        let progress_changed=self.mode_stretch!=p || self.mode_merging!=merging;
         self.mode_stretch=p;
+        self.mode_merging=merging;
         self.glyphs_dirty=true;
         self.rebuild_mode_glyphs();
         if progress_changed {
             let raw=self.input_left/self.render_scale+self.caret_offset;
-            self.input_scroll=(raw-mode_selector::input_right(self.context.logical.0 as f32,p)).max(0.0);
+            self.input_scroll=(raw-self.mode_input_right(self.context.logical.0 as f32)).max(0.0);
             self.caret_base_x=raw-self.input_scroll;
         }
         self.write_uniforms();
@@ -1398,6 +1409,12 @@ impl Renderer {
                 self.params.shadow_opacity,self.params.shadow_softness,self.params.shadow_offset_y);
             uniforms.effects[1]=opacity;uniforms.effects[2]=sigma;uniforms.effects[3]=offset;
         }
+        if self.mode_merging && (self.mode_stretch<0.99999 || uniforms.resolution[1]>BAR_H+0.01){
+            let w=uniforms.resolution[0];
+            uniforms.merge=mode_selector::merge_shape(w,1.0-self.mode_stretch);
+            uniforms.mode_centers=[mode_selector::center(w,1.0,0),mode_selector::center(w,1.0,1),
+                mode_selector::center(w,1.0,2),mode_selector::radius_x(w,1.0,0)];
+        }
         uniforms.inline_hint=self.inline_hint_layout();
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
@@ -1536,7 +1553,7 @@ impl Renderer {
     pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;10] {
         [self.context.logical.0, self.visual_height.map(f32::to_bits).unwrap_or(self.context.logical.1), destination.0 as u32, destination.1 as u32,
          self.render_scale.to_bits(), self.transition_pose[0].to_bits(), self.transition_pose[1].to_bits(),
-         self.params.radius.to_bits(), self.params.corner_transition.to_bits(), self.mode_stretch.to_bits()]
+         self.params.radius.to_bits(), self.params.corner_transition.to_bits(), self.mode_stretch.to_bits() ^ (if self.mode_merging {0x80000000}else{0})]
     }
 
     /// Region is computed from the actual buffer geometry and viewport, not a
@@ -1544,6 +1561,14 @@ impl Renderer {
     pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
         let w=self.context.logical.0 as f32;
         let h=self.visual_height.unwrap_or(self.context.logical.1 as f32);
+        if self.mode_merging && (self.mode_stretch<0.99999 || h>BAR_H+0.01){
+            let vx=destination.0 as f32/self.config.width as f32;
+            let vy=destination.1 as f32/self.config.height as f32;
+            let sx=self.context.raster_scale()[0]*vx;
+            let sy=if self.visual_height.is_some(){self.render_scale*vy}else{self.context.raster_scale()[1]*vy};
+            return mode_selector::merge_region(&self.curve,w,h,1.0-self.mode_stretch,destination,
+                (sx,sy),self.pad_px as f32*vx,self.pad_px as f32*vy);
+        }
         if h<=BAR_H+0.01 {
             let (dw,dh)=destination;
             if dw<=0||dh<=0 {return Vec::new();}
@@ -1644,7 +1669,7 @@ impl Renderer {
         self.icon_anchor.set_size(Some(width as f32),Some(height as f32));
         self.chip_buffer.set_size(Some(width as f32),Some(height as f32));
         self.chip_width=0.0;
-        self.mode_pos=0.0;self.mode_stretch=0.0;
+        self.mode_pos=0.0;self.mode_stretch=0.0;self.mode_merging=false;
         self.chip_text_left=CHIP_LEFT*scale;self.input_left=CHIP_LEFT*scale;
         self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-2.0;
         self.inline_hint_key=None;
@@ -1736,6 +1761,7 @@ impl Renderer {
         let clip_right = (self.panel_px.0 as i32-clip_left).max(clip_left);
         let clip_bands=self.curve.bottom_clip_bands(ctx.logical.0 as f32,visible_h,self.params.radius,
             sx,sy,rim,[clip_left,clip_top,clip_right,clip_bottom]);
+        let merge_input_right=self.mode_input_right(self.panel_px.0 as f32/self.render_scale);
         self.text_renderer
             .prepare_with_custom(
                 &self.device,
@@ -1761,7 +1787,7 @@ impl Renderer {
                     let q_left = self.input_left - self.input_scroll * self.render_scale;
                     let q_bounds_left = self.input_left as i32;
                     let bar_w = self.panel_px.0 as f32 / self.render_scale;
-                    let input_right = (mode_selector::input_right(bar_w,self.mode_stretch)*self.render_scale) as i32;
+                    let input_right = (merge_input_right*self.render_scale) as i32;
                     // Calculator answer/expression clip: stop before the copy
                     // button on the card's right so big numbers don't overlap it,
                     // and at the card's bottom edge so a low-sitting answer can't

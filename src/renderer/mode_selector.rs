@@ -3,6 +3,8 @@
 use crate::geometry::{Curve,HorizontalSection,smoothing};
 pub const HEIGHT: f32 = 54.0;
 pub const DURATION: f32 = 0.490;
+pub const MERGE_DURATION:f32=0.220;
+pub const MERGE_REVEAL_DELAY_MS:u64=170;
 // Opt-in diagnostic only: freeze the morph at a reproducible phase.
 pub fn debug_phase()->Option<f32>{
     std::env::var("HKS_MODE_DEBUG_PHASE").ok()?.parse::<f32>().ok().filter(|v|v.is_finite()).map(|v|v.clamp(0.0,1.0))
@@ -104,6 +106,108 @@ pub fn icon_blur_level(p:f32,i:usize)->u8 {
     ((1.0-smooth(0.60+lag,0.91+lag,p))*BLUR_LEVELS as f32).round() as u8
 }
 pub fn input_right(w:f32,p:f32)->f32 {main_width(w,p)-10.0}
+
+// The result panel grows in both axes while its right edge absorbs the
+// three stationary lobes. This is separate from the compact extraction.
+pub fn merge_shape(w:f32,t:f32)->[f32;4]{
+    let t=t.clamp(0.0,1.0);
+    let width=w-(w-main_width(w,1.0))*(1.0-t).powf(2.6);
+    [width,1.0-smooth(0.18,0.45,t),1.0-smooth(0.32,0.64,t),
+        1.0-smooth(0.55,0.87,t)]
+}
+pub fn merge_icon_alpha(t:f32,i:usize)->f32{
+    let lag=i as f32*0.025;
+    1.0-smooth(lag,0.30+lag,t)
+}
+pub fn merge_icon_blur(t:f32)->u8{
+    (smooth(0.0,0.23,t)*BLUR_LEVELS as f32).round() as u8
+}
+fn merge_body_distance(curve:&Curve,bw:f32,h:f32,x:f32,y:f32)->f32{
+    let (hw,hh,r)=curve.panel(bw,h,27.0);
+    let px=(x-bw*0.5).abs();
+    let py=(y-h*0.5).abs();
+    let qx=px-hw+curve.span*r;
+    let qy=py-hh+r;
+    let mut d=(px-hw).max(py-hh);
+    if qx>0.0 && qy>0.0{
+        for &[nx,ny,b,_] in &curve.planes{d=d.max(nx*qx+ny*qy-b*r);}
+    }
+    d
+}
+fn merge_distance(curve:&Curve,h:f32,shape:[f32;4],centers:[f32;3],rx0:f32,x:f32,y:f32)->f32{
+    let mut d=merge_body_distance(curve,shape[0],h,x,y);
+    let taper=smooth(0.0,8.0,y.min(54.0-y));
+    for i in 0..3{
+        let f=shape[i+1];
+        if f<=0.001{continue;}
+        let rx=rx0*f;
+        let ry=27.0*f;
+        let q=((x-centers[i])/rx).hypot((y-27.0)/ry);
+        let b=(q-1.0)*rx.min(ry);
+        let k=8.0*taper*f;
+        d=if k>0.0001{let m=(k-(d-b).abs()).max(0.0)/k;
+            d.min(b)-m*m*k*0.25}else{d.min(b)};
+    }
+    d
+}
+/// Body rectangles plus the contour of the absorbing droplets. Scan only
+/// the top-right band; the full-height body uses Curve::region_at.
+pub fn merge_region(curve:&Curve,w:f32,h:f32,t:f32,dest:(i32,i32),
+    scale:(f32,f32),left:f32,top:f32)->Vec<[i32;4]>{
+    let (sx,sy)=scale;
+    let (dw,dh)=dest;
+    if sx<=0.0||sy<=0.0||dw<=0||dh<=0{return Vec::new();}
+    let shape=merge_shape(w,t);
+    let mut out=curve.region_at((shape[0],h),dest,scale,27.0,
+        [left+shape[0]*sx*0.5,top+h*sy*0.5]);
+    if shape[1..].iter().all(|&f|f<=0.001){return out;}
+    let centers=[0,1,2].map(|i|center(w,1.0,i));
+    let rx=radius_x(w,1.0,0);
+    let x0=(left+(shape[0]-48.0).max(0.0)*sx).floor().max(0.0) as i32;
+    let x1=(left+(w+4.0)*sx).ceil().min(dw as f32) as i32;
+    let y0=top.ceil().max(0.0) as i32;
+    let y1=(top+54.0*sy).floor().min(dh as f32) as i32;
+    let guard=0.8*(1.0/sx).hypot(1.0/sy);
+    for row in y0..y1{
+        let y=(row as f32+0.5-top)/sy;
+        let mut run:Option<i32>=None;
+        for col in x0..=x1{
+            let x=(col as f32+0.5-left)/sx;
+            let inside=col<x1 && merge_distance(curve,h,shape,centers,rx,x,y)<=-guard;
+            match (run,inside){
+                (None,true)=>run=Some(col),
+                (Some(start),false)=>{out.push([start,row,col-start,1]);run=None;}
+                _=>{}
+            }
+        }
+    }
+    out
+}
+#[cfg(test)]
+mod merge_tests{
+    use super::*;
+    #[test] fn merge_endpoints_and_monotonic_body(){
+        let w=540.0;
+        assert_eq!(merge_shape(w,0.0),[354.0,1.0,1.0,1.0]);
+        assert_eq!(merge_shape(w,1.0),[540.0,0.0,0.0,0.0]);
+        let mut old=merge_shape(w,0.0);
+        for i in 1..=100{
+            let next=merge_shape(w,i as f32/100.0);
+            assert!(next[0]>=old[0]&&next[0]<=w);
+            for j in 1..4{assert!(next[j]<=old[j]&&next[j]>=0.0);}
+            old=next;
+        }
+    }
+    #[test] fn final_shape_is_normal_panel(){
+        let c=Curve::for_height(1.0,27.0,400.0);
+        for x in [0.0,20.0,200.0,510.0,540.0]{
+            for y in [0.0,27.0,54.0,200.0,400.0]{
+                assert_eq!(merge_distance(&c,400.0,merge_shape(540.0,1.0),[389.0,451.0,513.0],26.5,x,y),
+                    merge_body_distance(&c,540.0,400.0,x,y));
+            }
+        }
+    }
+}
 
 pub fn hit(w:f32,p:f32,x:f32,y:f32)->Option<usize> {
     if p<0.82 || w<=0.0 {return None;}

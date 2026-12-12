@@ -348,6 +348,7 @@ pub struct App {
     mode_anim: Instant,
     /// Restore the previous browse/query after dismissing the mode chooser.
     chooser_resume: bool,
+    mode_merging: bool,
 
     running: bool,
 }
@@ -451,6 +452,7 @@ impl App {
             mode_to: 0.0,
             mode_anim: Instant::now(),
             chooser_resume: false,
+            mode_merging:false,
             running: true,
         }
     }
@@ -532,6 +534,7 @@ impl App {
         self.mode_from = 0.0;
         self.mode_to = 0.0;
         self.chooser_resume = false;
+        self.mode_merging=false;
         self.results.clear();
         self.render_rows.clear();
         self.collapsing = false;
@@ -714,7 +717,8 @@ impl App {
         if self.close_anim.is_some() { return; }
         match event.keysym {
             Keysym::Escape => {
-                if self.mode_chooser_active() {self.close_mode_chooser(true,false);}
+                if self.mode_merging {self.hide();}
+                else if self.mode_chooser_active() {self.close_mode_chooser(true,false);}
                 else {self.hide();}
             }
             Keysym::Return | Keysym::KP_Enter => {
@@ -1056,21 +1060,27 @@ impl App {
         if self.mode_to>0.0 && self.panel_h>BAR_H+0.01 {
             self.mode_anim=Instant::now();return;
         }
-        let duration=crate::renderer::mode_selector::DURATION
-            *(self.mode_to-self.mode_from).abs().max(0.05);
+        let base=if self.mode_merging {crate::renderer::mode_selector::MERGE_DURATION}else{crate::renderer::mode_selector::DURATION};
+        let duration=base*(self.mode_to-self.mode_from).abs().max(0.05);
         let t=progress(self.mode_anim.elapsed().as_secs_f32(),duration);
         self.mode_pos=self.mode_from+(self.mode_to-self.mode_from)*t;
         if t>=1.0 || (self.mode_pos-self.mode_to).abs()<=0.00001 {
             self.mode_pos=self.mode_to;
         }
+        let finished=self.mode_pos==0.0 && self.mode_to==0.0;
+        let merged=finished && self.mode_merging;
+        if merged {self.mode_merging=false;}
         if let Some(renderer)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()) {
-            renderer.set_mode_highlight(self.mode.index() as f32,self.mode_pos);
+            renderer.set_mode_highlight(self.mode.index() as f32,self.mode_pos,self.mode_merging);
         }
         self.dirty=true;
-        if self.mode_pos==0.0 && self.mode_to==0.0 {self.finish_mode_chooser();}
+        if finished{
+            if merged{self.refresh();}else{self.finish_mode_chooser();}
+        }
     }
 
     fn cycle_mode_chooser(&mut self,backward:bool) {
+        if self.mode_merging{return;}
         self.scrollbar_drag=None;
         if self.mode_to==0.0 {
             self.end_intro();
@@ -1089,11 +1099,17 @@ impl App {
     }
 
     fn close_mode_chooser(&mut self,reset:bool,resume:bool) {
+        if self.mode_merging{return;}
         if reset {self.mode=Mode::All;}
         self.chooser_resume |= resume;
+        let into_list=self.chooser_resume || self.mode!=Mode::All || !self.query.is_empty();
         self.mode_from=self.mode_pos;self.mode_to=0.0;self.mode_anim=Instant::now();
         if self.mode_pos==0.0 {self.finish_mode_chooser();}
-        else {self.refresh();}
+        else if into_list && self.mode_pos>=0.999 && self.panel_h<=BAR_H+0.01{
+            self.mode_merging=true;
+            self.chooser_resume=false;
+            self.on_query_changed();
+        }else {self.refresh();}
     }
 
     fn finish_mode_chooser(&mut self) {
@@ -1424,7 +1440,7 @@ impl App {
     /// Re-run the search after the query changed, resize the panel and redraw.
     fn on_query_changed(&mut self) {
         self.scrollbar_drag=None;
-        if self.mode_chooser_active() {self.close_mode_chooser(false,true);return;}
+        if self.mode_chooser_active() && !self.mode_merging {self.close_mode_chooser(false,true);return;}
         // The open stretch is an entrance flourish; once the user starts editing
         // (which grows/collapses the list), snap it to rest so the two don't
         // fight — otherwise the list stretches horizontally as it expands.
@@ -1452,6 +1468,8 @@ impl App {
         }
 
         if new_results.is_empty() {
+            // No list: keep the ordinary compact close.
+            if self.mode_merging{self.mode_merging=false;self.mode_from=self.mode_pos;self.mode_anim=Instant::now();}
             // Nothing to show → collapse. Keep the current rows mounted for
             // rendering so the panel tweens shut *with* its rows (no teleport);
             // they're discarded when the collapse finishes (tick_panel).
@@ -1482,9 +1500,11 @@ impl App {
         self.caret_clock = Instant::now(); // caret solid right after typing
         // Stagger-reveal only the first list shown after opening (consume the
         // arm); typing or switching modes afterwards shows the list instantly.
-        if self.reveal_armed {
+        if self.mode_merging || self.reveal_armed {
             self.revealing = true;
-            self.reveal_anim = Instant::now();
+            self.reveal_anim = if self.mode_merging{
+                self.mode_anim+Duration::from_millis(crate::renderer::mode_selector::MERGE_REVEAL_DELAY_MS)
+            }else{Instant::now()};
             self.reveal_armed = false;
         } else {
             self.revealing = false;
@@ -2072,7 +2092,7 @@ impl App {
             renderer.apply_reveal(reveal_t);
             renderer.set_sel_grow(sel_grow);
             renderer.set_chip("",0.0);
-            renderer.set_mode_highlight(mode_index, mode_pos);
+            renderer.set_mode_highlight(mode_index, mode_pos,self.mode_merging);
             renderer.set_text(&text, placeholder, cursor);
             renderer.set_ghost(&completion);
             renderer.set_hints(&hints, &sel_hints);

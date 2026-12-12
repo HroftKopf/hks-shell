@@ -39,6 +39,7 @@ struct Uniforms {
     shape_planes: array<array<vec4<f32>,32>,8>,
     palette: array<vec4<f32>,5>,
     inline_hint: vec4<f32>,
+    merge: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -198,7 +199,28 @@ fn compact_coverage(p:vec2<f32>,pixel:vec2<f32>,dist:f32,rim:f32)->vec2<f32>{
     }
     return clamp(vec2<f32>(outer,inner)/12.0,vec2<f32>(0.0),vec2<f32>(1.0));
 }
+// Shared CPU/WGSL body and lobe geometry for chooser confirmation.
+fn merging_distance(p:vec2<f32>)->f32{
+    let half=vec2<f32>(u.merge.x*0.5-0.5,u.resolution.y*0.5);
+    let q=p-vec2<f32>(u.merge.x*0.5,half.y);
+    var d=sd_continuous_shape(q,half,u.panel.z);
+    if u.panel.w<=0.0{d=sd_round_rect(q,half,min(u.radius,half.y));}
+    let taper=smoothstep(0.0,8.0,min(p.y,54.0-p.y));
+    for(var i=0u;i<3u;i+=1u){
+        let f=u.merge[i+1u];
+        if f<=0.001{continue;}
+        let radii=vec2<f32>(u.mode_centers.w,27.0)*f;
+        let b=(length((p-vec2<f32>(u.mode_centers[i],27.0))/radii)-1.0)*min(radii.x,radii.y);
+        let k=8.0*taper*f;
+        if k>0.0001{
+            let m=max(k-abs(d-b),0.0)/k;
+            d=min(d,b)-m*m*k*0.25;
+        }else{d=min(d,b);}
+    }
+    return d;
+}
 fn launcher_distance(p:vec2<f32>)->f32 {
+    if u.merge.x>0.0{return merging_distance(p);}
     let res=u.resolution;
     if res.y<=54.01 {return compact_distance(p);}
     let half=res*0.5;
@@ -277,18 +299,18 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0);
     var coverage = 1.0 - smoothstep(-feather,feather,dist);
     var inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
-    if res.y<=54.01 {
+    if res.y<=54.01 && u.merge.x<=0.0 {
         let pixel=vec2<f32>(1.0)/max(raster_scale*vec2<f32>(csx,csy),vec2<f32>(0.001));
         let cov=compact_coverage(p,pixel,dist,max(u.effects.x,0.0));
         coverage=cov.x;
         inner_cov=cov.y;
     }
     var shadow_alpha = 0.0;
-    if res.y<=54.01 && u.effects.y>0.0 && coverage<1.0 {
+    if res.y<=54.01 && u.merge.x<=0.0 && u.effects.y>0.0 && coverage<1.0 {
         shadow_alpha=compact_shadow(p,clamp(u.effects.z,1.0,25.0),u.effects.w)
             *clamp(u.effects.y,0.0,1.0)*(1.0-coverage);
     }
-    if (res.y>54.01 && u.panel.w > 0.0 && u.effects.y > 0.0) {
+    if ((res.y>54.01 || u.merge.x>0.0) && u.panel.w > 0.0 && u.effects.y > 0.0) {
         // Dynamic sigma is bounded by geometry::MAX_SHADOW_SIGMA; the
         // transparent margin accommodates the maximum tail and y offset.
         let sigma = clamp(u.effects.z, 1.0, 25.0);
@@ -349,7 +371,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Only the completed chooser shows a selected scope; the V14 morph
     // itself has no moving selection sheen. Preserve keyboard feedback.
     let t=clamp(u.mode_sel.y,0.0,1.0);
-    if t>=1.0 && res.y<=54.01 && u.mode_sel.x>=1.0 {
+    if t>=1.0 && u.merge.x<=0.0 && res.y<=54.01 && u.mode_sel.x>=1.0 {
         let i=u32(clamp(u.mode_sel.x-1.0,0.0,2.0));
         let q=(p-vec2<f32>(u.mode_centers[i],27.0))/vec2<f32>(max(u.mode_centers.w,0.01),27.0);
         let selected=(1.0-smoothstep(0.94,1.0,length(q)))*coverage;
