@@ -162,6 +162,55 @@ fn compact_distance(p:vec2<f32>)->f32{
     }
     return select(best,-best,f<=0.0);
 }
+// Integrate the symmetric squared-height silhouette across the actual
+// physical pixel. Vertical coverage is analytic; twelve stratified x
+// samples resolve curved edges and the tips without a new render pass.
+fn column_coverage(h:f32, y:f32, dy:f32)->f32 {
+    if h<=0.0 {return 0.0;}
+    let extent=sqrt(h);
+    let lo=max(y-dy*0.5,-extent);
+    let hi=min(y+dy*0.5,extent);
+    return clamp((hi-lo)/dy,0.0,1.0);
+}
+// Inset the same profile by a disk of the configured outline width.
+// Erosion is evaluated in logical space, so the ring follows the contour
+// rather than shifting only the vertical profile. Negative height means
+// that the inner column is empty (e.g. at the tip of a thin neck).
+fn inset_profile(x:f32,rim:f32)->f32 {
+    let h=profile_height(x);
+    if rim<=0.0001 || h<=0.0 {return h;}
+    var inner=sqrt(h)-rim;
+    for(var j=0u;j<=12u;j+=1u){
+        let t=-1.0+2.0*f32(j)/12.0;
+        let neighbor=profile_height(x+t*rim);
+        if neighbor<=0.0 {return -1.0;}
+        inner=min(inner,sqrt(neighbor)-rim*sqrt(max(1.0-t*t,0.0)));
+    }
+    if inner<=0.0 {return -1.0;}
+    return inner*inner;
+}
+// x = outer coverage; y = inner coverage. Reuse the coarse local
+// distance only for conservative early exits, never as the edge filter.
+// Restrict those exits to the reliable radius of its local segment search.
+fn compact_coverage(p:vec2<f32>,pixel:vec2<f32>,dist:f32,rim:f32)->vec2<f32>{
+    let y=p.y-27.0;
+    if abs(y)>27.0+pixel.y*0.5 {return vec2<f32>(0.0);}
+    let guard=0.5*length(pixel)+0.45;
+    let reliable=min(2.5,10.0*(u.resolution.x+40.0)/2047.0);
+    if guard<reliable && dist>guard {return vec2<f32>(0.0);}
+    if rim+guard<reliable && dist<-(rim+guard) {return vec2<f32>(1.0);}
+    var outer=0.0;
+    var inner=0.0;
+    for(var j=0u;j<12u;j+=1u){
+        let x=p.x+((f32(j)+0.5)/12.0-0.5)*pixel.x;
+        let a=column_coverage(profile_height(x),y,pixel.y);
+        outer+=a;
+        if a>0.0 {
+            inner+=min(a,column_coverage(inset_profile(x,rim),y,pixel.y));
+        }
+    }
+    return clamp(vec2<f32>(outer,inner)/12.0,vec2<f32>(0.0),vec2<f32>(1.0));
+}
 fn launcher_distance(p:vec2<f32>)->f32 {
     let res=u.resolution;
     if res.y<=54.01 {return compact_distance(p);}
@@ -219,10 +268,15 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let aa = max(0.5*length(grad),0.0001);
     let normal = grad*vec2<f32>(csx,csy);
     let ny = clamp(normal.y/max(length(normal),0.0001),-1.0,1.0);
-    let compact_aa = min(1.8,max(aa,0.85/max(min(raster_scale.x*csx,raster_scale.y*csy),0.001)));
-    let feather = select(select(max(u.edge_feather,0.5),aa,u.panel.w>0.0),compact_aa,res.y<=54.01);
-    let coverage = 1.0 - smoothstep(-feather,feather,dist);
-    let inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
+    let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0);
+    var coverage = 1.0 - smoothstep(-feather,feather,dist);
+    var inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
+    if res.y<=54.01 {
+        let pixel=vec2<f32>(1.0)/max(raster_scale*vec2<f32>(csx,csy),vec2<f32>(0.001));
+        let cov=compact_coverage(p,pixel,dist,max(u.effects.x,0.0));
+        coverage=cov.x;
+        inner_cov=cov.y;
+    }
     var shadow_alpha = 0.0;
     if (res.y>54.01 && u.panel.w > 0.0 && u.effects.y > 0.0) {
         // Dynamic sigma is bounded by geometry::MAX_SHADOW_SIGMA; the

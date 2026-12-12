@@ -52,8 +52,8 @@ pub(crate) fn memory_hints()->wgpu::MemoryHints {
 }
 
 // Search-row text layout (logical px). Row is BAR_H=54 tall (native, no downscale).
-const TEXT_TOP: f32 = 17.5;
-const FONT_SIZE: f32 = 18.5; // input font
+const TEXT_TOP: f32 = 16.6;
+const FONT_SIZE: f32 = 20.0; // input font
 const LINE_HEIGHT: f32 = 24.0;
 // Mode chip (shows the current scope, before the input).
 const CHIP_LEFT: f32 = 48.0; // after the magnifier (height 29 hardcoded in shader)

@@ -463,3 +463,14 @@ independently during extraction; the lobes return to their original final
 ellipses. Pairwise neck release is staggered, with a longer broad-chain
 phase. The same field drives the shared GPU profile, Wayland mask and mode
 hit test. Visual comparison against the supplied reference remains pending.
+
+### Compact edge coverage
+
+Search font 20 logical px, with a small upward baseline adjustment. Compact
+silhouette coverage integrates vertical pixel overlap over twelve horizontal
+subsamples in physical raster coordinates. The inner outline coverage is
+computed from a disk-inset version of the same sampled profile. Material and
+animation tracks are unchanged, and the expanded-panel AA path is retained.
+No extra textures or GPU passes. The compositor blur region remains integer
+rectangles; its boundary may still differ from the fractional GPU coverage.
+Native GPU timing and visual validation remain pending.
