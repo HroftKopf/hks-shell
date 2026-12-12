@@ -372,15 +372,6 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Only the completed chooser shows a selected scope; the V14 morph
     // itself has no moving selection sheen. Preserve keyboard feedback.
-    let t=clamp(u.mode_sel.y,0.0,1.0);
-    if t>=1.0 && u.merge.x<=0.0 && res.y<=54.01 && u.mode_sel.x>=1.0 {
-        let i=u32(clamp(u.mode_sel.x-1.0,0.0,2.0));
-        let q=(p-vec2<f32>(u.mode_centers[i],27.0))/vec2<f32>(max(u.mode_centers.w,0.01),27.0);
-        let selected=(1.0-smoothstep(0.94,1.0,length(q)))*coverage;
-        rgb=mix(rgb,u.palette[3].rgb,selected*0.16);
-        a=max(a,selected*0.20);
-    }
-
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.
     if (u.caret_x > 0.5) {
         let cd = sd_control(p - vec2<f32>(u.caret_x, 27.0),0u);

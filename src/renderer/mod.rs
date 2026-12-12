@@ -909,7 +909,7 @@ impl Renderer {
                 id:IconCache::compose(blurred.unwrap_or(base),alpha),
                 left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
                 width:size,height:size,color:Some(Palette::color(
-                    if self.mode_hover==Some(i) && p>=1.0 && !self.mode_merging {[133,143,148]}else{self.params.palette.symbol},255)),
+                    if (self.mode_hover==Some(i) || self.mode_pos==(i+1) as f32) && p>=1.0 && !self.mode_merging {[133,143,148]}else{self.params.palette.symbol},255)),
                 // The merge centers are stationary. Do not switch to a
                 // fractional glyph origin when the closing clock starts.
                 snap_to_physical_pixel:p>=1.0 || self.mode_merging,metadata:0,
