@@ -347,3 +347,47 @@ paths or IPC data are logged. This is diagnostic only: no scheduler, defaults,
 render geometry, effects or animation curve changes. Fixed canvas, prewarm and
 callback pacing remain opt-in pending final matched measurements. Build and
 runtime validation of this increment remain pending.
+
+## Stage 5: measured checkpoint and handoff to Settings UI (2026-12-12)
+
+Accepted for the tested Arch Linux / Niri / RTX 3060 configuration at
+3440x1440, 180 Hz, fractional scale 1.2. Runtime diagnostics from 486b512
+with HKS_FRAME_CALLBACKS=1, HKS_FIXED_CANVAS=1, HKS_GPU_PREWARM=1,
+HKS_PROFILE=1, HKS_GPU_PROFILE=1 and HKS_MEMORY_PROFILE=1:
+
+| Metric | Observed value |
+| --- | ---: |
+| PresentInterval, weighted mean (1038 samples) | 5.525 ms |
+| CallbackInterval, weighted mean (1027 samples) | 5.658 ms |
+| PresentInterval maximum | 32.482 ms |
+| CallbackInterval maximum | 32.059 ms |
+| PresentGap / CallbackGap | none reported |
+| Visual maximum | 0.002 ms |
+| Configure maximum | 32.623 ms |
+| Refresh maximum | 25.104 ms |
+| SlowDispatch maximum | 32.641 ms |
+| SlowClipboard maximum | 2.754 ms |
+| RSS, hidden | 244.47 MiB |
+| PSS, hidden | 124.56 MiB |
+| GPU process memory, hidden (nvidia-smi) | 16 MiB |
+| Swap | 0 |
+| Estimated file-index allocation | 37.12 MiB |
+
+Means are weighted by the reported sample counts using rounded series means.
+The preceding test reported no noticeable freezes or visible regressions.
+The new test did not reproduce the earlier 82–100 ms intervals; this is not
+proof of a fixed stall or physical 180 FPS. SlowDispatch includes nested
+configure, search and refresh work and is not an independent attribution.
+The isolated clipboard sample does not rule out future blocking reads.
+No matched visible-state memory or cross-compositor comparison was supplied;
+full test-suite output and CI success have not been independently verified.
+
+Stage 5 implementation is accepted as a practical development checkpoint;
+remaining measurements are follow-up rather than blockers for Stage 6.
+Keep the approved launcher appearance, animation timings, FIFO fallback and
+current option defaults. Fixed canvas, frame callbacks, GPU persistence and
+prewarm remain opt-in pending compatibility and controlled A/B validation.
+Vulkan and MemoryUsage remain defaults. Do not claim a full generic scene
+migration or exact compositor presentation timing. No runtime source changes
+in this checkpoint. Stage 6 can build on the existing xdg-shell scene preview,
+shared layout and composition primitives while preserving the launcher path.
