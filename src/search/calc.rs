@@ -23,7 +23,7 @@ pub fn detect_math_expression(input: &str) -> Option<&str> {
     // "hello", "file-123", "niri-26.04", …).
     if !s
         .chars()
-        .all(|c| c.is_ascii_digit() || " +-*/^%().".contains(c))
+        .all(|c| c.is_ascii_digit() || " +-*/^%().xX×".contains(c))
     {
         return None;
     }
@@ -42,7 +42,7 @@ pub fn detect_math_expression(input: &str) -> Option<&str> {
         }
     }
     // Require a real operator, so a bare or parenthesised number isn't "math".
-    if !s.chars().any(|c| "+-*/^%".contains(c)) {
+    if !s.chars().any(|c| "+-*/^%xX×".contains(c)) {
         return None;
     }
     Some(s)
@@ -53,7 +53,7 @@ pub fn detect_math_expression(input: &str) -> Option<&str> {
 fn eval(expr: &str) -> Option<f64> {
     let opens = expr.matches('(').count();
     let closes = expr.matches(')').count();
-    let mut e = expr.to_string();
+    let mut e: String = expr.chars().map(|c| match c { 'x' | 'X' | '×' => '*', other => other }).collect();
     if opens > closes {
         e.push_str(&")".repeat(opens - closes));
     }
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn accepts_math() {
         for s in [
-            "2+2", "12 * 3", "(5+3)/2", "2^10", "8*(5+4", "100%7", "10-5", "2+2=", "12*8+5 =",
+            "2x3", "2 X 3", "2×3", "8x(5+4)", "2+2", "12 * 3", "(5+3)/2", "2^10", "8*(5+4", "100%7", "10-5", "2+2=", "12*8+5 =",
         ] {
             assert!(det(s).is_some(), "should accept {s:?}");
         }
@@ -148,6 +148,8 @@ mod tests {
             "foo/bar",
             "niri-26.04",
             "file-123",
+            "xorg-123",
+            "example2x3",
             "hello",
             "42",
             "3.14",
@@ -161,6 +163,12 @@ mod tests {
     #[test]
     fn evaluates_with_autoclose() {
         assert_eq!(super::eval("8*(5+4"), Some(72.0));
+        for expr in ["8x(5+4)", "8X(5+4)", "8×(5+4)", "8*(5+4)", "8 x (5+4"] {
+            let row=super::auto(expr).unwrap();
+            assert_eq!(row.title,"72");
+            assert_eq!(row.subtitle.as_deref(),Some(format!("{expr} =").as_str()));
+        }
+        assert!(super::auto("x123").is_none());
         assert_eq!(super::eval("2+2"), Some(4.0));
         assert_eq!(super::eval("5/2"), Some(2.5));
         assert!(super::eval("2//").is_none());

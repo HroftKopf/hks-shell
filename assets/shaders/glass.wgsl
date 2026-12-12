@@ -38,6 +38,7 @@ struct Uniforms {
     shape_rects: array<vec4<f32>,8>,
     shape_planes: array<array<vec4<f32>,32>,8>,
     palette: array<vec4<f32>,5>,
+    calc_inline: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -334,6 +335,22 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // coverage already masks controls at the exact rounded bottom edge.
     let result_clip = smootherstep(59.0,60.0,p.y);
 
+    // Inline calculator result has its own quiet, light rounded plate.
+    if u.calc_inline.y>0.0 {
+        let half=vec2<f32>(u.calc_inline.y*0.5,13.0);
+        let center=vec2<f32>(u.calc_inline.x+half.x,27.0);
+        let d=sd_round_rect(p-center,half,8.0);
+        let k=(1.0-smootherstep(-0.75,0.75,d))*coverage;
+        rgb=mix(rgb,vec3<f32>(1.0),k*0.78);
+        a=mix(a,0.94,k);
+    }
+    if u.calc_inline.z>0.5 {
+        let d=sd_round_rect(p-vec2<f32>(res.x-29.0,27.0),vec2<f32>(12.0),5.0);
+        let k=(1.0-smootherstep(-0.75,0.75,d))*coverage;
+        rgb=mix(rgb,vec3<f32>(1.0),k*0.38);
+        a=mix(a,0.82,k);
+    }
+
     // Magnifier icon on the left (centered at x=28, row center y=27.0).
     let icon_center = vec2<f32>(28.0, 26.0);
     let ip = p - icon_center;
@@ -408,14 +425,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let c = vec2<f32>(res.x * 0.5, top + 28.5 + grow * 0.5);
         let d = sd_control(p-c,3u);
         let clip = result_clip;
-        // Same fill as the mode chip ("All" pill): a light translucent plate.
+        // Darker translucent material, with a quiet blue-gray rim.
         let fill = (1.0 - smootherstep(-0.75, 0.75, d)) * coverage * clip;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), fill * 0.40);
-        a = max(a, fill * 0.40);
-        // 2px border (ring on the plate edge).
-        let border = (1.0 - smootherstep(0.5, 1.5, abs(d))) * coverage * clip;
-        rgb = mix(rgb, u.palette[1].rgb, border * 0.22);
-        a = max(a, border * 0.35);
+        let shade=fill*0.18;
+        rgb=mix(rgb,u.palette[1].rgb,shade);
+        a=mix(a,0.72,fill);
+        let border=(1.0-smootherstep(0.0,1.35,abs(d+0.55)))*coverage*clip;
+        rgb=mix(rgb,u.palette[1].rgb,border*0.48);
+        a=mix(a,0.83,border*0.65);
 
         // Copy button background on the right (replaces the "↵ open" hint).
         // The whole calc row already copies on click; the existing hit-test
@@ -423,10 +440,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let bc = vec2<f32>(res.x - 34.0, top + 28.5); // stays by the first line
         let bd = length(p - bc) - 13.0; // circular button
         // Brighten on hover (misc.w = copy-button hover, 0 or 1).
-        let bg_str = 0.26 + step(0.5, u.misc.w) * 0.24;
+        let bg_str = 0.20 + step(0.5, u.misc.w) * 0.17;
         let bbg = (1.0 - smootherstep(-0.75, 0.75, bd)) * coverage * clip;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), bbg * bg_str);
-        a = max(a, bbg * (bg_str + 0.06));
+        rgb = mix(rgb, u.palette[1].rgb, bbg * bg_str);
+        a = mix(a,0.83,bbg*0.65);
         // The shared copy SVG is painted by the retained Glyphon batch.
     }
 

@@ -1183,7 +1183,7 @@ impl App {
             .is_some_and(|r| r.source == ResultSource::Calculator)
             && {
                 let bx = self.surface_width as f32 - 34.0;
-                let by = RESULTS_TOP + 28.5;
+                let by = RESULTS_TOP + 28.5 - self.scroll_px;
                 ((dx - bx).powi(2) + (dy - by).powi(2)).sqrt() <= 15.0
             }
     }
@@ -1928,6 +1928,7 @@ impl App {
             renderer.set_ghost(&ghost_tail);
             renderer.set_hints(&hints, &sel_hints);
             renderer.set_answer(big_answer.as_deref());
+            renderer.set_inline_answer(if self.collapsing {None}else{big_answer.as_deref()});
             renderer.set_calc_expr(calc_expr.as_deref());
             // With a calc field the search-row divider drops to below it
             // (drawn as the separator), so hide the one under the bar.
