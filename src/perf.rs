@@ -2,9 +2,9 @@
 use std::{cell::RefCell,sync::OnceLock,time::{Instant,Duration}};
 const LIMIT:usize=2048;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Stage {Configure,Resize,Refresh,Blur,Acquire,Uniforms,Glyphs,Encode,Submit,Present,Frame}
-const STAGES:[Stage;11]=[Stage::Configure,Stage::Resize,Stage::Refresh,Stage::Blur,Stage::Acquire,Stage::Uniforms,Stage::Glyphs,Stage::Encode,Stage::Submit,Stage::Present,Stage::Frame];
-struct Samples {values:[Vec<f64>;11],last:Instant}
+pub enum Stage {Configure,Resize,Refresh,Blur,Acquire,Uniforms,Glyphs,Encode,Submit,Present,Frame,Swapchain}
+const STAGES:[Stage;12]=[Stage::Configure,Stage::Resize,Stage::Refresh,Stage::Blur,Stage::Acquire,Stage::Uniforms,Stage::Glyphs,Stage::Encode,Stage::Submit,Stage::Present,Stage::Frame,Stage::Swapchain];
+struct Samples {values:[Vec<f64>;12],last:Instant}
 thread_local!{static SAMPLES:RefCell<Samples>=RefCell::new(Samples{values:std::array::from_fn(|_|Vec::new()),last:Instant::now()});}
 fn enabled()->bool {static ON:OnceLock<bool>=OnceLock::new();*ON.get_or_init(||std::env::var_os("HKS_PROFILE").is_some())}
 pub struct Span {stage:Stage,start:Option<Instant>}

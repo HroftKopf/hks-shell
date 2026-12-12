@@ -2002,6 +2002,7 @@ impl LayerShellHandler for App {
             let (w, h) = (ui.surface_width, ui.surface_height); // design
             if let Some(renderer) = ui.renderer.as_mut() {
                 renderer.resize(w as u32, h as u32);
+                if ui.canvas_height.is_some(){renderer.set_visual_height(self.panel_h);}
             }
             // Viewport maps the design-space buffer down to the on-screen size.
             ui.destination = if let Some(capacity)=ui.canvas_height {((on_screen(w)+2*ui.padding).max(1),(on_screen(capacity)+2*ui.padding).max(1))} else {((on_screen(w) + dw + 2*ui.padding).max(1), (on_screen(h) + dh + 2*ui.padding).max(1))};

@@ -98,3 +98,32 @@ mod tests {
 /// Backing canvas capacity is independent of the current visual height.
 pub fn canvas_height(required:i32)->i32 {required.max(720).saturating_add(63)/64*64}
 #[cfg(test)] mod canvas_tests {use super::*;#[test] fn capacity_is_stable_through_normal_growth(){for h in 54..=720 {assert_eq!(canvas_height(h),768);}assert!(canvas_height(900)>=900);}}
+
+/// Limit analytic work to the visible panel and its original shadow padding.
+pub fn canvas_paint_height(height:f32,scale:f32,pad:u32,capacity:u32)->u32 {
+    ((height*scale).ceil() as u32).saturating_add(pad.saturating_mul(2)).clamp(1,capacity.max(1))
+}
+/// Undo the full-scene root transform in backing-buffer coordinates.
+pub fn inverse_root(point:[f32;2],destination:(i32,i32),buffer:(u32,u32),center:[f32;2],pose:[f32;4])->[f32;2] {
+    let px=point[0]*buffer.0 as f32/destination.0.max(1) as f32;
+    let py=point[1]*buffer.1 as f32/destination.1.max(1) as f32;
+    [center[0]+(px-center[0])/pose[0].max(0.001),center[1]+(py-center[1])/pose[1].max(0.001)]
+}
+#[cfg(test)] mod fixed_canvas_contract {
+    use super::*;
+    #[test] fn paint_height_preserves_padding_and_capacity(){
+        assert_eq!(canvas_paint_height(54.0,1.2,115,1152),295);
+        assert_eq!(canvas_paint_height(54.5,1.2,115,1152),296);
+        assert_eq!(canvas_paint_height(768.0,1.2,115,1152),1152);
+    }
+    #[test] fn inverse_root_matches_centered_gpu_transition(){
+        let buffer=(926,1152);let dest=(772,960);let center=[463.0,147.4];
+        for pose in [[1.0,1.0,1.0,0.0],[1.15,0.95,0.5,0.0]]{
+            for p in [[115.0,115.0],[463.0,147.4],[811.0,179.8]]{
+                let screen=[(center[0]+(p[0]-center[0])*pose[0])*dest.0 as f32/buffer.0 as f32,(center[1]+(p[1]-center[1])*pose[1])*dest.1 as f32/buffer.1 as f32];
+                let actual=inverse_root(screen,dest,buffer,center,pose);
+                assert!((actual[0]-p[0]).abs()<0.001 && (actual[1]-p[1]).abs()<0.001);
+            }
+        }
+    }
+}

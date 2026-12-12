@@ -509,7 +509,7 @@ impl Renderer {
         config.format = format;
         config.alpha_mode = alpha_mode;
         config.present_mode = wgpu::PresentMode::Fifo;
-        if attach {surface.configure(&device, &config);}
+        if attach {let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&device, &config);}
 
         // Text rendering setup (glyphon). Bundle Inter so the shell looks the
         // same regardless of what fonts the system has installed.
@@ -1116,7 +1116,7 @@ impl Renderer {
     /// Change only raster density; preserve logical layout and animation state.
     pub fn set_canvas_height(&mut self,height:u32) {
         self.canvas_height=Some(height.max(self.context.logical.1));
-        self.visual_height=Some(self.context.logical.1 as f32);
+        if self.visual_height.is_none(){self.visual_height=Some(self.context.logical.1 as f32);}
         self.configure_canvas();
         self.write_uniforms();
     }
@@ -1126,7 +1126,7 @@ impl Renderer {
         let (w,h)=(canvas.buffer.0+2*self.pad_px,canvas.buffer.1+2*self.pad_px);
         if (self.config.width,self.config.height)!=(w,h) {
             self.config.width=w;self.config.height=h;
-            if let Some(surface)=self.surface.as_ref(){surface.configure(&self.device,&self.config);}
+            if let Some(surface)=self.surface.as_ref(){let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&self.device,&self.config);}
         }
     }
     pub fn set_visual_height(&mut self,height:f32) {
@@ -1158,7 +1158,7 @@ impl Renderer {
         self.pad_px=pad;
         self.config.width=width;
         self.config.height=height;
-        if let Some(surface)=self.surface.as_ref(){surface.configure(&self.device,&self.config);}
+        if let Some(surface)=self.surface.as_ref(){let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&self.device,&self.config);}
         self.write_uniforms();
         true
     }
@@ -1181,7 +1181,7 @@ impl Renderer {
         self.glyphs_dirty=true;
         self.context=next;
         self.panel_px = (pw,ph);
-        if height_changed && self.continuous && self.params.corner_transition > 0.0 {
+        if height_changed && self.visual_height.is_none() && self.continuous && self.params.corner_transition > 0.0 {
             self.rebuild_panel_curve();
         }
         self.configure_canvas();
@@ -1369,10 +1369,11 @@ impl Renderer {
     /// Map Wayland surface coordinates back into the unpadded panel space.
     pub fn panel_position(&self, x:f64,y:f64,dest:(i32,i32)) -> (f32,f32) {
         if self.canvas_height.is_some() {
-            let px=x as f32*self.config.width as f32/dest.0.max(1) as f32-self.pad_px as f32;
-            let py=y as f32*self.config.height as f32/dest.1.max(1) as f32-self.pad_px as f32;
-            let sx=self.context.raster_scale()[0];let center=self.context.logical.0 as f32*0.5;
-            return (center+(px/sx-center)/self.presentation.scale[0].max(0.001),py/self.render_scale);
+            let h=self.visual_height.unwrap_or(self.context.logical.1 as f32);
+            let center=[self.config.width as f32*0.5,self.pad_px as f32+h*self.render_scale*0.5];
+            let [px,py]=scale::inverse_root([x as f32,y as f32],dest,(self.config.width,self.config.height),center,self.transition_pose);
+            let sx=self.context.raster_scale()[0];let cx=self.context.logical.0 as f32*0.5;
+            return (cx+((px-self.pad_px as f32)/sx-cx)/self.presentation.scale[0].max(0.001),(py-self.pad_px as f32)/self.render_scale/self.presentation.scale[1].max(0.001));
         }
         let [x,y]=self.context.surface_to_logical([x as f32,y as f32],dest,self.pad_px,
             [self.presentation.scale[0],self.presentation.scale[1]]);
@@ -1474,7 +1475,7 @@ impl Renderer {
         self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-2.0;
         self.copy_hover=0.0;self.hover_top=0.0;
         self.rebuild_panel_curve();self.rebuild_mode_glyphs();self.write_uniforms();
-        surface.configure(&self.device,&self.config);
+        {let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&self.device,&self.config);}
         self.surface=Some(surface);
         true
     }
@@ -1489,6 +1490,7 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                let _swap=crate::perf::span(crate::perf::Stage::Swapchain);
                 surface.configure(&self.device, &self.config);
                 return false;
             }
@@ -1781,6 +1783,10 @@ impl Renderer {
             for kind in LAUNCHER_PASSES {
                 match kind {
                     PassKind::Analytic => {
+                        if let Some(h)=self.visual_height {
+                            let bottom=scale::canvas_paint_height(h,self.render_scale,self.pad_px,self.config.height);
+                            pass.set_scissor_rect(0,0,self.config.width,bottom);
+                        }
                         pass.set_pipeline(&self.pipeline);
                         pass.set_bind_group(0, &self.bind_group, &[]);
                         pass.draw(0..3, 0..1);

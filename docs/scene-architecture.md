@@ -263,3 +263,17 @@ visible open still configures a real surface with the actual fractional scale.
 Cold shader compilation or initial glyph uploads may still occur on first
 render. Compare startup prewarm and first reuse log lines. Build/runtime
 validation pending.
+
+## 5.3: fixed canvas validation and swapchain instrumentation
+
+HKS_FIXED_CANVAS=1 remains opt-in pending visual comparison. Logical height
+changes no longer imply actual swapchain changes; profile Stage::Swapchain
+counts only real configurations (including initial attach and recovery).
+Fixed canvas preserves fractional visual height across capacity growth and
+configure events, skips redundant curve resolution, and bounds analytic
+fragment work to the current panel plus original shadow padding. Input
+coordinates undo the centered root GPU transform on both axes. Tests cover
+scissor bounds and inverse transform. Compare identical workloads with and
+without fixed canvas, including GPU times and resident memory. Supersampling
+is removed from the project roadmap by user decision; native fractional
+scaling remains. Build and visual validation pending.
