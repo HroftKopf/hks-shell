@@ -263,7 +263,7 @@ impl Uniforms {
             margin: layer.margin,
             planes: curve.planes,
             mode_profile: if lh<=BAR_H+0.01 {mode_selector::profile(lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
-            mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw)],
+            mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw,1.0,0)],
         }
     }
 }

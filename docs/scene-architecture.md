@@ -445,3 +445,12 @@ or exterior shadow; expanded panels retain their original material. A selected
 scope is highlighted only once the morph is complete. GPU outline distance is
 computed from local profile segments, rather than the preview's raster EDT.
 Native visual validation and performance measurements are still required.
+
+### V14 native refinement
+
+490 ms, independent horizontal radii for the three lobes, with a brief
+compression and recovery as the chain separates. Vertical lobes remain
+within the original 54 px envelope; endpoint geometry and icon timing remain
+unchanged. Compact coverage uses a minimum 0.85 physical-pixel AA half-width
+(with a degenerate-gradient cap). Static material and constant outline are
+retained. Native visual testing is required.

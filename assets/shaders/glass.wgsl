@@ -219,7 +219,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let aa = max(0.5*length(grad),0.0001);
     let normal = grad*vec2<f32>(csx,csy);
     let ny = clamp(normal.y/max(length(normal),0.0001),-1.0,1.0);
-    let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0 || res.y<=54.01);
+    let compact_aa = min(1.8,max(aa,0.85/max(min(raster_scale.x*csx,raster_scale.y*csy),0.001)));
+    let feather = select(select(max(u.edge_feather,0.5),aa,u.panel.w>0.0),compact_aa,res.y<=54.01);
     let coverage = 1.0 - smoothstep(-feather,feather,dist);
     let inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
     var shadow_alpha = 0.0;

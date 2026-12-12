@@ -2,7 +2,7 @@
 //! Keep the constants and distance law in glass.wgsl in sync.
 use crate::geometry::Curve;
 pub const HEIGHT: f32 = 54.0;
-pub const DURATION: f32 = 0.550;
+pub const DURATION: f32 = 0.490;
 pub const BLUR_LEVELS:u8=6;
 
 fn smooth(a:f32,b:f32,x:f32)->f32 {
@@ -71,10 +71,24 @@ pub fn main_width(w:f32,p:f32)->f32 {w-track_width(p)*unit(w)}
 pub fn center(w:f32,p:f32,i:usize)->f32 {
     w+(match i {0=>track_x0(p),1=>track_x1(p),_=>track_x2(p)})*unit(w)
 }
+// The leading lobe briefly narrows horizontally as it is pulled away,
+// while the trailing lobes start flattened and inflate independently.
+// Both axes settle to the original V14 endpoints, with no vertical overshoot.
 pub fn radius_y(p:f32,i:usize)->f32 {
-    match i {0=>27.0,1=>20.0+7.0*smooth(0.37,0.65,p),_=>17.0+10.0*smooth(0.42,0.77,p)}
+    match i {
+        0=>27.0-1.6*smooth(0.22,0.40,p)*(1.0-smooth(0.43,0.68,p)),
+        1=>20.0+7.0*smooth(0.34,0.66,p),
+        _=>17.0+10.0*smooth(0.40,0.78,p),
+    }
 }
-pub fn radius_x(w:f32)->f32 {26.5*unit(w)}
+pub fn radius_x(w:f32,p:f32,i:usize)->f32 {
+    let v=match i {
+        0=>26.5-3.5*smooth(0.18,0.43,p)*(1.0-smooth(0.43,0.70,p)),
+        1=>29.0-7.5*smooth(0.22,0.52,p)+5.0*smooth(0.52,0.80,p),
+        _=>29.5-10.5*smooth(0.28,0.60,p)+7.5*smooth(0.60,0.91,p),
+    };
+    v*unit(w)
+}
 pub fn icon_alpha(p:f32,i:usize)->f32 {
     let lag=i as f32*0.035;
     smooth(0.50+lag,0.83+lag,p)
@@ -87,7 +101,7 @@ pub fn input_right(w:f32,p:f32)->f32 {main_width(w,p)-10.0}
 
 pub fn hit(w:f32,p:f32,x:f32,y:f32)->Option<usize> {
     if p<0.82 || w<=0.0 {return None;}
-    (0..3).find(|&i| ((x-center(w,p,i))/radius_x(w)).powi(2)
+    (0..3).find(|&i| ((x-center(w,p,i))/radius_x(w,p,i)).powi(2)
         +((y-HEIGHT*0.5)/radius_y(p,i)).powi(2)<=1.0)
 }
 
@@ -113,16 +127,16 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
     let width=main_width(w,p);
     let cs=[center(w,p,0),center(w,p,1),center(w,p,2)];
     let ry=[radius_y(p,0),radius_y(p,1),radius_y(p,2)];
-    let rx=radius_x(w).max(0.01);
+    let rx=[0,1,2].map(|i|radius_x(w,p,i).max(0.01));
     let ranges=[(0.22,0.43),(0.46,0.62),(0.59,0.75)];
-    let ks=ranges.map(|(a,b)|720.0*(1.0-smooth(a,b,p)));
+    let ks=ranges.map(|(a,b)|760.0*(1.0-smooth(a,b,p)));
     let m=smooth(0.0,0.22,p);
     let mut raw=[0.0_f32;N];
     for (j,v) in raw.iter_mut().enumerate(){
         let x=j as f32*step-PAD;
         let mut h=capsule(x,width);
         for i in 0..3{
-            h=smax(h,ry[i].powi(2)*(1.0-((x-cs[i])/rx).powi(2)),ks[i]);
+            h=smax(h,ry[i].powi(2)*(1.0-((x-cs[i])/rx[i]).powi(2)),ks[i]);
         }
         // Smooth upper saturation, identical to V14. No hard Y intersection.
         if h>675.0 {
@@ -132,7 +146,7 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
         *v=((1.0-m)*capsule(x,w)+m*h).min(729.0);
     }
     // V14 sigma: 0.7 logical px at maximum (2.8 supersampled pixels).
-    let sigma=0.7*(std::f32::consts::PI*p).sin().powi(2)/step;
+    let sigma=0.9*(std::f32::consts::PI*p).sin().powi(2)/step;
     let mut out=[[0.0;4];PROFILE_VECS];
     if sigma>0.1 {
         let n=(4.0*sigma+0.5).floor() as isize;
@@ -196,6 +210,7 @@ mod tests{
         for i in 0..3{
             assert_eq!(center(w,1.0,i),429.0+62.0*i as f32);
             assert_eq!(radius_y(1.0,i),27.0);
+            assert_eq!(radius_x(w,1.0,i),26.5);
             assert_eq!(icon_alpha(0.5,i),0.0);
             assert_eq!(icon_alpha(1.0,i),1.0);
             assert_eq!(icon_blur_level(1.0,i),0);
