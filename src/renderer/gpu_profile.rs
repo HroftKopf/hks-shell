@@ -39,7 +39,15 @@ impl GpuProfile {
             let Some(rx)=slot.pending.as_ref() else {continue;};
             match rx.try_recv(){
                 Ok(true)=>{
-                    let view=slot.readback.slice(..).get_mapped_range();
+                    let view=match slot.readback.slice(..).get_mapped_range(){
+                        Ok(view)=>view,
+                        Err(err)=>{
+                            eprintln!("[gpu] timestamp readback unavailable: {err:?}");
+                            slot.readback.unmap();
+                            slot.pending=None;
+                            continue;
+                        }
+                    };
                     let mut ticks=[0u64;4];
                     for (dst,bytes) in ticks.iter_mut().zip(view.chunks_exact(8)){*dst=u64::from_ne_bytes(bytes.try_into().expect("timestamp size"));}
                     drop(view);slot.readback.unmap();slot.pending=None;
