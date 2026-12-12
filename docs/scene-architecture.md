@@ -528,10 +528,11 @@ The old config keys remain parseable but cannot override fixed geometry.
 
 ### Mode chooser to result list
 
-A fully opened chooser uses a distinct 220 ms absorption transition on
+A fully opened chooser uses a distinct 340 ms absorption transition on
 confirmation. The existing 490 ms compact morph is unchanged. The body
 expands in width and height concurrently, absorbs the three lobes with a
 smooth union, and fades their blurred symbols early. Shared CPU/WGSL
 geometry drives the glass outline and compositor blur region. Results begin
-their stagger reveal after 170 ms. Early interruption of the compact
+their stagger reveal after 260 ms. The body height grows over 310 ms,
+with zero endpoint velocity in both axes. Early interruption of the compact
 morph retains the existing compact-close path. Native validation is pending.

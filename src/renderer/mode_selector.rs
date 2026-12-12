@@ -3,8 +3,9 @@
 use crate::geometry::{Curve,HorizontalSection,smoothing};
 pub const HEIGHT: f32 = 54.0;
 pub const DURATION: f32 = 0.490;
-pub const MERGE_DURATION:f32=0.220;
-pub const MERGE_REVEAL_DELAY_MS:u64=170;
+pub const MERGE_DURATION:f32=0.340;
+pub const MERGE_HEIGHT_DURATION:f32=0.310;
+pub const MERGE_REVEAL_DELAY_MS:u64=260;
 // Opt-in diagnostic only: freeze the morph at a reproducible phase.
 pub fn debug_phase()->Option<f32>{
     std::env::var("HKS_MODE_DEBUG_PHASE").ok()?.parse::<f32>().ok().filter(|v|v.is_finite()).map(|v|v.clamp(0.0,1.0))
@@ -110,17 +111,19 @@ pub fn input_right(w:f32,p:f32)->f32 {main_width(w,p)-10.0}
 // The result panel grows in both axes while its right edge absorbs the
 // three stationary lobes. This is separate from the compact extraction.
 pub fn merge_shape(w:f32,t:f32)->[f32;4]{
-    let t=t.clamp(0.0,1.0);
+    // Retain the approved absorption path, but start and finish at rest.
+    // Reparameterize all four tracks together to preserve their relative timing.
+    let t=smooth(0.0,1.0,t);
     let width=w-(w-main_width(w,1.0))*(1.0-t).powf(2.6);
     [width,1.0-smooth(0.18,0.45,t),1.0-smooth(0.32,0.64,t),
         1.0-smooth(0.55,0.87,t)]
 }
 pub fn merge_icon_alpha(t:f32,i:usize)->f32{
     let lag=i as f32*0.025;
-    1.0-smooth(lag,0.30+lag,t)
+    1.0-smooth(lag,0.36+lag,t)
 }
 pub fn merge_icon_blur(t:f32)->u8{
-    (smooth(0.0,0.23,t)*BLUR_LEVELS as f32).round() as u8
+    (smooth(0.0,0.30,t)*BLUR_LEVELS as f32).round() as u8
 }
 fn merge_body_distance(curve:&Curve,bw:f32,h:f32,x:f32,y:f32)->f32{
     let (hw,hh,r)=curve.panel(bw,h,27.0);
@@ -196,6 +199,17 @@ mod merge_tests{
             assert!(next[0]>=old[0]&&next[0]<=w);
             for j in 1..4{assert!(next[j]<=old[j]&&next[j]>=0.0);}
             old=next;
+        }
+    }
+    #[test] fn merge_starts_and_ends_at_rest(){
+        let w=540.0;
+        let a=merge_shape(w,0.0);
+        let b=merge_shape(w,0.001);
+        let c=merge_shape(w,0.999);
+        let d=merge_shape(w,1.0);
+        for i in 0..4{
+            assert!((b[i]-a[i]).abs()<0.01);
+            assert!((d[i]-c[i]).abs()<0.01);
         }
     }
     #[test] fn final_shape_is_normal_panel(){

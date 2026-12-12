@@ -1698,10 +1698,14 @@ impl App {
         if self.ui.is_none() || !self.panel_animating() {
             return;
         }
-        let dur = 0.19_f32;
+        // A chooser confirmation grows the panel from rest and finishes
+        // just before the horizontal absorption. Ordinary list resize
+        // retains its existing quick ease-out.
+        let dur = if self.mode_merging {crate::renderer::mode_selector::MERGE_HEIGHT_DURATION}else{0.19_f32};
         let t = self.panel_anim.elapsed().as_secs_f32();
         let p = progress(t,dur);
-        let ease = cubic_bezier(0.22, 0.61, 0.36, 1.0, p);
+        let ease = if self.mode_merging {smoothstep(0.0,1.0,p)}
+            else{cubic_bezier(0.22, 0.61, 0.36, 1.0, p)};
         self.panel_h = self.panel_from + (self.panel_to - self.panel_from) * ease;
         if p >= 1.0 || (self.panel_h-self.panel_to).abs()<=0.5 {
             self.panel_h = self.panel_to;
