@@ -36,13 +36,14 @@ struct Preview {
     pointer:Option<wl_pointer::WlPointer>, keyboard:Option<wl_keyboard::WlKeyboard>,
     cursor_manager:Option<WpCursorShapeManagerV1>,cursor:Option<WpCursorShapeDeviceV1>,
     pointer_position:Option<[f64;2]>,pointer_serial:u32,
+    keymap:Option<xkbcommon::xkb::State>,
 }
 impl Preview {
     fn hover(&mut self,p:Option<[f64;2]>){
         self.pointer_position=p;
         if let Some(s)=self.settings.as_mut(){
             if s.pointer(self.size,p){self.dirty=true;}
-            if let Some(cursor)=&self.cursor && p.is_some(){cursor.set_shape(self.pointer_serial,if s.clickable(){Shape::Pointer}else{Shape::Default});}
+            if let Some(cursor)=&self.cursor && p.is_some(){cursor.set_shape(self.pointer_serial,if s.text_cursor(){Shape::Text}else if s.clickable(){Shape::Pointer}else{Shape::Default});}
         }
     }
 }
@@ -60,7 +61,7 @@ impl Dispatch<wl_seat::WlSeat,()> for Preview{
             }
             if c.contains(wl_seat::Capability::Keyboard){
                 if s.keyboard.is_none(){s.keyboard=Some(seat.get_keyboard(qh,()));}
-            }else if let Some(keyboard)=s.keyboard.take(){if keyboard.version()>=3{keyboard.release();}}
+            }else if let Some(keyboard)=s.keyboard.take(){if keyboard.version()>=3{keyboard.release();}s.keymap=None;if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.unfocus_search();}}
         }
     }
 }
@@ -87,13 +88,37 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
 impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
     fn event(s:&mut Self,k:&wl_keyboard::WlKeyboard,event:wl_keyboard::Event,_:&(),_:&Connection,_:&QueueHandle<Self>){
         if s.keyboard.as_ref()!=Some(k){return;}
-        // These are Linux evdev physical keys, not typed characters.
-        if let wl_keyboard::Event::Key{key,state:WEnum::Value(wl_keyboard::KeyState::Pressed),..}=event{
-            if let Some(settings)=s.settings.as_mut(){
-                // Only xdg_toplevel.close (the compositor's close command)
-                // dismisses the settings window; Escape is not a close binding.
-                if key==103 || key==108 {settings.navigate(key==103,s.size);s.dirty=true;}
-            }else if key==1{s.closed=true;}
+        use xkbcommon::xkb;
+        match event{
+            wl_keyboard::Event::Keymap{format:WEnum::Value(wl_keyboard::KeymapFormat::XkbV1),fd,size}=>{
+                let context=xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+                s.keymap=unsafe{xkb::Keymap::new_from_fd(&context,fd,size as usize,xkb::KEYMAP_FORMAT_TEXT_V1,xkb::KEYMAP_COMPILE_NO_FLAGS)}.ok().flatten().map(|map|xkb::State::new(&map));
+            }
+            wl_keyboard::Event::Modifiers{mods_depressed,mods_latched,mods_locked,group,..}=>{
+                if let Some(state)=s.keymap.as_mut(){state.update_mask(mods_depressed,mods_latched,mods_locked,0,0,group);}
+            }
+            wl_keyboard::Event::Leave{surface,..} if surface==s.surface=>{
+                if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.unfocus_search();}
+            }
+            wl_keyboard::Event::Key{key,state:WEnum::Value(wl_keyboard::KeyState::Pressed),..}=>{
+                if let Some(settings)=s.settings.as_mut(){
+                    if settings.search_focused(){
+                        let text=s.keymap.as_ref().map(|state|state.key_get_utf8((key+8).into())).unwrap_or_default();
+                        let ctrl=s.keymap.as_ref().is_some_and(|state|state.mod_name_is_active(xkb::MOD_NAME_CTRL,xkb::STATE_MODS_EFFECTIVE));
+                        match key{
+                            1=>{settings.unfocus_search();},
+                            14=>settings.edit_search("",true,false),
+                            28|96=>settings.submit_search(s.size),
+                            103|108=>settings.navigate(key==103,s.size),
+                            30 if ctrl=>settings.edit_search("",false,true),
+                            _ if !ctrl=>settings.edit_search(&text,false,false),
+                            _=>{}
+                        }
+                        s.dirty=true;
+                    }else if key==103 || key==108{settings.navigate(key==103,s.size);s.dirty=true;}
+                }else if key==1{s.closed=true;}
+            }
+            _=>{}
         }
     }
 }
@@ -212,7 +237,7 @@ fn run_window(settings:bool) {
     let cursor_manager:Option<WpCursorShapeManagerV1>=if settings{globals.bind(&qh,1..=1,()).ok()}else{None};
     let _seat:Option<wl_seat::WlSeat>=if settings{globals.bind(&qh,1..=8,()).ok()}else{None};
     let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false,blur_supported:false,spec,
-        settings:settings.then(crate::settings::Settings::default),surface:surface.clone(),pointer:None,keyboard:None,cursor_manager,cursor:None,pointer_position:None,pointer_serial:0};
+        settings:settings.then(crate::settings::Settings::default),surface:surface.clone(),pointer:None,keyboard:None,cursor_manager,cursor:None,pointer_position:None,pointer_serial:0,keymap:None};
     surface.commit();
     while !state.configured && !state.closed {events.blocking_dispatch(&mut state).expect("initial configure");}
     if state.closed {return;}

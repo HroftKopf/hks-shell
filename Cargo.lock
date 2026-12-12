@@ -669,6 +669,7 @@ dependencies = [
  "wayland-protocols",
  "wgpu",
  "wl-clipboard-rs",
+ "xkbcommon",
 ]
 
 [[package]]

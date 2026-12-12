@@ -38,18 +38,21 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency}
+enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency}
 pub struct Settings {
     page:Page,
     history:Vec<Page>,
     history_index:usize,
     sidebar_scroll:f32,
+    query:String,
+    search_focused:bool,
+    account:String,
     hover:Option<Hit>,
     status:Option<String>,
     config:crate::config::Config,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,hover:None,status:None,config:crate::config::Config::load()}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load()}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -64,20 +67,35 @@ fn contains(rect:Rect,p:[f64;2])->bool{
     px>=x && px<x+w && py>=y && py<y+h
 }
 fn sidebar_view(side:Rect)->Rect{
-    let [x,y,w,h]=side.0;Rect([x+10.0,y+65.0,w-20.0,h-77.0])
+    let [x,y,w,h]=side.0;Rect([x+10.0,y+108.0,w-20.0,h-120.0])
+}
+fn search_rect(side:Rect)->Rect{let [x,y,w,_]=side.0;Rect([x+10.0,y+12.0,w-20.0,30.0])}
+fn clear_rect(side:Rect)->Rect{let [x,y,w,_]=search_rect(side).0;Rect([x+w-25.0,y+3.0,22.0,24.0])}
+fn local_account()->String{
+    std::env::var("USER").or_else(|_|std::env::var("LOGNAME")).ok().filter(|s|!s.trim().is_empty()).unwrap_or_else(||"Local user".into())
+}
+fn filtered_pages(query:&str)->Vec<Page>{
+    let q=query.trim().to_lowercase();
+    PAGES.into_iter().filter(|p|p.title().to_lowercase().contains(&q)
+        || (*p==Page::Launcher && "launcher search".contains(&q))).collect()
+}
+fn filtered_top(i:usize,query:&str)->f32{
+    if query.trim().is_empty(){category_top(i)}else{i as f32*(CATEGORY_H+CATEGORY_GAP)}
 }
 fn category_top(i:usize)->f32{
     i as f32*(CATEGORY_H+CATEGORY_GAP)+[4,12,15].into_iter().filter(|n|i>=*n).count() as f32*CATEGORY_GROUP_GAP
 }
-fn scroll_limit(side:Rect)->f32{
-    (category_top(PAGES.len()-1)+CATEGORY_H-sidebar_view(side).0[3]).max(0.0)
+fn scroll_limit(side:Rect,query:&str)->f32{
+    let n=filtered_pages(query).len();
+    if n==0{return 0.0;}
+    (filtered_top(n-1,query)+CATEGORY_H-sidebar_view(side).0[3]).max(0.0)
 }
-fn category_rows(side:Rect,scroll:f32)->Vec<(Rect,Page)>{
+fn category_rows(side:Rect,scroll:f32,query:&str)->Vec<(Rect,Page)>{
     let view=sidebar_view(side);
     let [x,y,w,_]=view.0;
-    let scroll=scroll.clamp(0.0,scroll_limit(side));
-    PAGES.into_iter().enumerate().filter_map(|(i,page)|{
-        let rect=Rect([x,y+category_top(i)-scroll,w,CATEGORY_H]);
+    let scroll=scroll.clamp(0.0,scroll_limit(side,query));
+    filtered_pages(query).into_iter().enumerate().filter_map(|(i,page)|{
+        let rect=Rect([x,y+filtered_top(i,query)-scroll,w,CATEGORY_H]);
         rect.intersect(view).map(|_|(rect,page))
     }).collect()
 }
@@ -104,8 +122,10 @@ fn transparency_row(content:Rect)->Rect{
 fn toggle_rect(row:Rect)->Rect{
     let [x,y,w,h]=row.0;Rect([x+w-12.0-38.0,y+(h-22.0)*0.5,38.0,22.0])
 }
-fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32)->Option<Hit>{
+fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     let l=layout(size)?;
+    if !query.is_empty() && contains(clear_rect(l.sidebar),p){return Some(Hit::ClearSearch);}
+    if contains(search_rect(l.sidebar),p){return Some(Hit::Search);}
     if contains(nav_rect(l.content,false),p){return Some(Hit::Back);}
     if contains(nav_rect(l.content,true),p){return Some(Hit::Forward);}
     if page==Page::General && contains(config_rect(l.content),p){return Some(Hit::OpenConfig);}
@@ -116,13 +136,13 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32)->Option<Hit>{
     }
     let view=sidebar_view(l.sidebar);
     if !contains(view,p){return None;}
-    category_rows(l.sidebar,scroll).into_iter().find_map(|(r,page)|contains(r,p).then_some(Hit::Category(page)))
+    category_rows(l.sidebar,scroll,query).into_iter().find_map(|(r,page)|contains(r,p).then_some(Hit::Category(page)))
 }
 impl Settings {
     fn can_back(&self)->bool{self.history_index>0}
     fn can_forward(&self)->bool{self.history_index+1<self.history.len()}
     fn active_hit(&self,size:[u32;2],p:[f64;2])->Option<Hit>{
-        hit(size,self.page,design_point(p),self.sidebar_scroll).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,_=>true})
+        hit(size,self.page,design_point(p),self.sidebar_scroll,&self.query).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,_=>true})
     }
     fn show_page(&mut self,page:Page){
         self.page=page;
@@ -146,32 +166,54 @@ impl Settings {
     }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
         let previous=self.sidebar_scroll;
-        if let Some(l)=layout(size){self.sidebar_scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar));}
+        if let Some(l)=layout(size){self.sidebar_scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar,&self.query));}
         let next=p.and_then(|p|self.active_hit(size,p));let changed=next!=self.hover||previous!=self.sidebar_scroll;self.hover=next;changed
     }
-    pub fn clickable(&self)->bool {self.hover.is_some()}
+    pub fn clickable(&self)->bool {self.hover.is_some() && self.hover!=Some(Hit::Search)}
+    pub fn text_cursor(&self)->bool{self.hover==Some(Hit::Search)}
+    pub fn search_focused(&self)->bool{self.search_focused}
+    pub fn unfocus_search(&mut self)->bool{let was=self.search_focused;self.search_focused=false;was}
+    pub fn edit_search(&mut self,text:&str,backspace:bool,clear:bool){
+        if clear{self.query.clear();}else if backspace{self.query.pop();}else{
+            let remain=64usize.saturating_sub(self.query.chars().count());
+            self.query.extend(text.chars().filter(|c|!c.is_control()).take(remain));
+        }
+        self.sidebar_scroll=0.0;self.hover=None;
+    }
+    pub fn submit_search(&mut self,size:[u32;2]){
+        if let Some(page)=filtered_pages(&self.query).first().copied(){self.select(page);self.search_focused=false;self.reveal_selected(size);}
+    }
     fn reveal_selected(&mut self,size:[u32;2]){
         let Some(l)=layout(size) else{return;};
-        let i=PAGES.iter().position(|p|*p==self.page).unwrap_or(0);
-        let y=category_top(i);
+        let pages=filtered_pages(&self.query);
+        let Some(i)=pages.iter().position(|p|*p==self.page) else{return;};
+        let y=filtered_top(i,&self.query);
         let h=sidebar_view(l.sidebar).0[3];
         if y<self.sidebar_scroll{self.sidebar_scroll=y;}
         else if y+CATEGORY_H>self.sidebar_scroll+h{self.sidebar_scroll=y+CATEGORY_H-h;}
-        self.sidebar_scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar));
+        self.sidebar_scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar,&self.query));
     }
     pub fn navigate(&mut self,back:bool,size:[u32;2]){
-        self.select(self.page.next(back));self.reveal_selected(size);
+        let pages=filtered_pages(&self.query);
+        if let Some(i)=pages.iter().position(|p|*p==self.page){
+            let next=if back{(i+pages.len()-1)%pages.len()}else{(i+1)%pages.len()};self.select(pages[next]);
+        }else if let Some(page)=pages.first(){self.select(*page);}
+        self.reveal_selected(size);
     }
     pub fn scroll_sidebar(&mut self,size:[u32;2],p:[f64;2],delta:f32)->bool{
         let Some(l)=layout(size) else{return false;};
         if !delta.is_finite()||!contains(sidebar_view(l.sidebar),design_point(p)){return false;}
         let old=self.sidebar_scroll;
-        self.sidebar_scroll=(old+delta/UI_SCALE).clamp(0.0,scroll_limit(l.sidebar));
+        self.sidebar_scroll=(old+delta/UI_SCALE).clamp(0.0,scroll_limit(l.sidebar,&self.query));
         if old==self.sidebar_scroll{return false;}
         self.pointer(size,Some(p));true
     }
     pub fn activate(&mut self,size:[u32;2],p:[f64;2]){
-        match self.active_hit(size,p){
+        let target=self.active_hit(size,p);
+        self.search_focused=matches!(target,Some(Hit::Search|Hit::ClearSearch));
+        match target{
+            Some(Hit::Search)=>{},
+            Some(Hit::ClearSearch)=>self.edit_search("",false,true),
             Some(Hit::Category(page))=>self.select(page),
             Some(Hit::Back)=>{self.travel(false);self.reveal_selected(size);}
             Some(Hit::Forward)=>{self.travel(true);self.reveal_selected(size);}
@@ -211,11 +253,27 @@ impl Settings {
         let Some(l)=layout(size) else{return LayerNode::default();};
         let mut sidebar=sidebar_surface(l.sidebar);
         let [sx,sy,sw,_]=l.sidebar.0;
-        sidebar.children.push(label([sx+19.0,sy+14.0,sw-38.0,25.0],"Settings",18.0,FG));
-        sidebar.children.push(label([sx+19.0,sy+49.0,sw-38.0,18.0],"Categories",11.0,SECONDARY));
+        let search=search_rect(l.sidebar);
+        let [x,y,w,h]=search.0;
+        let mut field=plate(search,h*0.5,[0.90,0.90,0.91,1.0]);
+        field.transition=0.0;
+        if self.search_focused{field.outline=ACCENT;field.outline_width=1.0;}
+        sidebar.children.push(LayerNode{panel:Some(field),..Default::default()});
+        sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
+        let tail:String=self.query.chars().rev().take(17).collect::<Vec<_>>().into_iter().rev().collect();
+        let display=if self.query.is_empty()&&!self.search_focused{"Search".into()}else if self.search_focused{format!("{tail}│")}else{tail};
+        sidebar.children.push(label([x+30.0,y+5.0,w-56.0,24.0],&display,13.0,if self.query.is_empty()&&!self.search_focused{SECONDARY}else{FG}));
+        if !self.query.is_empty(){
+            let [cx,cy,_,_]=clear_rect(l.sidebar).0;
+            sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-clear".into(),rect:Rect([cx+3.0,cy+4.0,16.0,16.0]),opacity:if self.hover==Some(Hit::ClearSearch){1.0}else{0.65}}),..Default::default()});
+        }
+        let avatar=Rect([sx+12.0,sy+54.0,38.0,38.0]);
+        sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-account".into(),rect:avatar,opacity:1.0}),..Default::default()});
+        sidebar.children.push(label([sx+59.0,sy+55.0,sw-70.0,22.0],&self.account,15.0,FG));
+        sidebar.children.push(label([sx+59.0,sy+76.0,sw-70.0,19.0],"Local account",12.0,SECONDARY));
         let view=sidebar_view(l.sidebar);
         let mut categories=LayerNode{clip:Some(view),..Default::default()};
-        for (r,page) in category_rows(l.sidebar,self.sidebar_scroll){
+        for (r,page) in category_rows(l.sidebar,self.sidebar_scroll,&self.query){
             let selected=page==self.page;
             let [x,y,w,h]=r.0;
             let mut item=LayerNode::default();
@@ -226,8 +284,9 @@ impl Settings {
             item.children.push(label([x+37.0,y+5.0,w-43.0,h-2.0],page.title(),15.0,if selected{[255;4]}else{FG}));
             categories.children.push(item);
         }
+        if filtered_pages(&self.query).is_empty(){let [vx,vy,vw,_]=view.0;categories.children.push(label([vx+7.0,vy+6.0,vw-14.0,30.0],"No results",13.0,SECONDARY));}
         sidebar.children.push(categories);
-        let limit=scroll_limit(l.sidebar);
+        let limit=scroll_limit(l.sidebar,&self.query);
         if limit>0.0{
             let [vx,vy,vw,vh]=view.0;
             let thumb=(vh*vh/(vh+limit)).max(20.0).min(vh);
@@ -373,7 +432,7 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 // independent of the sidebar's much wider shadow.
 fn nav_surface(rect:Rect)->[LayerNode;2]{
     let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x,y+1.0,w,h]),h*0.5,[0.0,0.0,0.0,0.035]);
+    let mut shadow=plate(Rect([x,y+1.0,w,h]),h*0.5,[0.0,0.0,0.0,0.02975]);
     shadow.transition=0.0;
     shadow.shadow_softness=12.0;
     let mut capsule=plate(rect,h*0.5,[0.985,0.985,0.988,1.0]);
@@ -415,7 +474,7 @@ const SHADOW_SOFTNESS:f32=49.0;
 const SHADOW_OFFSET_X:f32=5.0;
 fn sidebar_shadow(rect:Rect)->LayerNode{
     let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X/UI_SCALE,y,w,h]),SIDEBAR_RADIUS/UI_SCALE,[0.0,0.0,0.0,0.07]);
+    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X/UI_SCALE,y,w,h]),SIDEBAR_RADIUS/UI_SCALE,[0.0,0.0,0.0,0.0595]);
     shadow.shadow_softness=SHADOW_SOFTNESS/UI_SCALE;
     LayerNode{panel:Some(shadow),..Default::default()}
 }
@@ -429,10 +488,10 @@ mod tests{
         assert!((b[1].0[2]-a[1].0[2]-200.0).abs()<0.001);
         let l=layout(INITIAL).unwrap();
         let gap_x=(l.sidebar.0[0]+l.sidebar.0[2]+l.content.0[0])*0.5;
-        assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0),None);
+        assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
     #[test]fn opaque_light_window_and_sidebar_outline(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,hover:None,status:None,config:crate::config::Config::default()};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default()};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,WINDOW_FILL);
@@ -447,14 +506,14 @@ mod tests{
         assert!((shadow.shadow_softness*UI_SCALE-SHADOW_SOFTNESS).abs()<0.001);
         assert!(SHADOW_SOFTNESS-SHADOW_OFFSET_X>PADDING);
         assert_eq!(SHADOW_SOFTNESS+SHADOW_OFFSET_X,54.0);
-        assert_eq!(shadow.fill[3],0.07);
+        assert_eq!(shadow.fill[3],0.0595);
         assert!(root.children[1].panel.is_none());
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,hover:None,status:None,config:crate::config::Config::default()};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default()};
         let l=layout(INITIAL).unwrap();
-        let (r,page)=category_rows(l.sidebar,0.0)[0];
+        let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
         let physical=[f64::from((x+w*0.5)*UI_SCALE),f64::from((y+h*0.5)*UI_SCALE)];
         assert_eq!(s.active_hit(INITIAL,physical),Some(Hit::Category(page)));
@@ -470,7 +529,7 @@ mod tests{
         let shadow=nodes[0].panel.unwrap();
         let capsule=nodes[1].panel.unwrap();
         assert_eq!(shadow.shadow_softness,12.0);
-        assert_eq!(shadow.fill[3],0.035);
+        assert_eq!(shadow.fill[3],0.02975);
         assert_eq!(capsule.rect,rect.0);
         assert_eq!(capsule.outline,[1.0;4]);
         assert_eq!(capsule.outline_width,0.7);
@@ -492,40 +551,48 @@ mod tests{
         assert_eq!(divider.rect[1]+8.0,rect.0[1]+16.0);
     }
     #[test]fn hit_targets_follow_layout(){
-        let size=MINIMUM;let l=layout(size).unwrap();let [x,y,_,_]=category_rows(l.sidebar,0.0)[1].0.0;
-        assert_eq!(hit(size,Page::General,[(x+3.0)as f64,(y+3.0)as f64],0.0),Some(Hit::Category(Page::Bluetooth)));
+        let size=MINIMUM;let l=layout(size).unwrap();let [x,y,_,_]=category_rows(l.sidebar,0.0,"")[1].0.0;
+        assert_eq!(hit(size,Page::General,[(x+3.0)as f64,(y+3.0)as f64],0.0,""),Some(Hit::Category(Page::Bluetooth)));
         let [x,y,_,_]=config_rect(l.content).0;
-        assert_eq!(hit(size,Page::General,[(x+2.0)as f64,(y+2.0)as f64],0.0),Some(Hit::OpenConfig));
-        assert_eq!(hit(size,Page::Appearance,[(x+2.0)as f64,(y+2.0)as f64],0.0),None);
+        assert_eq!(hit(size,Page::General,[(x+2.0)as f64,(y+2.0)as f64],0.0,""),Some(Hit::OpenConfig));
+        assert_eq!(hit(size,Page::Appearance,[(x+2.0)as f64,(y+2.0)as f64],0.0,""),None);
     }
     #[test]fn groups_have_bounded_width_and_buttons_match(){
         let l=layout([1800,800]).unwrap();
         assert_eq!(group_rect(l.content,59.0,2).0[2],MAX_GROUP_WIDTH);
         for (up,expected) in [(false,Hit::PositionDown),(true,Hit::PositionUp)]{
             let [x,y,_,_]=position_rect(l.content,up).0;
-            assert_eq!(hit([1800,800],Page::Launcher,[(x+5.0)as f64,(y+5.0)as f64],0.0),Some(expected));
+            assert_eq!(hit([1800,800],Page::Launcher,[(x+5.0)as f64,(y+5.0)as f64],0.0,""),Some(expected));
         }
         assert_eq!(CORNER_RADIUS,20.0);
     }
     #[test]fn transparency_toggle_hit_and_removed_close(){
         let size=MINIMUM;let l=layout(size).unwrap();
         let [x,y,_,_]=toggle_rect(transparency_row(l.content)).0;
-        assert_eq!(hit(size,Page::Appearance,[(x+4.0)as f64,(y+4.0)as f64],0.0),Some(Hit::ReduceTransparency));
-        assert_eq!(hit(size,Page::General,[(l.sidebar.0[0]+24.0)as f64,(l.sidebar.0[1]+24.0)as f64],0.0),None);
+        assert_eq!(hit(size,Page::Appearance,[(x+4.0)as f64,(y+4.0)as f64],0.0,""),Some(Hit::ReduceTransparency));
+        assert_eq!(hit(size,Page::General,[(l.sidebar.0[0]+24.0)as f64,(l.sidebar.0[1]+24.0)as f64],0.0,""),Some(Hit::Search));
     }
     #[test]fn sidebar_scroll_exposes_last_category(){
-        let size=MINIMUM;let l=layout(size).unwrap();let limit=scroll_limit(l.sidebar);
+        let size=MINIMUM;let l=layout(size).unwrap();let limit=scroll_limit(l.sidebar,"");
         assert!(limit>0.0);
-        assert!(!category_rows(l.sidebar,0.0).iter().any(|(_,p)|*p==Page::About));
-        let (r,page)=category_rows(l.sidebar,limit).last().copied().unwrap();
+        assert!(!category_rows(l.sidebar,0.0,"").iter().any(|(_,p)|*p==Page::About));
+        let (r,page)=category_rows(l.sidebar,limit,"").last().copied().unwrap();
         assert_eq!(page,Page::About);
         let [x,y,_,_]=r.0;
-        assert_eq!(hit(size,Page::General,[(x+3.0)as f64,(y+3.0)as f64],limit),Some(Hit::Category(Page::About)));
+        assert_eq!(hit(size,Page::General,[(x+3.0)as f64,(y+3.0)as f64],limit,""),Some(Hit::Category(Page::About)));
         let [vx,vy,_,_]=sidebar_view(l.sidebar).0;
-        assert_eq!(hit(size,Page::General,[(vx+3.0)as f64,(vy-1.0)as f64],limit),None);
+        assert_eq!(hit(size,Page::General,[(vx+3.0)as f64,(vy-1.0)as f64],limit,""),None);
+    }
+    #[test]fn sidebar_search_filters_rows_and_resets_scroll(){
+        let mut s=Settings::default();s.sidebar_scroll=100.0;
+        s.edit_search("app",false,false);
+        assert_eq!(filtered_pages(&s.query),vec![Page::Appearance]);
+        assert_eq!(s.sidebar_scroll,0.0);
+        s.submit_search(INITIAL);assert_eq!(s.page,Page::Appearance);
+        s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,hover:None,status:None,config:crate::config::Config::default()};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default()};
         assert!(!s.can_back()&&!s.can_forward());
         s.select(Page::Appearance);s.select(Page::Language);
         s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());

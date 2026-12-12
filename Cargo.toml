@@ -25,6 +25,7 @@ wayland-client = { version = "0.31.14", features = ["system"] }
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 wgpu = "30.0.0"
 wl-clipboard-rs = "0.9.3"
+xkbcommon = "0.8.0"
 
 # Optimize dependencies even in dev builds (`cargo run`). Our own crate stays
 # unoptimized for fast rebuilds, but resvg/usvg/tiny-skia/image/wgpu run at

@@ -33,7 +33,7 @@ impl SceneText {
         if *cached_key!=key || *cached_text!=label.text {
             *buffer=Buffer::new(&mut self.fonts,Metrics::new(label.font_size,label.font_size*1.35));
             buffer.set_size(Some(w),Some(h));
-            buffer.set_text(&label.text,&Attrs::new().family(Family::Name("Inter")),Shaping::Advanced,if label.align_right{Some(glyphon::cosmic_text::Align::Right)}else{None});
+            buffer.set_text(&label.text,&Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),Shaping::Advanced,if label.align_right{Some(glyphon::cosmic_text::Align::Right)}else{None});
             buffer.shape_until_scroll(&mut self.fonts,false);
             *cached_key=key;
             cached_text.clone_from(&label.text);
