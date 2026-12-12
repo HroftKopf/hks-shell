@@ -134,6 +134,11 @@ impl IconCache {
                 let sigma=(w.min(h) as f32/32.0)*3.0*(*level as f32/super::mode_selector::BLUR_LEVELS as f32);
                 image::imageops::blur(&padded,sigma.max(0.1)).into_raw()
             }
+            IconSource::Svg(tree) if self.ids.iter().any(|(name,id)|name.starts_with("filetype:settings-") && *id==Some(base)) => {
+                // Vector coverage is integrated at the actual requested atlas
+                // size. Supersampling is a cache-miss cost, not per-frame work.
+                rasterize_svg_supersampled(tree,w,h)?
+            }
             _=>rasterize_source(source,w,h)?,
         };
         self.full.borrow_mut().insert(key, &data, FULL_BUDGET);
@@ -351,6 +356,60 @@ mod atlas_color_tests{
         assert_eq!(straight_atlas_rgba(vec![128,64,0,128],0.5),vec![255,128,0,64]);
         assert_eq!(straight_atlas_rgba(vec![0,0,0,0],1.0),vec![0,0,0,0]);
         assert_eq!(straight_atlas_rgba(vec![23,100,240,255],1.0),vec![23,100,240,255]);
+    }
+}
+
+/// Render tiny settings icons at 4x, then average pixel coverage in
+/// premultiplied RGBA. No sharpening halo and no straight-alpha fringe.
+/// Large requests are capped to the normal direct SVG path.
+fn rasterize_svg_supersampled(tree:&resvg::usvg::Tree,w:u32,h:u32)->Option<Vec<u8>>{
+    if w==0 || h==0{return None;}
+    let samples=if w.max(h)<=128{4}else{1};
+    let sw=w.checked_mul(samples)?;
+    let sh=h.checked_mul(samples)?;
+    let mut pixmap=resvg::tiny_skia::Pixmap::new(sw,sh)?;
+    let size=tree.size();
+    let scale=(sw as f32/size.width()).min(sh as f32/size.height());
+    let tx=(sw as f32-size.width()*scale)*0.5;
+    let ty=(sh as f32-size.height()*scale)*0.5;
+    let transform=resvg::tiny_skia::Transform::from_scale(scale,scale).post_translate(tx,ty);
+    resvg::render(tree,transform,&mut pixmap.as_mut());
+    if samples==1{return Some(pixmap.data().to_vec());}
+    let mut out=vec![0u8;w as usize*h as usize*4];
+    let divisor=samples*samples;
+    let data=pixmap.data();
+    for y in 0..h{
+        for x in 0..w{
+            let mut sum=[0u32;4];
+            for dy in 0..samples{
+                for dx in 0..samples{
+                    let i=(((y*samples+dy)*sw+x*samples+dx)*4) as usize;
+                    for c in 0..4{sum[c]+=u32::from(data[i+c]);}
+                }
+            }
+            let i=((y*w+x)*4) as usize;
+            for c in 0..4{out[i+c]=((sum[c]+divisor/2)/divisor) as u8;}
+        }
+    }
+    Some(out)
+}
+#[cfg(test)]
+mod settings_icon_quality_tests{
+    use super::*;
+    #[test]
+    fn supersampled_icons_preserve_coverage_and_premultiplication(){
+        let mut cache=IconCache::default();
+        for name in ["filetype:settings-wifi","filetype:settings-general","filetype:settings-sound"]{
+            let base=cache.id(name).unwrap();
+            for size in [25,28,30,34,40,52]{
+                let data=cache.full_bitmap(base,size,size).unwrap();
+                assert_eq!(data.len(),(size*size*4) as usize);
+                assert!(data.chunks_exact(4).all(|p|p[..3].iter().all(|c|*c<=p[3])));
+                assert!(data.chunks_exact(4).any(|p|p[3]>0 && p[3]<255));
+                assert!(data.chunks_exact(4).any(|p|p[3]==255));
+                assert_eq!(cache.full_bitmap(base,size,size).unwrap(),data);
+            }
+        }
     }
 }
 

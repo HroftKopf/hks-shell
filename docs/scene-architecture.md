@@ -667,3 +667,10 @@ It filters category rows, not individual preference values. Category icons
 have heavier rounded symbols and baked SVG shadows, with padded raster bounds
 preserving the previous visible tile size; labels request medium weight.
 Sidebar and navigation shadow alpha are both reduced by 15%.
+
+Settings v14 corrects scene glyph color management for UNORM UI targets
+(Glyphon Web color mode), snaps icon quads to integer buffer pixels and
+uses only the parent clip instead of clipping the icon's fractional own
+bounds. Bundled settings SVGs use cached 4x supersampling with box coverage
+averaging in premultiplied RGBA. The atlas and draw sizes remain native;
+other launcher icon rasterization paths are unchanged.

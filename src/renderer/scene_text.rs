@@ -12,7 +12,10 @@ impl SceneText {
         let mut fonts=FontSystem::new();
         fonts.db_mut().load_font_data(include_bytes!("../../assets/fonts/Inter-Bold.ttf").to_vec());
         let cache=Cache::new(device);
-        Self{fonts,swash:SwashCache::new(),atlas:TextAtlas::new(device,queue,&cache,format),
+        // The scene's UNORM targets store UI colors directly (sRGB values),
+        // like the analytic panels. Do not linearize colored glyphs twice.
+        let color_mode=if format.is_srgb(){glyphon::ColorMode::Accurate}else{glyphon::ColorMode::Web};
+        Self{fonts,swash:SwashCache::new(),atlas:TextAtlas::with_color_mode(device,queue,&cache,format,color_mode),
             viewport:Viewport::new(device,&cache),slots:Vec::new(),shapes:Vec::new(),icons:super::IconCache::default()}
     }
     pub fn start(&mut self,queue:&wgpu::Queue,context:RenderContext) {
@@ -48,20 +51,23 @@ impl SceneText {
         }
     }
     pub fn prepare_icon(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,index:usize,icon:&SceneIcon,clip:Rect,context:RenderContext)->bool {
-        let Some(bounds)=icon.rect.intersect(clip) else {return false;};
+        if icon.rect.intersect(clip).is_none(){return false;}
         let Some(base)=self.icons.id(&icon.name) else {return false;};
-        let [x,y,w,h]=icon.rect.0;
+        let [_,_,w,h]=icon.rect.0;
         if w<=0.0 || h<=0.0 || w>256.0 || h>256.0 {return false;}
         let [sx,sy]=context.raster_scale();
-        let [bx,by,bw,bh]=bounds.0;
+        let [px,py,pw,ph]=snap_icon(icon.rect,[sx,sy]);
+        let [bx,by,bw,bh]=clip.0;
         while self.slots.len()<=index {
             self.slots.push(TextRenderer::new(&mut self.atlas,device,wgpu::MultisampleState::default(),None));
             self.shapes.push((String::new(),[0;4],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
         }
         let empty=Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0));
         let glyph=[CustomGlyph{id:super::IconCache::compose(base,icon.opacity),left:0.0,top:0.0,
-            width:w*sx/sy,height:h,color:None,snap_to_physical_pixel:true,metadata:0}];
-        let area=TextArea{buffer:&empty,left:x*sx,top:y*sy,scale:sy,
+            width:pw,height:ph,color:None,snap_to_physical_pixel:true,metadata:0}];
+        // Supply physical coordinates directly. Glyphon must not round the
+        // fractional size a second time or crop its own antialiased edge.
+        let area=TextArea{buffer:&empty,left:px,top:py,scale:1.0,
             bounds:TextBounds{left:(bx*sx).ceil() as i32,top:(by*sy).ceil() as i32,
                 right:((bx+bw)*sx).floor() as i32,bottom:((by+bh)*sy).floor() as i32},
             default_color:Color::rgba(255,255,255,255),custom_glyphs:&glyph};
@@ -74,4 +80,31 @@ impl SceneText {
         if let Err(e)=self.slots[index].render(&self.atlas,&self.viewport,pass) {eprintln!("scene text render: {e:?}");}
     }
     pub fn finish(&mut self,used:usize) {self.slots.truncate(used);self.shapes.truncate(used);self.atlas.trim();}
+}
+
+// Snap the origin and the extent independently; the same logical icon size
+// must produce one atlas size even if successive rows land at different
+// fractional positions.
+fn snap_icon(rect:Rect,scale:[f32;2])->[f32;4]{
+    let [x,y,w,h]=rect.0;let [sx,sy]=scale;
+    let pw=(w*sx).round().max(1.0);
+    let ph=(h*sy).round().max(1.0);
+    [((x+w*0.5)*sx-pw*0.5).round(),((y+h*0.5)*sy-ph*0.5).round(),pw,ph]
+}
+#[cfg(test)]
+mod icon_pixel_tests{
+    use super::*;
+    #[test]fn stable_pixel_size_and_center(){
+        for scale in [1.0,1.1,1.2,1.25,1.5,2.0]{
+            let size=24.75*1.15;
+            for row in 0..17{
+                let y=12.3+row as f32*34.5;
+                let [x,p_y,w,h]=snap_icon(Rect([15.3,y,size,size]),[scale,scale]);
+                assert_eq!(w,(size*scale).round());
+                assert_eq!(w,h);
+                assert_eq!(x,x.round());assert_eq!(p_y,p_y.round());
+                assert!((p_y+h*0.5-(y+size*0.5)*scale).abs()<=0.501);
+            }
+        }
+    }
 }
