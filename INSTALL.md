@@ -1,24 +1,43 @@
-# Installation from Git
+# Installation and configuration
 
-Install Git, a recent Rust toolchain and native build dependencies. On Arch:
+## Requirements
+
+- Linux and Wayland with layer-shell and viewporter protocols.
+- A recent Rust toolchain compatible with the locked dependencies, C compiler,
+  pkg-config, Wayland and xkbcommon development libraries.
+- Vulkan loader and a working GPU driver. Install the appropriate driver for
+  your hardware separately.
+- `xdg-open` (usually provided by xdg-utils) for opening files with their
+  default application.
+- Clipboard history requires compatible Wayland clipboard/data-control support.
+
+On Arch Linux:
 
 ```bash
-sudo pacman -S --needed git base-devel rust wayland libxkbcommon vulkan-icd-loader libglvnd
+sudo pacman -S --needed git base-devel rust wayland libxkbcommon vulkan-icd-loader libglvnd xdg-utils
 ```
 
 On Debian/Ubuntu:
 
 ```bash
-sudo apt install git build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1
+sudo apt install git build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1 xdg-utils
 ```
 
 On Fedora:
 
 ```bash
-sudo dnf install git gcc pkgconf-pkg-config wayland-devel libxkbcommon-devel vulkan-loader libglvnd-gl
+sudo dnf install git gcc pkgconf-pkg-config wayland-devel libxkbcommon-devel vulkan-loader libglvnd-gl xdg-utils
 ```
 
-For Debian/Ubuntu/Fedora install a sufficiently recent Rust toolchain (see https://rustup.rs/) if your distribution toolchain is too old. Ensure a working GPU driver is present. NixOS uses the included shell.nix and needs Git and nix-shell.
+For Debian/Ubuntu/Fedora, install a recent Rust toolchain if needed via
+[rustup](https://rustup.rs/). On NixOS, the installer uses the included
+`shell.nix`; Git and nix-shell are required, with xdg-open and a working
+graphics driver available in the graphical session.
+
+These are supported installation paths, not a claim of runtime validation
+on every distribution. The reported development environment is Arch Linux.
+
+## Install
 
 ```bash
 git clone https://github.com/HroftKopf/hks-shell.git
@@ -26,57 +45,63 @@ cd hks-shell
 bash install.sh
 ```
 
-The installer never invokes sudo, edits compositor settings or overwrites existing user configuration. Use `~/.local/bin/hks-shell` or add `~/.local/bin` to the PATH of your graphical login session.
+Run as your regular user. The installer does not invoke sudo or change
+compositor configuration. It installs the executable or NixOS wrapper to
+`~/.local/bin/hks-shell`, the Niri fragment to
+`$XDG_DATA_HOME/hks-shell/niri.kdl` (default: `~/.local/share`), and copies
+the default configuration only if no user configuration exists.
 
-## Niri
+## Niri integration
 
-Replace old checkout-specific hks-shell startup and keybind entries; do not duplicate them. Use the actual absolute paths printed by the installer, particularly if XDG_DATA_HOME is customized. Example with default XDG paths (replace USER):
+Niri 26.04+ with `ext-background-effect-v1` is the reference for client-defined
+blur. Replace older checkout-specific startup and keybind entries instead of
+duplicating them. Use the actual absolute paths printed by the installer.
+
+Example for default XDG paths (replace USER):
 
 ```kdl
 include "/home/USER/.local/share/hks-shell/niri.kdl"
 spawn-at-startup "/home/USER/.local/bin/hks-shell" "--daemon"
 ```
 
-Inside your existing `binds` block, if Mod+R is free:
+Inside your existing `binds` block:
 
 ```kdl
 Mod+R { spawn "/home/USER/.local/bin/hks-shell"; }
 ```
 
-Review existing blur and layer rules before including the fragment. Validate your Niri configuration. Other Wayland compositors need layer-shell and viewporter support; visuals and clipboard support differ. X11 is not supported.
+Review the included fragment before adding it. In particular, its global
+`blur` block affects other windows. If your configuration already defines
+global blur, merge the relevant settings rather than defining it twice.
+Remove conflicting forced blur/shadow rules for the
+`hks-shell-continuous` namespace: the client supplies the contour and draws
+its own exterior shadow. The legacy `hks-shell` namespace uses compositor
+rounding and shadow as a fallback.
 
-## Update and remove
+Validate your configuration before restarting or reloading Niri. Other
+Wayland compositors may not offer equivalent blur or clipboard behavior.
 
-```bash
-git pull --ff-only
-bash install.sh
-```
+## Appearance configuration
 
-Stop the old daemon (for example `pkill -TERM -u "$USER" -x hks-shell`, or `hks-shell-bin` on NixOS) and start the new version. Before uninstalling, remove the managed include/startup/bind references from your compositor config; otherwise it may refer to a missing file.
+The current defaults are maintained in [config/default.toml](config/default.toml).
+Edit your own file at `$XDG_CONFIG_HOME/hks-shell/config.toml` (default:
+`~/.config/hks-shell/config.toml`).
 
-```bash
-bash uninstall.sh
-```
-
-The user configuration and history are preserved. Compatibility wrapper `run.sh` delegates to the installed program.
-
-## Continuous-corner preview
-
-The new outer contour uses `[glass] corner_transition = 0.56` (V3). Existing
-configs are preserved: for the cleanest edge also set `edge_alpha_scale = 1.0`,
-`highlight_strength = 0.0`, and `edge_feather = 0.75`. Niri 26.04+ should
-advertise `ext-background-effect-v1`; the client requests its own blur region.
-Update the included Niri fragment to the installed version, and remove any
-inline forced blur or shadow rule matching the new `hks-shell-continuous`
-namespace. Without the protocol, the old circular Niri rule is the fallback.
-The custom path draws a client-side shadow; keep compositor shadow disabled.
-The included Niri fragment suggests weaker global blur (2 passes, offset 2.0).
-If you already have a global blur block in config.kdl, edit that block instead
-of adding a duplicate. Global blur settings affect other windows as well.
-
-Optional live settings under `[glass]` (defaults shown):
+Selected defaults:
 
 ```toml
+[launcher]
+width = 580
+vertical_anchor = 0.45
+
+[glass]
+tint = "#05050A"
+opacity = 0.30
+corner_radius = 27.0
+corner_transition = 1.0
+edge_feather = 0.75
+edge_alpha_scale = 1.0
+highlight_strength = 0.0
 outline_width = 0.9
 outline_opacity = 0.35
 outline_color = "#FFFFFF"
@@ -85,153 +110,89 @@ shadow_softness = 14.0
 shadow_offset_y = 4.0
 ```
 
-Radius and corner_transition changes tween over 180 ms on the custom path.
-The blur/input region still uses integer Wayland surface coordinates; some
-compositor-side stair-stepping can remain, especially at fractional scales.
+The outer glass uses continuous curvature and an independent outline and
+exterior shadow. Shadow softness is Gaussian sigma in logical pixels; the
+signed-distance shadow is an approximation, not a full convolution.
+Compositor blur and input regions still use integer surface coordinates.
+Native fractional scaling is supported; supersampling is not implemented.
+Existing configs retain their own values; changing a default in the
+repository does not overwrite your settings.
 
-Shadow softness is now Gaussian sigma in logical pixels (1–18); the tail
-fades to zero before the 96px transparent margin. The signed-distance Gaussian
-is a local approximation, not a full two-dimensional convolution. For an
-especially subtle shadow try opacity 0.12, softness 14, offset_y 3.
+## Runtime options
 
-The client shadow is masked strictly outside the glass contour, with greater
-intensity below the panel. It never contributes inside the silhouette.
-Keep Niri's shadow disabled for the continuous namespace.
+Pass environment variables to the daemon process itself, not just to a
+subsequent toggle command.
 
-## All launcher states
+| Variable | Behavior |
+| --- | --- |
+| `WGPU_BACKEND` | Vulkan by default; explicit override, e.g. `all` |
+| `HKS_LOW_MEMORY=0` | Restore upstream WGPU memory allocation hint; MemoryUsage is otherwise the default |
+| `HKS_FIXED_CANVAS=1` | Experimental fixed backing surface when client blur is supported |
+| `HKS_FRAME_CALLBACKS=1` | Experimental Wayland frame-callback pacing |
+| `HKS_PERSIST_GPU=1` | Retain renderer resources after hiding |
+| `HKS_GPU_PREWARM=1` | Prewarm GPU resources in daemon mode; implies persistence |
+| `HKS_PROFILE=1` | CPU wall-clock profiling and client frame intervals |
+| `HKS_GPU_PROFILE=1` | GPU timestamps where supported |
+| `HKS_MEMORY_PROFILE=1` | Memory/cache/index diagnostic counters |
 
-The outer V3 contour, independent outline, exterior-only shadow and
-client blur/input region are shared by the empty search bar, browse and search
-results (apps, files, clipboard, recent), no-results messages and calculator
-panels, including wrapped answers and animated resizing. The collapsed V3
-shape is unchanged at the default radius. Expanded panels retain the same
-corner extents (27px vertically, 39.26px horizontally at 25 / 0.56), but the
-curvature progressively eases into vertical straight sides as those grow.
-Both joins have zero endpoint curvature in the continuous model; the GPU and
-blur region use the same sampled curve. The shadow is calculated from the
-actual current displayed area on each frame, never from a mode or target
-height. Its configured softness/offset/opacity describe the compact reference;
-larger areas smoothly add up to 7px sigma and 2px offset, reducing opacity by
-up to 18%. It remains outside the contour, strongest below. Internal
-chips, row highlights and calculator card keep their existing separate style.
+Except for HKS_LOW_MEMORY, the HKS feature flags above are presence-based:
+unset them to disable; setting them to 0 does not disable them.
 
-The exterior shadow now follows the entire perimeter with continuous
-normal-dependent weighting (top 0.18, sides 0.42, bottom 1.0), retaining the
-size-dependent softness/opacity and strict zero shadow inside the glass.
-The outline uses disjoint inner/ring coverage and isotropic derivative AA.
-The results viewport keeps a 9px bottom inset; glyphon uses a matching safe
-rectangle for result text and icons. This is not a full curved glyph mask.
+Example of the measured Stage 5 development configuration:
 
-## Spotlight reference geometry
+```bash
+HKS_FIXED_CANVAS=1 HKS_FRAME_CALLBACKS=1 HKS_GPU_PREWARM=1 \
+  ~/.local/bin/hks-shell --daemon
+```
 
-Supersedes earlier fixed-extents V3 descriptions: `corner_radius = 25.0` is
-now the actual radius of the circular middle arc. `corner_transition = 0.56`
-uses the approved Spotlight HTML symmetric curvature ramps (0.45 * smoothing
-per end) when there is enough room. The compact panel fits the transition
-lengths to its height without anisotropic scaling. At 25 / 0.56 the expanded
-corner extends about 31.78 logical px in each direction including smoothing.
+These three options remain opt-in; the normal launcher path is unchanged.
+For profiling, also set the diagnostic variables above. See
+[scene architecture](docs/scene-architecture.md) for measurement limitations.
 
-## Fixed corners (current)
+## Update
 
-The symmetric Spotlight corner is now fitted once to the compact 55px search
-bar, then reused at every panel height. The requested arc radius is capped by
-27px minus up to 2px of smoothing room (25px at 56% smoothing). The longest
-symmetric HTML ramps within the requested smoothing and available extent are
-selected by bisection. No curve rebuild on resize; only config changes rebuild
-it. Previous adaptive-height descriptions are superseded. The shadow remains
-area-dependent. Surfaces unexpectedly smaller than the compact bar may still
-require defensive uniform corner scaling.
+```bash
+git pull --ff-only
+bash install.sh
+```
 
-The compact panel is now 56 logical px tall. Its centre is 28px and the
-fixed corner extent is at most 27.5px with the existing half-pixel inset.
-At 56% smoothing the maximum effective arc radius is 25.5px. The curve
-is still fixed across panel heights.
+Stop the old daemon and launch the new executable. For example, on a standard
+installation:
 
-## Current 56px geometry
+```bash
+pkill -TERM -u "$USER" -x hks-shell
+~/.local/bin/hks-shell --daemon
+```
 
-`corner_radius = 28.0` now denotes the full smoothed corner extent, not the
-radius of the middle circular arc. With `corner_transition = 0.56` the middle
-arc is approximately 22.02px. The full symmetric HTML transition is retained.
-The curve and size are fixed during panel resize; fractional-scale buffer
-rounding is accounted for once at curve creation. Existing configurations
-must set corner_radius to 28.0 explicitly. Earlier radius definitions are
-superseded.
+On NixOS the process may be named `hks-shell-bin`. If no daemon is running,
+pkill may return a nonzero exit status. Restart your compositor's startup
+command or run the daemon manually. The compatibility `run.sh` wrapper
+delegates to the installed program.
 
-## Current circular baseline
+## Uninstall
 
-The compact search bar is 54 logical px tall. Default corner_radius is 27.0
-and corner_transition is 0.0 (ordinary circular rounding, with pixel AA
-retained). Existing user configurations should set these values explicitly.
-This supersedes earlier compact-height and smoothing defaults.
+Remove the include, startup and keybind references from your compositor
+configuration before removing the files. Stop the running daemon separately.
 
-## Directional corner smoothing
+```bash
+bash uninstall.sh
+```
 
-Set `corner_transition = 0.56` to enable the horizontal curvature ramp.
-At the compact height of 54px the cap retains a circular middle arc and no
-vertical join ramp. As panel height grows, the vertical ramp smoothly grows
-from zero to the horizontal ramp over about 19 logical px of added height.
-The vertical corner extent is fixed; horizontal extent changes as the curve
-becomes symmetric. Setting transition to zero restores the circular baseline.
+User configuration and history are preserved. Build dependencies and the
+source checkout are not removed.
 
-## Current local side splice
+## Development
 
-Defaults: corner_radius = 27.0 and corner_transition = 0.64. The compact
-horizontal transition and circular arc radius are retained during expansion.
-Only the end of the circular arc is locally spliced into the vertical side;
-its horizontal extent stays fixed and the vertical extent grows slightly to
-accommodate the added transition. Previous whole-corner normalization is
-superseded.
+```bash
+cargo test --locked
+cargo build --release --locked
+```
 
-The local side splice now uses twice the previous angular budget. At 27px
-and 64% smoothing, the splice extends about 20.3 logical px along the side,
-with about 3.66px horizontal deficit. The compact contour is unchanged.
+On NixOS use the included nix-shell environment. The experimental
+`--scene-preview` mode opens a separate Wayland toplevel; it is not the
+settings UI.
 
-## Matched curvature ramps (current)
-
-Both joins now use the same smoothstep curvature law in physical arc-length
-units. The compact horizontal ramp and true circular radius are preserved;
-the vertical ramp grows smoothly with available height and matches the
-horizontal length at full expansion. A small horizontal extent increase is
-necessary to preserve the circle without a curvature overshoot. This replaces
-the quintic side splice. The configured 27px / 64% defaults are unchanged.
-
-## Logical coordinate migration (stage 3.1)
-
-RenderContext retains design dimensions separately from raster buffer sizes.
-The outer geometry and shader use logical dimensions, with independent
-actual x/y raster factors. Glyphon still uses its nominal uniform raster
-scale; full text/icon and per-axis padded blur alignment are follow-up work.
-No supersampling mode is enabled yet. Default corner_transition is 1.0.
-
-## Stage 3.2: shared raster transforms
-
-Text origins, caret layout and result clipping use logical coordinates and
-per-axis raster factors. Glyphon uses the vertical raster factor for its
-single glyph scale, so residual horizontal glyph-size differences from
-fractional buffer rounding are possible. Text viewport follows the intro
-transform. Blur uses independently converted x/y padding. No HiDPI yet.
-
-## Stage 3.3: scale regression tests
-
-Test the shared coordinate inverse and conservative blur regions with
-`cargo test --locked`. Coverage includes 1.0, 1.1, 1.2, 1.25, 1.5, 2.0,
-compact and expanded heights and intro transforms. Numerical model checks
-are not a replacement for compiling Rust or exercising the actual GPU and
-Wayland compositor. HiDPI remains disabled.
-
-## Visual regression rollback
-
-The stage 3.2 Glyphon text layout and animated viewport changes caused visual
-regressions on the actual compositor. Restore the previously approved glyph
-placement and viewport path verbatim, including the original physical anchor
-conventions. Keep the logical glass geometry and coordinate/blur tests for
-isolated verification. Do not enable supersampling before visual acceptance.
-
-## Native fractional text scaling: reference-anchor migration
-
-Keep the visually approved 1.2 text layout as the reference. Convert only
-legacy unscaled physical anchors into logical lengths (reference / 1.2),
-then apply the nominal current raster scale. Already-scaled positions,
-font metrics, icon geometry, animation viewport and glass are unchanged.
-This deliberately avoids height-dependent glyph scaling. Test at 1.2 first,
-then at 1.0, 1.4 and 1.6. No supersampling or dynamic scale change is included.
+For rendering history and the current performance checkpoint see
+[docs/scene-architecture.md](docs/scene-architecture.md). Earlier contour
+experiments are recorded in the Git history, including
+[the previous installation notes](https://github.com/HroftKopf/hks-shell/blob/5886dda2ac88017a5d81bd6e20bd256cf0555fdd/INSTALL.md).
