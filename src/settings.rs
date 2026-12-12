@@ -2,7 +2,8 @@
 //! Shared by the xdg-shell host and layout tests; no Wayland or GPU ownership.
 use crate::renderer::{hierarchy::{Label,LayerNode,Rect,SceneIcon},layout::horizontal_split,panels::Panel};
 
-pub const CORNER_RADIUS:f32=24.0;
+// Match the reference Niri window radius; shared with blur and input regions.
+pub const CORNER_RADIUS:f32=20.0;
 const MAX_GROUP_WIDTH:f32=680.0;
 const SIDEBAR:f32=200.0;
 const PADDING:f32=12.0;
@@ -378,7 +379,7 @@ mod tests{
             let [x,y,_,_]=position_rect(l.content,up).0;
             assert_eq!(hit([1800,800],Page::Launcher,[(x+5.0)as f64,(y+5.0)as f64],0.0),Some(expected));
         }
-        assert_eq!(CORNER_RADIUS,24.0);
+        assert_eq!(CORNER_RADIUS,20.0);
     }
     #[test]fn transparency_toggle_hit_and_removed_close(){
         let size=MINIMUM;let l=layout(size).unwrap();

@@ -617,3 +617,7 @@ retains Language and About, and uses clipped, wheel-scrollable rows with
 selection reveal on keyboard/history navigation. Spotlight contains the existing
 launcher controls. New system categories are explicit placeholders, not simulated
 system controls. The launcher Settings icon is a simple six-tooth vector gear.
+
+Settings outer panel radius is now 20 logical px, matching the reference Niri
+window radius. The shared constant also controls the blur and input regions.
+The continuous-corner curve and launcher geometry are unchanged.
