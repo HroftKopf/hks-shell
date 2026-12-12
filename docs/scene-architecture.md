@@ -250,3 +250,16 @@ The ordinary path still drops the renderer. Compare [gpu-lifetime] reuse
 milliseconds and Configure spans to the cold baseline. First opening remains
 cold; resident RAM/VRAM increases while hidden. Build and visual validation
 pending.
+
+## 5.9.1: startup GPU prewarm
+
+HKS_GPU_PREWARM=1 with --daemon initializes retained GPU resources before
+entering the event loop. A roleless, uncommitted wl_surface is used only for
+adapter/format compatibility; no swapchain configure, buffer attach, present,
+keyboard grab or visible window. The probe WGPU surface is dropped before
+its Wayland owner is destroyed. Prewarm implies persistent GPU resources;
+normal direct launch retains the previous lazy startup behavior. First
+visible open still configures a real surface with the actual fractional scale.
+Cold shader compilation or initial glyph uploads may still occur on first
+render. Compare startup prewarm and first reuse log lines. Build/runtime
+validation pending.

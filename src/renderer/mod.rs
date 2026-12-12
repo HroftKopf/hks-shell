@@ -443,6 +443,14 @@ impl Renderer {
         icon_cache: Rc<RefCell<IconCache>>,
         continuous: bool,
     ) -> Self {
+        Self::initialize(display_ptr,surface_ptr,width,height,render_scale,params,icon_cache,continuous,true)
+    }
+
+    pub fn prewarm(display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,params:GlassParams,icon_cache:Rc<RefCell<IconCache>>,continuous:bool)->Self {
+        Self::initialize(display_ptr,surface_ptr,width,height,1.0,params,icon_cache,continuous,false)
+    }
+
+    fn initialize(display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,render_scale:f32,params:GlassParams,icon_cache:Rc<RefCell<IconCache>>,continuous:bool,attach:bool)->Self {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
 
@@ -501,7 +509,7 @@ impl Renderer {
         config.format = format;
         config.alpha_mode = alpha_mode;
         config.present_mode = wgpu::PresentMode::Fifo;
-        surface.configure(&device, &config);
+        if attach {surface.configure(&device, &config);}
 
         // Text rendering setup (glyphon). Bundle Inter so the shell looks the
         // same regardless of what fonts the system has installed.
@@ -677,7 +685,7 @@ impl Renderer {
         let root_effect = composition::RootEffect::new(&device,format);
         let gpu_profile=gpu_profile::GpuProfile::new(&device,&queue);
         let mut renderer = Self {
-            surface:Some(surface),
+            surface:if attach {Some(surface)}else{None},
             instance,adapter,
             device,
             queue,

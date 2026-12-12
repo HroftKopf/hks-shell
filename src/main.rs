@@ -104,6 +104,12 @@ fn main() {
         .roundtrip(&mut app)
         .expect("initial Wayland roundtrip failed");
 
+    // Only the autostart daemon prewarms. A direct hotkey launch would simply
+    // move the cold cost earlier on the same critical path.
+    if start_hidden && std::env::var_os("HKS_GPU_PREWARM").is_some() {
+        app.prewarm_gpu(&connection,&queue_handle);
+    }
+
     // A bare launch is the hotkey press that started us: show immediately so the
     // first press opens the launcher rather than just spawning a hidden daemon.
     if !start_hidden {

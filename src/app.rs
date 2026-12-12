@@ -461,6 +461,23 @@ impl App {
         }
     }
 
+    /// Prewarm with an uncommitted, roleless surface. It never becomes a window.
+    pub fn prewarm_gpu(&mut self,connection:&Connection,qh:&QueueHandle<Self>) {
+        if self.ui.is_some() || self.parked_renderer.is_some() {return;}
+        let started=Instant::now();
+        let probe=self.compositor.create_surface(qh,());
+        let renderer=Renderer::prewarm(
+            connection.backend().display_ptr() as *mut c_void,
+            probe.id().as_ptr() as *mut c_void,
+            self.surface_width as u32,SURFACE_HEIGHT as u32,self.glass_params,self.icon_cache.clone(),
+            self.background_manager.is_some() && self.blur_supported,
+        );
+        // Renderer::prewarm drops the WGPU probe before returning.
+        probe.destroy();
+        self.parked_renderer=Some(renderer);
+        eprintln!("[gpu-lifetime] startup prewarm in {:.3} ms; no mapped window",started.elapsed().as_secs_f64()*1000.0);
+    }
+
     pub fn running(&self) -> bool {
         self.running
     }
@@ -621,7 +638,7 @@ impl App {
         self.held_key = None;
         self.intro_active = false;
         if let Some(mut ui) = self.ui.take() {
-            if std::env::var_os("HKS_PERSIST_GPU").is_some() {
+            if std::env::var_os("HKS_PERSIST_GPU").is_some() || std::env::var_os("HKS_GPU_PREWARM").is_some() {
                 if let Some(mut renderer)=ui.renderer.take(){
                     renderer.detach_surface();
                     self.parked_renderer=Some(renderer);
