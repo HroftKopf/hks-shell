@@ -1777,12 +1777,7 @@ impl App {
         };
 
         let (text, placeholder) = if self.query.is_empty() {
-            (match self.mode {
-                Mode::All=>"Search",
-                Mode::Apps=>"Search Apps",
-                Mode::Files=>"Search Files",
-                Mode::Clipboard=>"Search Clipboard",
-            }.to_string(), true)
+            ("Search".to_string(), true)
         } else {
             (self.query.clone(), false)
         };

@@ -62,8 +62,8 @@ pub struct IconCache {
     /// `RefCell` so `rasterize` can fill it behind a shared borrow (glyphon's
     /// callback only gives us `&self`).
     full: RefCell<BitmapCache>,
-    /// Faded variants keyed by (composed glyph id, w, h) — the full bitmap
-    /// scaled by the bucket's opacity, so a fade reuses one decode/rasterize.
+    /// Straight RGBA atlas variants keyed by (composed glyph id, w, h).
+    /// A fade reuses the filtered bitmap and scales alpha only.
     faded: RefCell<BitmapCache>,
 }
 
@@ -114,7 +114,7 @@ impl IconCache {
         Some(id)
     }
 
-    /// Full-alpha bitmap for a base icon at `w`x`h` (rasterized+cached once).
+    /// Full-alpha premultiplied bitmap for a base icon at `w`x`h` (rasterized+cached once).
     fn full_bitmap(&self, base: u16, w: u32, h: u32) -> Option<Vec<u8>> {
         let key = (base, w, h);
         if let Some(data) = self.full.borrow().get(&key) {
@@ -169,12 +169,9 @@ impl IconCache {
                 content_type: ContentType::Mask,
             });
         }
-        if bucket >= ALPHA_BUCKETS - 1 {
-            return Some(RasterizedCustomGlyph {
-                data: full,
-                content_type: ContentType::Color,
-            });
-        }
+        // resvg and our resize cache use premultiplied RGBA. Glyphon's
+        // color shader samples straight RGBA and uses ALPHA_BLENDING.
+        // Convert once at the atlas boundary, including the opaque bucket.
         let fkey = (raw, w, h);
         if let Some(data) = self.faded.borrow().get(&fkey) {
             return Some(RasterizedCustomGlyph {
@@ -183,12 +180,7 @@ impl IconCache {
             });
         }
         let alpha = bucket as f32 / (ALPHA_BUCKETS as f32 - 1.0);
-        // Premultiplied RGBA → scaling all four channels by `alpha` is a valid
-        // opacity multiply.
-        let data: Vec<u8> = full
-            .iter()
-            .map(|&c| (c as f32 * alpha).round() as u8)
-            .collect();
+        let data=straight_atlas_rgba(full,alpha);
         self.faded.borrow_mut().insert(fkey, &data, FADED_BUDGET);
         Some(RasterizedCustomGlyph {
             data,
@@ -316,8 +308,31 @@ pub fn resolve_icon(name: &str) -> Option<IconSource> {
     }
 }
 
-/// Rasterize one decoded source at `w`x`h` into premultiplied RGBA (glyphon
-/// `ContentType::Color`). Expensive for some SVGs — callers cache the result.
+/// Convert the premultiplied filtering representation to straight RGBA
+/// required by Glyphon's standard source-alpha blend. Fade affects alpha only.
+fn straight_atlas_rgba(mut data:Vec<u8>,opacity:f32)->Vec<u8>{
+    for px in data.chunks_exact_mut(4){
+        let a=px[3] as u32;
+        if a==0 {px.fill(0);continue;}
+        for c in &mut px[..3] {*c=((u32::from(*c)*255+a/2)/a).min(255) as u8;}
+        px[3]=(a as f32*opacity.clamp(0.0,1.0)).round() as u8;
+    }
+    data
+}
+
+#[cfg(test)]
+mod atlas_color_tests{
+    use super::*;
+    #[test] fn no_double_alpha_at_color_edges(){
+        assert_eq!(straight_atlas_rgba(vec![128,64,0,128],1.0),vec![255,128,0,128]);
+        assert_eq!(straight_atlas_rgba(vec![128,64,0,128],0.5),vec![255,128,0,64]);
+        assert_eq!(straight_atlas_rgba(vec![0,0,0,0],1.0),vec![0,0,0,0]);
+        assert_eq!(straight_atlas_rgba(vec![23,100,240,255],1.0),vec![23,100,240,255]);
+    }
+}
+
+/// Rasterize one decoded source at `w`x`h` into premultiplied RGBA for
+/// filtering and caching. Conversion to straight RGBA happens at upload.
 fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
     let data = match source {
         IconSource::Svg(tree) => {

@@ -573,7 +573,11 @@ impl Renderer {
         let swash_cache = SwashCache::new();
         let glyphon_cache = GlyphonCache::new(&device);
         let viewport = Viewport::new(&device, &glyphon_cache);
-        let mut text_atlas = TextAtlas::new(&device, &queue, &glyphon_cache, format);
+        // The glass shader writes display-encoded RGB into a plain UNORM
+        // target. Match that convention instead of converting glyph colors
+        // to linear RGB a second time. An sRGB fallback target needs Accurate.
+        let color_mode=if format.is_srgb(){glyphon::ColorMode::Accurate}else{glyphon::ColorMode::Web};
+        let mut text_atlas = TextAtlas::with_color_mode(&device, &queue, &glyphon_cache, format,color_mode);
         let text_renderer = TextRenderer::new(
             &mut text_atlas,
             &device,
