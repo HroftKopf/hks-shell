@@ -27,13 +27,25 @@ interface, continuous-corner geometry, and a resident daemon for quick access.
 
 ## Screenshots
 
-Screenshots of the launcher: idle search, application browsing, inline calculator
-and directory-scoped file search.
+The search bar above shows the compact launcher. The screenshots below show
+its animated mode selector, application browsing and inline calculator.
+
+### Mode selector
 
 <p align="center">
-  <img src="docs/launcher-results.webp" width="760" alt="Application browsing in Apps mode">
-  <img src="docs/calculator.webp" width="760" alt="Inline calculator">
-  <img src="docs/files-scope.webp" width="760" alt="Directory-scoped file search">
+  <img src="docs/mode-selector.webp" width="760" alt="Compact search bar with Apps, Files and Clipboard mode buttons">
+</p>
+
+### Application browsing
+
+<p align="center">
+  <img src="docs/launcher-results.webp" width="760" alt="Application list in Apps mode, with recent apps and a highlighted result">
+</p>
+
+### Inline calculator
+
+<p align="center">
+  <img src="docs/calculator.webp" width="760" alt="Inline calculator with expression, result and copy action">
 </p>
 
 ## Installation
