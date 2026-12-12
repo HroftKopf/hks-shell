@@ -474,3 +474,17 @@ animation tracks are unchanged, and the expanded-panel AA path is retained.
 No extra textures or GPU passes. The compositor blur region remains integer
 rectangles; its boundary may still differ from the fractional GPU coverage.
 Native GPU timing and visual validation remain pending.
+
+### Shared curvature transitions
+
+The existing support-plane curvature-ramp geometry is now the source of
+compact search silhouettes too. `geometry::smoothing` shares the curvature
+integral, independently bounded ramp lengths and a C2 deformation envelope.
+`Curve::horizontal_section` inverts the same support planes for the sampled
+morph, including the compositor mask. The right cap stretches along this
+profile with an additional locally blended Bezier tip; the left cap retains
+the common contour. The current corner_transition and radius are reused;
+no second config knob. The old 0.5px horizontal inset of the continuous
+panel now also applies to the compact bar. Droplet chain, timing and GPU
+coverage path are unchanged. Other internal shader plates still use their
+existing geometry; they are not yet migrated to the shared contour.

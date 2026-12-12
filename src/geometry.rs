@@ -1,6 +1,7 @@
 //! One outline for the GPU material and compositor blur. Based on the
 //! approved Spotlight HTML: symmetric curvature ramps with a true circular
 //! middle arc. Normalize isotropically, preserving the configured arc radius.
+pub(crate) mod smoothing;
 pub const PLANES: usize = 128;
 /// Transparent margin for client-side shadow, in logical pixels.
 // Dynamic shadow: 3.25 * maximum sigma (25) + maximum offset (7) < 96.
@@ -74,12 +75,12 @@ impl Curve {
         // All lengths below are expressed in units of the true arc radius.
         // Match horizontal and vertical ramp lengths at full expansion.
         let t=(f64::from(available)/(r*horizontal).max(1e-9)).clamp(0.0,1.0);
-        let vertical=horizontal*t*t*(3.0-2.0*t);
+        let vertical=smoothing::fit_length(horizontal*t*t*(3.0-2.0*t),f64::from(available)/r);
         if vertical<1e-8 {return base;}
-        let total=std::f64::consts::FRAC_PI_2+(horizontal+vertical)*0.5;
-        // The original integrator accepts fractions of total arclength.
-        // Rescale the fractions, NOT the physical radius or ramp lengths.
-        let mut curve=Self::integrate(horizontal/total,vertical/total);
+        // Both normal panels and sampled morph profiles use these same
+        // curvature ramps. The short side is independently constrained.
+        let (f,g)=smoothing::quarter_fractions(1.0,horizontal,vertical);
+        let mut curve=Self::integrate(f,g);
         curve.corner_extent=(r*f64::from(curve.extent_per_radius)) as f32;
         // The vertical extension is bounded by the vertical ramp length,
         // which is no greater than the available side length.
@@ -93,10 +94,10 @@ impl Curve {
             let t = (i as f64 + 0.5) / STEPS as f64;
             let area = if t < f {
                 let z = t / f;
-                f * (z*z*z - 0.5*z*z*z*z)
+                f * smoothing::ramp_integral(z)
             } else if g > 0.0 && t > 1.0-g {
                 let z = (1.0-t)/g;
-                1.0-(f+g)/2.0-g*(z*z*z-0.5*z*z*z*z)
+                1.0-(f+g)/2.0-g*smoothing::ramp_integral(z)
             } else {
                 t - f/2.0
             };
@@ -137,6 +138,15 @@ impl Curve {
         let hh = (height*0.5).max(0.5);
         let r = self.corner_extent.min(hh).min(hw/self.span);
         (hw,hh,r)
+    }
+
+    /// Evaluate the SAME convex contour as the shader, as a signed
+    /// squared-height profile. This is the inverse of extent(): instead
+    /// of solving each support plane for x, solve it for y.
+    /// Use the nominal bounds (no legacy half-pixel inset) if requested.
+    pub(crate) fn horizontal_section(&self,width:f32,height:f32)->HorizontalSection<'_>{
+        let (hw,hh,r)=self.panel(width,height,0.0);
+        HorizontalSection{curve:self,center:width*0.5,hw,hh,r}
     }
 
     /// Rightmost extent at an absolute y from panel centre. Intersect the same
@@ -208,9 +218,54 @@ impl Curve {
     }
 }
 
+/// Shared profile adapter for any symmetric continuous-corner panel.
+/// Its geometry is independent of raster density and can feed a shader,
+/// hit mask, or another contour operation.
+pub(crate) struct HorizontalSection<'a>{
+    curve:&'a Curve,
+    center:f32,
+    hw:f32,
+    hh:f32,
+    r:f32,
+}
+impl HorizontalSection<'_>{
+    pub(crate) fn right(&self)->f32{self.center+self.hw}
+    pub(crate) fn shoulder(&self)->f32{self.right()-self.curve.span*self.r}
+    pub(crate) fn field(&self,x:f32)->f32{
+        let px=(x-self.center).abs();
+        if px>=self.hw{
+            return -2.0*self.hh*(px-self.hw);
+        }
+        let qx=px-self.hw+self.curve.span*self.r;
+        if qx<=0.0{return self.hh*self.hh;}
+        let mut qy=self.r;
+        for &[nx,ny,b,_] in &self.curve.planes{
+            if ny>1e-8{qy=qy.min((b*self.r-nx*qx)/ny);}
+        }
+        let y=(self.hh-self.r+qy.max(0.0)).clamp(0.0,self.hh);
+        y*y
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn horizontal_section_matches_panel_support_planes(){
+        for strength in [0.0,0.56,1.0]{
+            let c=Curve::for_height(strength,27.0,54.0);
+            let section=c.horizontal_section(580.0,54.0);
+            let (hw,hh,r)=c.panel(580.0,54.0,27.0);
+            for j in 1..100{
+                let y=hh*j as f32/100.0;
+                let x=c.extent(hw,hh,r,y);
+                let actual=section.field(290.0+x).sqrt();
+                assert!((actual-y).abs()<0.03,"{strength} {y} {actual}");
+            }
+            assert_eq!(section.field(290.0),729.0);
+            assert!(section.field(580.0)<0.0);
+        }
+    }
     #[test]
     fn compact_has_horizontal_ramp_and_expanded_has_both() {
         let c=Curve::fixed(0.56,27.0);

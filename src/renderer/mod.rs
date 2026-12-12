@@ -262,7 +262,7 @@ impl Uniforms {
             effects: layer.effects,
             margin: layer.margin,
             planes: curve.planes,
-            mode_profile: if lh<=BAR_H+0.01 {mode_selector::profile(lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
+            mode_profile: if lh<=BAR_H+0.01 {mode_selector::profile(curve,lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
             mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw,1.0,0)],
         }
     }
@@ -1265,7 +1265,7 @@ impl Renderer {
         if let Some(height)=self.visual_height {
             uniforms.resolution[1]=height;
             if height<=BAR_H+0.01 && self.context.logical.1 as f32>BAR_H+0.01 {
-                uniforms.mode_profile=mode_selector::profile(uniforms.resolution[0],self.mode_stretch);
+                uniforms.mode_profile=mode_selector::profile(&self.curve,uniforms.resolution[0],self.mode_stretch);
             }
             let (hw,hh,rr)=self.curve.panel(self.context.logical.0 as f32,height,self.params.radius);
             uniforms.panel[0]=hw;uniforms.panel[1]=hh;uniforms.panel[2]=rr;

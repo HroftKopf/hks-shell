@@ -1,6 +1,6 @@
 //! Shared liquid mode-selector geometry in logical pixels.
 //! Keep the constants and distance law in glass.wgsl in sync.
-use crate::geometry::Curve;
+use crate::geometry::{Curve,HorizontalSection,smoothing};
 pub const HEIGHT: f32 = 54.0;
 pub const DURATION: f32 = 0.490;
 // Opt-in diagnostic only: freeze the morph at a reproducible phase.
@@ -121,9 +121,6 @@ const N:usize=PROFILE_VECS*4;
 const PAD:f32=20.0;
 pub type PackedProfile=[[f32;4];PROFILE_VECS];
 
-fn capsule(x:f32,w:f32)->f32 {
-    729.0-(27.0-x).max(x-(w-27.0)).max(0.0).powi(2)
-}
 // Explicit cubic Bezier contour, parameterized by x. The two cap
 // segments have vertical tangents at the tip and horizontal tangents
 // at the shoulder. Interior shoulders and valleys share tangents.
@@ -151,31 +148,25 @@ fn cap_field(x:f32,c:f32,extent:f32,r:f32,left:bool)->f32{
         [r,r,r*0.24,0.0]);
     y*y
 }
-// The search field is the other half of the liquid separation: only
-// its right end is pulled towards the emerging chain. Keep the left
-// cap and the 54px straight section intact. At rest use the exact
-// original capsule, so there is no permanent shape change.
-fn search_field(x:f32,w:f32,p:f32)->f32{
+// The stationary part uses the shared continuous-corner profile.
+// Warp only the right cap during extraction. The C2 envelope suppresses
+// the Bezier contribution at the straight-to-curve join.
+fn search_field(x:f32,base:&HorizontalSection<'_>,p:f32)->f32{
     let pull=smooth(0.13,0.36,p)*(1.0-smooth(0.48,0.76,p));
-    if pull<=0.0{return capsule(x,w);}
-    let shoulder=w-27.0-6.0*pull;
-    if x<=shoulder{return capsule(x,w);}
-    let extent=27.0+10.0*pull;
-    let q=x-shoulder;
-    let round=729.0*(1.0-(q/extent).powi(2));
-    // Horizontal tangent at the shoulder and vertical tangent at the
-    // nose. Continue the signed squared-height field with its limiting
-    // slope outside the nose, rather than introducing a hard clip.
-    let control=0.52;
+    if pull<=0.0{return base.field(x);}
+    let start=base.shoulder();
+    if x<=start{return base.field(x);}
+    let original=(base.right()-start).max(0.01);
+    let extent=original+4.0*pull;
+    let q=x-start;
+    let original_x=start+q*original/extent;
+    let curved=base.field(original_x);
+    if q>=extent{return curved;}
     let tip_y=27.0*0.36;
-    let pointed=if q>=extent{
-        -3.0*tip_y*tip_y/(extent*(1.0-control))*(q-extent)
-    }else{
-        let y=bezier_height(q,[0.0,extent*control,extent,extent],
-            [27.0,27.0,tip_y,0.0]);
-        y*y
-    };
-    round+(pointed-round)*pull
+    let y=bezier_height(q,[0.0,extent*0.52,extent,extent],
+        [27.0,27.0,tip_y,0.0]);
+    let blend=pull*smoothing::smoother(q/(extent*0.60));
+    curved+(y*y-curved)*blend
 }
 fn shoulder(x:f32,a:f32,b:f32,ra:f32,rb:f32,valley:f32)->f32{
     let mid=a+(b-a)*0.47;
@@ -212,10 +203,12 @@ fn smax(a:f32,b:f32,k:f32)->f32 {
     let h=(k-(a-b).abs()).max(0.0)/k;
     a.max(b)+h*h*k*0.25
 }
-pub fn profile(w:f32,p:f32)->PackedProfile {
+pub fn profile(curve:&Curve,w:f32,p:f32)->PackedProfile {
     let p=if p>0.0 && p<1.0 {debug_phase().unwrap_or(p)} else {p};
     let step=(w+2.0*PAD)/(N-1) as f32;
     let width=main_width(w,p);
+    let full=curve.horizontal_section(w,HEIGHT);
+    let bar=curve.horizontal_section(width,HEIGHT);
     let cs=[center(w,p,0),center(w,p,1),center(w,p,2)];
     let ry=[radius_y(p,0),radius_y(p,1),radius_y(p,2)];
     let rx=[0,1,2].map(|i|radius_x(w,p,i).max(0.01));
@@ -225,13 +218,14 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
     for (j,v) in raw.iter_mut().enumerate(){
         let x=j as f32*step-PAD;
         let chain=chain_field(x,cs,ry,rx,p);
-        let mut h=smax(search_field(x,width,p),chain,link);
+        let mut h=smax(search_field(x,&bar,p),chain,link);
         // Smooth upper saturation, identical to V14. No hard Y intersection.
-        if h>675.0 {
+        let panel=search_field(x,&bar,p);
+        if h>675.0 && h>panel {
             let q=((h-675.0)/54.0).clamp(0.0,1.0);
-            h=675.0+54.0*(q+q*q-q*q*q);
+            h=(675.0+54.0*(q+q*q-q*q*q)).max(panel);
         }
-        *v=((1.0-m)*capsule(x,w)+m*h).min(729.0);
+        *v=((1.0-m)*full.field(x)+m*h).min(729.0);
     }
     // V14 sigma: 0.7 logical px at maximum (2.8 supersampled pixels).
     let sigma=0.9*(std::f32::consts::PI*p).sin().powi(2)/step;
@@ -261,10 +255,10 @@ fn sample(profile:&PackedProfile,w:f32,x:f32)->f32{
 // Conservative per-column region. Check both pixel edges and every intervening
 // profile knot; linear interpolation cannot hide a smaller interior value.
 // Merge adjacent columns with identical y/height into one protocol rectangle.
-pub fn region(_curve:&Curve,w:f32,p:f32,dest:(i32,i32),scale:(f32,f32),center_xy:[f32;2])->Vec<[i32;4]>{
+pub fn region(curve:&Curve,w:f32,p:f32,dest:(i32,i32),scale:(f32,f32),center_xy:[f32;2])->Vec<[i32;4]>{
     let (dw,dh)=dest;let (sx,sy)=scale;let [cx,cy]=center_xy;
     if dw<=0||dh<=0||w<=0.0||sx<=0.0||sy<=0.0{return Vec::new();}
-    let prof=profile(w,p);
+    let prof=profile(curve,w,p);
     let step=(w+2.0*PAD)/(N-1) as f32;
     let mut out:Vec<[i32;4]>=Vec::new();
     let left=(cx-(w*0.5+PAD)*sx).floor().max(0.0) as i32;
@@ -294,30 +288,34 @@ mod tests{
     #[test] fn explicit_chain_retains_necks_before_release(){
         let w=580.0;
         for p in [0.40,0.48,0.52] {
-            let f=profile(w,p);
+            let f=profile(&Curve::for_height(1.0,27.0,HEIGHT),w,p);
             for i in 0..2 {
                 let x=(center(w,p,i)+center(w,p,i+1))*0.5;
                 assert!(sample(&f,w,x)>100.0,"neck {i} at {p}");
             }
         }
-        let f=profile(w,1.0);
+        let f=profile(&Curve::for_height(1.0,27.0,HEIGHT),w,1.0);
         for x in [460.0,522.0] {assert!(sample(&f,w,x)<0.0);}
     }
     #[test] fn search_cap_pulls_toward_chain_and_recovers(){
+        let curve=Curve::for_height(1.0,27.0,HEIGHT);
         let w=394.0;
+        let bar=curve.horizontal_section(w,HEIGHT);
         for x in [-2.0,0.0,20.0,100.0,w-27.0,w,w+4.0]{
-            assert_eq!(search_field(x,w,0.0),capsule(x,w));
-            assert_eq!(search_field(x,w,1.0),capsule(x,w));
+            assert_eq!(search_field(x,&bar,0.0),bar.field(x));
+            assert_eq!(search_field(x,&bar,1.0),bar.field(x));
         }
         let p=0.45;
-        assert_eq!(search_field(100.0,w,p),729.0);
-        assert!(search_field(w+2.0,w,p)>0.0);
-        assert!(search_field(w+5.0,w,p)<0.0);
-        // Keep the tip rounded, but pull the shoulder inward.
-        assert!(search_field(w-18.0,w,p)<capsule(w-18.0,w));
+        assert_eq!(search_field(100.0,&bar,p),729.0);
+        assert!(search_field(w+2.0,&bar,p)>0.0);
+        assert!(search_field(w+5.0,&bar,p)<0.0);
         for j in 0..=200{
             let x=w-50.0+j as f32*0.3;
-            assert!(search_field(x,w,p)<=729.001);
+            assert!(search_field(x,&bar,p)<=729.001);
+        }
+        // The opposite cap remains exactly the shared contour.
+        for x in [0.0,5.0,10.0,20.0,30.0]{
+            assert_eq!(search_field(x,&bar,p),bar.field(x));
         }
     }
     #[test] fn bezier_chain_has_shallow_valleys(){
@@ -349,11 +347,11 @@ mod tests{
         assert_eq!(radius_y(0.0,2),17.0);
         for i in 0..=132{
             let p=i as f32/132.0;
-            let f=profile(w,p);
+            let f=profile(&Curve::for_height(1.0,27.0,HEIGHT),w,p);
             assert!(f.iter().flatten().all(|v|v.is_finite()&&*v<=729.0));
             assert!((sample(&f,w,100.0)-729.0).abs()<0.001);
         }
-        let f=profile(w,1.0);
+        let f=profile(&Curve::for_height(1.0,27.0,HEIGHT),w,1.0);
         for x in [398.0,460.0,522.0]{assert!(sample(&f,w,x)<0.0);}
     }
     #[test] fn mask_excludes_detached_gaps_at_fractional_scale(){
