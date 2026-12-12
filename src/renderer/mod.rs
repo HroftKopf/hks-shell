@@ -1859,6 +1859,7 @@ impl Renderer {
                 sx,sy,rim,[clip_left,clip_top,clip_right,clip_bottom])
         };
         let merge_input_right=self.mode_input_right(self.panel_px.0 as f32/self.render_scale);
+        let merge_alpha=self.merge_content_alpha();
         self.text_renderer
             .prepare_with_custom(
                 &self.device,
@@ -1997,7 +1998,7 @@ impl Renderer {
                             default_color: Palette::color(
                                 palette.on_accent,
                                 ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
-                                    * self.row_alpha(self.selected))
+                                    * (reveal_alpha(self.reveal_t,self.selected)*merge_alpha))
                                     as u8,
                             ),
                         }));
@@ -2028,7 +2029,7 @@ impl Renderer {
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(Palette::color(palette.secondary,(225.0*self.merge_content_alpha()) as u8)),
+                            default_color: fade(Palette::color(palette.secondary,(225.0*merge_alpha) as u8)),
                         }));
                         // Big calculator answer over the first row (empty otherwise).
                     areas.push(GlyphCommand::Text(TextLayer {
@@ -2042,7 +2043,7 @@ impl Renderer {
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(Palette::color(palette.foreground,(255.0*self.merge_content_alpha()) as u8)),
+                            default_color: fade(Palette::color(palette.foreground,(255.0*merge_alpha) as u8)),
                         }));
                         // Copy glyph is part of the existing glyph batch.
                     if let Some(ref glyph) = copy_glyph {
@@ -2079,7 +2080,7 @@ impl Renderer {
                     // alpha so the list appears one row at a time. (Icons fade
                     // via their glyph id; tiles + selection fade in the shader.)
                     for i in 0..self.n_rows {
-                        let a = self.row_alpha(i);
+                        let a = (reveal_alpha(self.reveal_t,i)*merge_alpha);
                         let band_start=RESULTS_TOP*self.render_scale-scroll_shift+i as f32*row_adv+row_gap_before(i,section)*self.render_scale;
                         let band_bot=((band_start+row_adv).ceil() as i32).min(clip_bottom);
                         let top=(band_start.floor() as i32).max(clip_top);

@@ -1065,7 +1065,7 @@ impl App {
         }
     }
 
-    fn mode_chooser_active(&self)->bool { self.mode_to>0.0 || self.mode_pos>0.0 }
+    fn mode_chooser_active(&self)->bool { self.mode_merging || self.mode_to>0.0 || self.mode_pos>0.0 }
 
     pub fn mode_animating(&self)->bool {self.mode_merging || (self.mode_pos-self.mode_to).abs()>0.00001}
 
@@ -1104,9 +1104,12 @@ impl App {
                     self.collapsing=false;
                     self.scroll_px=0.0;self.scroll_target=0.0;
                     self.scroll_end_pinned=false;
-                }else if std::mem::take(&mut self.merge_query_dirty){
-                    self.on_query_changed();
-                    return;
+                }else{
+                    self.chooser_resume=false;
+                    if std::mem::take(&mut self.merge_query_dirty){
+                        self.on_query_changed();
+                        return;
+                    }
                 }
                 self.refresh();
             }
@@ -1473,7 +1476,7 @@ impl App {
     /// isn't the calculator card. Refreshes only when the hovered row changes.
     fn update_hovered_row(&mut self, pos: Option<(f32, f32)>) {
         let new_hover = pos.and_then(|(dx, dy)| {
-            if self.scrollbar_drag.is_some() || self.over_scrollbar(dx,dy) || dy < BAR_H {
+            if self.mode_merging || self.scrollbar_drag.is_some() || self.over_scrollbar(dx,dy) || dy < BAR_H {
                 return None;
             }
             let idx=row_at(dy-RESULTS_TOP+self.scroll_px,self.browse_separator())?;
