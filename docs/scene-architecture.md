@@ -589,3 +589,10 @@ are implemented. General can open an existing TOML config via xdg-open; other
 pages display current values read-only. No settings are silently persisted and
 no new runtime dependencies are introduced. The launcher daemon and its surface
 lifecycle are unchanged. Native build and visual tests are pending.
+
+Settings layout v2: 820x560 initial, 680x420 minimum, fixed 200 px sidebar,
+compact category rows with bundled colored symbols, separate glass panes,
+compact section groups with inline values, and bounded Back/Forward history.
+The close control lives at the top left. Configuration remains read-only in
+this preview except for opening the existing TOML in an external editor.
+No inert search field or nonfunctional appearance selectors are displayed.

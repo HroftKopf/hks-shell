@@ -7,7 +7,13 @@ const PADDING:f32=12.0;
 const GAP:f32=12.0;
 const FG:[u8;4]=[34,48,57,255];
 const SECONDARY:[u8;4]=[75,94,105,255];
+const MUTED:[u8;4]=[125,139,145,255];
 const ACCENT:[f32;4]=[57.0/255.0,111.0/255.0,200.0/255.0,1.0];
+const ACCENT_TEXT:[u8;4]=[40,97,187,255];
+const GROUP_FILL:[f32;4]=[1.0,1.0,1.0,0.38];
+const ROW_H:f32=36.0;
+const HISTORY_MAX:usize=64;
+pub const INITIAL:[u32;2]=[820,560];
 pub const MINIMUM:[u32;2]=[680,420];
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -15,20 +21,22 @@ pub enum Page {General,Launcher,Appearance,Language,About}
 const PAGES:[Page;5]=[Page::General,Page::Launcher,Page::Appearance,Page::Language,Page::About];
 impl Page {
     fn title(self)->&'static str {match self{Self::General=>"General",Self::Launcher=>"Launcher",Self::Appearance=>"Appearance",Self::Language=>"Language",Self::About=>"About"}}
-    fn icon(self)->&'static str {match self{Self::General=>"preferences-system",Self::Launcher=>"system-search",Self::Appearance=>"preferences-desktop-theme",Self::Language=>"preferences-desktop-locale",Self::About=>"help-about"}}
+    fn icon(self)->&'static str {match self{Self::General=>"filetype:settings-general",Self::Launcher=>"filetype:settings-launcher",Self::Appearance=>"filetype:settings-appearance",Self::Language=>"filetype:settings-language",Self::About=>"filetype:settings-about"}}
     fn next(self,back:bool)->Self{let i=PAGES.iter().position(|p|*p==self).unwrap_or(0);PAGES[(i+if back{PAGES.len()-1}else{1})%PAGES.len()]}
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Close,OpenConfig}
+enum Hit {Category(Page),Close,Back,Forward,OpenConfig}
 pub struct Settings {
     page:Page,
+    history:Vec<Page>,
+    history_index:usize,
     hover:Option<Hit>,
     status:Option<String>,
     config:crate::config::Config,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,hover:None,status:None,config:crate::config::Config::load()}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,hover:None,status:None,config:crate::config::Config::load()}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -43,31 +51,67 @@ fn contains(rect:Rect,p:[f64;2])->bool{
 }
 fn category_rows(side:Rect)->Vec<Rect>{
     let [x,y,w,h]=side.0;
-    vertical_rows(Rect([x,y+60.0,w,h-60.0]),10.0,38.0,5.0,PAGES.len())
+    vertical_rows(Rect([x,y+64.0,w,h-64.0]),10.0,32.0,3.0,PAGES.len())
 }
-fn close_rect(content:Rect)->Rect{
-    let [x,y,w,_]=content.0;Rect([x+w-48.0,y+14.0,34.0,34.0])
+fn close_rect(side:Rect)->Rect{
+    let [x,y,_,_]=side.0;Rect([x+17.0,y+17.0,14.0,14.0])
+}
+fn nav_rect(content:Rect,forward:bool)->Rect{
+    let [x,y,_,_]=content.0;
+    Rect([x+16.0+if forward{30.0}else{0.0},y+12.0,30.0,32.0])
+}
+fn group_rect(content:Rect,top:f32,count:usize)->Rect{
+    let [x,y,w,_]=content.0;Rect([x+16.0,y+top+23.0,w-32.0,ROW_H*count as f32])
 }
 fn config_rect(content:Rect)->Rect{
-    let [x,y,_,_]=content.0;Rect([x+22.0,y+228.0,176.0,38.0])
+    group_rect(content,167.0,1)
 }
 fn hit(size:[u32;2],page:Page,p:[f64;2])->Option<Hit>{
     let l=layout(size)?;
-    if contains(close_rect(l.content),p){return Some(Hit::Close);}
+    if contains(close_rect(l.sidebar),p){return Some(Hit::Close);}
+    if contains(nav_rect(l.content,false),p){return Some(Hit::Back);}
+    if contains(nav_rect(l.content,true),p){return Some(Hit::Forward);}
     if page==Page::General && contains(config_rect(l.content),p){return Some(Hit::OpenConfig);}
     category_rows(l.sidebar).into_iter().zip(PAGES).find_map(|(r,page)|contains(r,p).then_some(Hit::Category(page)))
 }
 impl Settings {
+    fn can_back(&self)->bool{self.history_index>0}
+    fn can_forward(&self)->bool{self.history_index+1<self.history.len()}
+    fn active_hit(&self,size:[u32;2],p:[f64;2])->Option<Hit>{
+        hit(size,self.page,p).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),_=>true})
+    }
+    fn show_page(&mut self,page:Page){
+        self.page=page;
+        self.hover=None;
+        self.status=None;
+        self.config=crate::config::Config::load();
+    }
+    fn select(&mut self,page:Page){
+        if page==self.page{return;}
+        self.history.truncate(self.history_index+1);
+        self.history.push(page);
+        if self.history.len()>HISTORY_MAX{self.history.remove(0);}
+        self.history_index=self.history.len()-1;
+        self.show_page(page);
+    }
+    fn travel(&mut self,forward:bool){
+        if forward && self.can_forward(){self.history_index+=1;}
+        else if !forward && self.can_back(){self.history_index-=1;}
+        else{return;}
+        let page=self.history[self.history_index];self.show_page(page);
+    }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
-        let next=p.and_then(|p|hit(size,self.page,p));let changed=next!=self.hover;self.hover=next;changed
+        let next=p.and_then(|p|self.active_hit(size,p));let changed=next!=self.hover;self.hover=next;changed
     }
     pub fn clickable(&self)->bool {self.hover.is_some()}
-    pub fn navigate(&mut self,back:bool){self.page=self.page.next(back);self.hover=None;self.status=None;}
+    pub fn navigate(&mut self,back:bool){self.select(self.page.next(back));}
     /// Returns true only for the close action.
     pub fn activate(&mut self,size:[u32;2],p:[f64;2])->bool{
-        match hit(size,self.page,p){
+        match self.active_hit(size,p){
             Some(Hit::Close)=>return true,
-            Some(Hit::Category(page))=>{self.page=page;self.status=None;self.config=crate::config::Config::load();}
+            Some(Hit::Category(page))=>self.select(page),
+            Some(Hit::Back)=>self.travel(false),
+            Some(Hit::Forward)=>self.travel(true),
             Some(Hit::OpenConfig)=>self.open_config(),
             None=>{}
         }
@@ -84,67 +128,94 @@ impl Settings {
 
     pub fn scene(&self,size:[u32;2],blur:bool)->LayerNode{
         let Some(l)=layout(size) else{return LayerNode::default();};
-        let alpha=if blur{0.82}else{1.0};
-        let mut sidebar=glass(l.sidebar,alpha);
+        let mut sidebar=glass(l.sidebar,if blur{0.80}else{1.0});
         let [sx,sy,sw,_]=l.sidebar.0;
-        sidebar.children.push(label([sx+20.0,sy+19.0,sw-40.0,32.0],"Settings",21.0,FG));
+        let close=close_rect(l.sidebar);
+        sidebar.children.push(LayerNode{panel:Some(plate(close,7.0,if self.hover==Some(Hit::Close){[0.87,0.19,0.22,1.0]}else{[0.96,0.34,0.35,1.0]})),..Default::default()});
+        if self.hover==Some(Hit::Close){
+            let [x,y,_,_]=close.0;
+            sidebar.children.push(label([x+3.0,y-1.0,13.0,18.0],"×",11.0,[100,24,24,255]));
+        }
+        sidebar.children.push(label([sx+41.0,sy+13.0,sw-52.0,25.0],"Settings",16.0,FG));
+        sidebar.children.push(label([sx+19.0,sy+49.0,sw-38.0,18.0],"Categories",11.0,SECONDARY));
         for (r,page) in category_rows(l.sidebar).into_iter().zip(PAGES){
             let selected=page==self.page;
             let [x,y,w,h]=r.0;
             let mut item=LayerNode::default();
             if selected || self.hover==Some(Hit::Category(page)){
-                item.panel=Some(plate(r,12.0,if selected{ACCENT}else{[0.28,0.34,0.39,0.12]}));
+                item.panel=Some(plate(r,8.0,if selected{ACCENT}else{[0.28,0.34,0.39,0.10]}));
             }
-            item.children.push(LayerNode{icon:Some(SceneIcon{name:page.icon().into(),rect:Rect([x+10.0,y+9.0,20.0,20.0]),opacity:1.0}),..Default::default()});
-            item.children.push(label([x+39.0,y+9.0,w-46.0,h-8.0],page.title(),15.0,if selected{[255;4]}else{FG}));
+            item.children.push(LayerNode{icon:Some(SceneIcon{name:page.icon().into(),rect:Rect([x+8.0,y+5.0,22.0,22.0]),opacity:1.0}),..Default::default()});
+            item.children.push(label([x+38.0,y+7.0,w-44.0,h-4.0],page.title(),14.0,if selected{[255;4]}else{FG}));
             sidebar.children.push(item);
         }
-        let mut content=glass(l.content,alpha);
-        let [x,y,w,h]=l.content.0;
-        content.children.push(label([x+22.0,y+18.0,w-90.0,38.0],self.page.title(),25.0,FG));
-        let close=close_rect(l.content);let [cx,cy,cw,_]=close.0;
-        content.children.push(LayerNode{panel:Some(plate(close,12.0,if self.hover==Some(Hit::Close){[0.28,0.34,0.39,0.20]}else{[0.28,0.34,0.39,0.08]})),..Default::default()});
-        content.children.push(label([cx+10.0,cy+4.0,cw-12.0,28.0],"×",21.0,FG));
-        let width=(w-44.0).max(1.0);
-        let mut row=|i:usize,title:&str,value:&str|{
-            let yy=y+70.0+i as f32*68.0;
-            content.children.push(LayerNode{panel:Some(plate(Rect([x+22.0,yy,width,60.0]),14.0,[1.0,1.0,1.0,0.36])),..Default::default()});
-            content.children.push(label([x+36.0,yy+9.0,width-28.0,24.0],title,15.0,FG));
-            content.children.push(label([x+36.0,yy+31.0,width-28.0,24.0],value,13.0,SECONDARY));
-        };
+
+        let mut content=glass(l.content,if blur{0.91}else{1.0});
+        let [x,y,w,_]=l.content.0;
+        let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
+        content.children.push(LayerNode{panel:Some(plate(Rect([back.0[0],back.0[1],60.0,32.0]),16.0,[1.0,1.0,1.0,0.54])),..Default::default()});
+        for (r,target,enabled,symbol) in [(back,Hit::Back,self.can_back(),"‹"),(forward,Hit::Forward,self.can_forward(),"›")]{
+            let [bx,by,bw,bh]=r.0;
+            if enabled && self.hover==Some(target){content.children.push(LayerNode{panel:Some(plate(r,15.0,[0.28,0.34,0.39,0.11])),..Default::default()});}
+            content.children.push(label([bx+10.0,by+1.0,bw-10.0,bh],symbol,23.0,if enabled{FG}else{MUTED}));
+        }
+        content.children.push(label([x+88.0,y+14.0,w-104.0,31.0],self.page.title(),20.0,FG));
+
         match self.page{
             Page::General=>{
-                row(0,"Search sources","Applications, files, clipboard and calculator");
-                row(1,"Configuration","Edit supported options in your TOML file");
-                let r=config_rect(l.content);let [bx,by,bw,_]=r.0;
-                content.children.push(LayerNode{panel:Some(plate(r,12.0,if self.hover==Some(Hit::OpenConfig){[0.20,0.36,0.65,1.0]}else{ACCENT})),..Default::default()});
-                content.children.push(label([bx+14.0,by+9.0,bw-22.0,26.0],"Open configuration",14.0,[255;4]));
-                if let Some(status)=&self.status{content.children.push(label([x+22.0,y+278.0,width,52.0],status,13.0,SECONDARY));}
+                add_group(&mut content,l.content,59.0,"Search",&[
+                    ("Search sources","Apps, Files, Clipboard"),
+                    ("Calculator","Built-in"),
+                ],false,false);
+                add_group(&mut content,l.content,167.0,"Configuration",&[
+                    ("Configuration file","Open ›"),
+                ],true,self.hover==Some(Hit::OpenConfig));
+                if let Some(status)=&self.status{content.children.push(label([x+20.0,y+234.0,w-40.0,55.0],status,12.0,SECONDARY));}
             }
             Page::Launcher=>{
-                row(0,"Width",&format!("{} logical px · fixed",self.config.launcher_width()));
-                row(1,"Vertical position",&format!("{:.0}% from the top · fixed",self.config.vertical_anchor()*100.0));
-                row(2,"Navigation","Tab: modes · Down: results · Esc: close");
+                let width=format!("{} px · fixed",self.config.launcher_width());
+                let position=format!("{:.0}% · fixed",self.config.vertical_anchor()*100.0);
+                add_group(&mut content,l.content,59.0,"Window",&[("Width",&width),("Vertical position",&position)],false,false);
+                add_group(&mut content,l.content,167.0,"Navigation",&[("Mode selector","Tab"),("Browse results","Down"),("Close launcher","Esc")],false,false);
             }
             Page::Appearance=>{
                 let p=self.config.glass_params();
-                row(0,"Theme","macos-style · current preset");
-                row(1,"Corner radius",&format!("{:.0} px · continuous corners",p.radius));
-                row(2,"Material opacity",&format!("{:.0}% · theme preset",p.base_alpha*100.0));
+                let radius=format!("{:.0} px",p.radius);
+                let opacity=format!("{:.0}% · preset",p.base_alpha*100.0);
+                add_group(&mut content,l.content,59.0,"Theme",&[("Appearance","macOS-style"),("Material","Glass"),("Opacity",&opacity)],false,false);
+                add_group(&mut content,l.content,203.0,"Windows",&[("Corner radius",&radius),("Corners","Continuous")],false,false);
             }
             Page::Language=>{
-                row(0,"Interface language","English · current");
-                row(1,"Translations","Additional languages are not available yet");
+                add_group(&mut content,l.content,59.0,"Language",&[("Interface language","English")],false,false);
+                content.children.push(label([x+20.0,y+135.0,w-40.0,44.0],"Additional translations are not available yet.",12.0,SECONDARY));
             }
             Page::About=>{
-                row(0,"hks-shell",concat!("Version ",env!("CARGO_PKG_VERSION")," · Rust / Wayland"));
-                row(1,"Renderer","wgpu / Vulkan · Glyphon");
-                row(2,"Project","github.com/HroftKopf/hks-shell");
+                add_group(&mut content,l.content,59.0,"hks-shell",&[("Version",env!("CARGO_PKG_VERSION")),("Platform","Linux / Wayland"),("Renderer","wgpu / Glyphon")],false,false);
+                content.children.push(label([x+20.0,y+208.0,w-40.0,40.0],"github.com/HroftKopf/hks-shell",13.0,SECONDARY));
             }
         }
-        content.children.push(label([x+22.0,y+h-30.0,width,23.0],"Settings preview  ·  More controls are in development",12.0,SECONDARY));
         LayerNode{children:vec![sidebar,content],..Default::default()}
     }
+}
+/// One rounded group, not one card per setting. The value column stays
+/// independent of label width and the separators share the group's inset.
+fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&str)],action:bool,hover:bool){
+    let [x,y,w,_]=content.0;
+    root.children.push(label([x+20.0,y+top,w-40.0,22.0],title,13.0,FG));
+    let rect=group_rect(content,top,rows.len());
+    let [gx,gy,gw,gh]=rect.0;
+    let mut group=LayerNode{panel:Some(plate(rect,11.0,if hover{[1.0,1.0,1.0,0.70]}else{GROUP_FILL})),..Default::default()};
+    let value_x=gx+gw*0.52;
+    for (i,(name,value)) in rows.iter().enumerate(){
+        let yy=gy+i as f32*ROW_H;
+        if i>0{
+            group.children.push(LayerNode{panel:Some(plate(Rect([gx+12.0,yy,gw-24.0,0.7]),0.35,[0.28,0.34,0.39,0.14])),..Default::default()});
+        }
+        group.children.push(label([gx+12.0,yy+9.0,(value_x-gx-22.0).max(1.0),24.0],name,13.0,FG));
+        group.children.push(label([value_x,yy+9.0,(gx+gw-12.0-value_x).max(1.0),24.0],value,13.0,if action{ACCENT_TEXT}else{SECONDARY}));
+    }
+    group.clip=Some(Rect([gx,gy,gw,gh]));
+    root.children.push(group);
 }
 fn label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
     LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color}),..Default::default()}
@@ -162,11 +233,11 @@ fn glass(rect:Rect,alpha:f32)->LayerNode{
 mod tests{
     use super::*;
     #[test]fn sidebar_fixed_and_gap_transparent(){
-        let a=panels([900,600]);let b=panels([1100,700]);
+        let a=panels(INITIAL);let b=panels([1020,700]);
         assert_eq!(a[0].0[2],SIDEBAR);
         assert_eq!(a[0].0[2],b[0].0[2]);
         assert_eq!(b[1].0[2]-a[1].0[2],200.0);
-        assert_eq!(hit([900,600],Page::General,[218.0,110.0]),None);
+        assert_eq!(hit(INITIAL,Page::General,[218.0,110.0]),None);
     }
     #[test]fn hit_targets_follow_layout(){
         let size=MINIMUM;let l=layout(size).unwrap();let [x,y,_,_]=category_rows(l.sidebar)[1].0;
@@ -174,5 +245,14 @@ mod tests{
         let [x,y,_,_]=config_rect(l.content).0;
         assert_eq!(hit(size,Page::General,[(x+2.0)as f64,(y+2.0)as f64]),Some(Hit::OpenConfig));
         assert_eq!(hit(size,Page::Appearance,[(x+2.0)as f64,(y+2.0)as f64]),None);
+    }
+    #[test]fn navigation_history_branches_after_back(){
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,hover:None,status:None,config:crate::config::Config::default()};
+        assert!(!s.can_back()&&!s.can_forward());
+        s.select(Page::Appearance);s.select(Page::Language);
+        s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());
+        s.travel(true);assert_eq!(s.page,Page::Language);
+        s.travel(false);s.select(Page::About);assert!(!s.can_forward());
+        s.travel(false);assert_eq!(s.page,Page::Appearance);
     }
 }

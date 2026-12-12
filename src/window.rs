@@ -179,7 +179,7 @@ pub fn run_preview(){run_window(false);}
 pub fn run_settings(){run_window(true);}
 fn run_window(settings:bool) {
     let mut spec=WindowSpec::settings();
-    if settings{spec.minimum=crate::settings::MINIMUM;}
+    if settings{spec.initial=crate::settings::INITIAL;spec.minimum=crate::settings::MINIMUM;}
     let conn=Connection::connect_to_env().expect("Wayland connection");
     let (globals,mut events)=registry_queue_init::<Preview>(&conn).expect("registry");
     let qh=events.handle();
