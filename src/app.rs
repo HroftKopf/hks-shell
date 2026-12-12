@@ -2158,6 +2158,7 @@ impl App {
         let mut titles = Vec::new();
         let mut subtitles = Vec::new();
         let mut icons = Vec::new();
+        let mut own_icon_tiles = Vec::with_capacity(rows.len());
         for result in rows {
             titles.push(result.title.clone());
             let subtitle=result.subtitle.as_deref().filter(|s|!s.trim().is_empty())
@@ -2168,6 +2169,7 @@ impl App {
             // One line per row, even when desktop comments contain newlines.
             subtitles.push(subtitle.split_whitespace().collect::<Vec<_>>().join(" "));
             icons.push(result.icon.clone());
+            own_icon_tiles.push(result.uses_own_icon_tile());
         }
 
         // Calculator answer: render the first row's number large. Keyed off the
@@ -2307,6 +2309,7 @@ impl App {
                 &titles,
                 &subtitles,
                 &icons,
+                &own_icon_tiles,
                 self.mode == Mode::Clipboard,
                 emphasize,
                 self.selected,

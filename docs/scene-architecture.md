@@ -681,3 +681,10 @@ warmup; HKS_PERSIST_GPU=0 disables both retention and prewarm for low-memory
 or cold-path comparisons. Bare hotkey startup does not prewarm before showing;
 its first open is cold, but subsequent opens reuse the renderer. Frame callback
 pacing remains independently opt-in.
+
+Built-in app results with a `builtin:` ID, launch action and icon own their
+complete icon tile. Their glyph fills the 34px result-icon footprint instead
+of the standard 27px inset. A packed 256-row uniform mask suppresses the
+standard white backing and its shadow for those rows, in search and browse
+including scrolling and reveal. Future built-ins can define their own tile
+color and decoration in SVG; external app and file icon styling is unchanged.

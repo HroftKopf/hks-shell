@@ -117,6 +117,30 @@ const ICON_LEFT: f32 = 20.0; // icon tile left
 const ICON_SIZE: f32 = 34.0; // app icon tile
 const ICON_INNER: f32 = 27.0; // app icon inside the tile
 
+// Two vec4<u32> words in WGSL: 256 row flags, beyond the current 150-row
+// catalogue cap. Aligned to 16 bytes for the uniform address space.
+type OwnIconTiles = [[u32;4];2];
+fn pack_own_icon_tiles(flags:&[bool])->OwnIconTiles {
+    let mut mask=[[0u32;4];2];
+    for (row,&own) in flags.iter().take(256).enumerate(){
+        if own{mask[row/128][(row/32)%4]|=1u32<<(row%32);}
+    }
+    mask
+}
+fn own_icon_tile(mask:&OwnIconTiles,row:usize)->bool {
+    row<256 && (mask[row/128][(row/32)%4] & (1u32<<(row%32)))!=0
+}
+#[cfg(test)]
+#[test]
+fn own_icon_tile_flags_follow_rows(){
+    let mut flags=vec![false;257];
+    for row in [0,31,32,127,128,255,256]{flags[row]=true;}
+    let mask=pack_own_icon_tiles(&flags);
+    for row in [0,31,32,127,128,255]{assert!(own_icon_tile(&mask,row));}
+    for row in [1,30,33,126,129,254,256]{assert!(!own_icon_tile(&mask,row));}
+    assert_eq!(pack_own_icon_tiles(&[]),[[0;4];2]);
+}
+
 // Result content fades together with the growing panel; clipping reveals
 // each row as the body reaches it. Kept in sync with glass.wgsl.
 pub(crate) const REVEAL_FADE: f32 = 0.19;
@@ -237,6 +261,7 @@ struct Uniforms {
     inline_hint: [f32;4],
     merge: [f32;4],
     interaction: [f32;4], // x = scrollbar hover/drag, y = magnifier blend weight
+    own_icon_tiles: OwnIconTiles,
 }
 
 // Portable minimum uniform binding limit (16 KiB).
@@ -336,6 +361,7 @@ impl Uniforms {
             inline_hint:[0.0;4],
             merge:[0.0;4],
             interaction:[0.0,1.0,1.0,0.0],
+            own_icon_tiles:[[0;4];2],
         }
     }
 }
@@ -438,6 +464,7 @@ pub struct Renderer {
     /// can recompose faded glyph ids per frame without reshaping the rows.
     icon_bases: Vec<u16>,
     icon_rows: Vec<usize>,
+    own_icon_tiles: OwnIconTiles,
     caret_alpha: f32,
     scrollbar_top: f32,
     scrollbar_height: f32,
@@ -840,6 +867,7 @@ impl Renderer {
             n_rows: 0,
             icon_bases: Vec::new(),
             icon_rows: Vec::new(),
+            own_icon_tiles:[[0;4];2],
             caret_alpha: 1.0,
             scrollbar_top: 0.0,
             scrollbar_height: 0.0,
@@ -918,6 +946,7 @@ impl Renderer {
         titles: &[String],
         subtitles: &[String],
         icons: &[Option<String>],
+        own_icon_tiles: &[bool],
         compact: bool,
         emphasize: bool,
         selected: usize,
@@ -958,6 +987,12 @@ impl Renderer {
         self.results_left = if emphasize { 26.0 } else { RESULT_LEFT };
         self.row_count = if emphasize { 0.0 } else { titles.len() as f32 };
         self.n_rows = titles.len();
+        let mask=pack_own_icon_tiles(own_icon_tiles);
+        if self.own_icon_tiles!=mask {
+            self.own_icon_tiles=mask;
+            self.write_uniforms();
+            self.glyphs_dirty=true;
+        }
         if self.selected!=selected {self.glyphs_dirty=true;}
         self.selected = selected;
         if !self.icon_names_key.as_ref().is_some_and(|(e,n)|*e==emphasize && n.as_slice()==icons) {
@@ -987,7 +1022,7 @@ impl Renderer {
     fn update_row_glyphs(&mut self) {
         for k in 0..self.icon_glyphs.len() {
             let i=self.icon_rows[k];
-            let size=ICON_INNER;
+            let size=if own_icon_tile(&self.own_icon_tiles,i){ICON_SIZE}else{ICON_INNER};
             let left=ICON_LEFT+ICON_SIZE*0.5-size*0.5;
             let top=RESULTS_TOP+row_offset(i,self.browse_separator())+ROW_H*0.5-self.scroll_offset-size*0.5;
             let id=IconCache::compose(self.icon_bases[k],self.row_alpha(i));
@@ -1470,6 +1505,7 @@ impl Renderer {
             uniforms.mode_centers=[mode_selector::center(w,1.0,0),mode_selector::center(w,1.0,1),
                 mode_selector::center(w,1.0,2),mode_selector::radius_x(w,1.0,0)];
         }
+        uniforms.own_icon_tiles=self.own_icon_tiles;
         uniforms.inline_hint=self.inline_hint_layout();
         uniforms.interaction[0]=if self.scrollbar_hover {1.0}else{0.0};
         uniforms.interaction[1]=self.scope_icon_blend.weights[0];
@@ -1743,6 +1779,7 @@ impl Renderer {
         self.chip_shape_key=None;self.ghost_shape_key=None;self.answer_shape_key=None;self.expr_shape_key=None;
         self.icon_names_key=None;
         self.icon_bases.clear();self.icon_rows.clear();self.icon_glyphs.clear();
+        self.own_icon_tiles=[[0;4];2];
         self.glyphs_dirty=true;
         self.text_buffer.set_size(Some(width as f32),Some(height as f32));
         self.ghost_buffer.set_size(Some(width as f32),Some(height as f32));

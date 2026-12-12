@@ -41,6 +41,7 @@ struct Uniforms {
     inline_hint: vec4<f32>,
     merge: vec4<f32>,
     interaction: vec4<f32>,
+    own_icon_tiles: array<vec4<u32>,2>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -473,7 +474,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // The shared copy SVG is painted by the retained Glyphon batch.
     }
 
-    // Rounded tile behind each result icon (34px, radius 10; column center 37).
+    // Rounded standard tile behind external result icons (34px, column center 37).
     // RESULTS_TOP=61, ROW_H=53. Rows scroll by scroll_offset; clipped at divider.
     if (u.row_count > 0.5 && result_clip > 0.0) {
         let content_y=p.y+u.scroll_offset;
@@ -482,8 +483,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let in_gap=gap>0.0 && abs(content_y-u.misc.x)<gap*0.5;
         let shift=select(0.0,gap,after);
         let row = floor((content_y - 61.0 - shift) / 53.0);
-        // No icon tile in the section gap or on the calculator field row.
-        if (!in_gap && row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
+        // Built-in applications supply a full-size SVG with its own backing.
+        // The row mask follows the same unscrolled row index as the glyph.
+        var own_tile = false;
+        if (row >= 0.0 && row < 256.0) {
+            let idx = u32(row);
+            own_tile = (u.own_icon_tiles[idx / 128u][(idx / 32u) % 4u] & (1u << (idx % 32u))) != 0u;
+        }
+        // No standard backing in the section gap, on the calculator or
+        // behind a self-contained built-in application icon.
+        if (!own_tile && !in_gap && row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
             let row_top = 61.0 + row * 53.0 + shift - u.scroll_offset;
             let tile_center = vec2<f32>(37.0, row_top + 26.5);
             // Identical icon tile size for normal and selected rows.
