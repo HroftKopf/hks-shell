@@ -14,7 +14,7 @@ use raw_window_handle::{
 
 use glyphon::{
     Attrs, Buffer, Cache as GlyphonCache, Color as TextColor, CustomGlyph, Family, FontSystem,
-    Metrics, Resolution, Shaping, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer,
+    Metrics, Resolution, Shaping, SwashCache, TextAtlas, TextBounds, TextRenderer,
     Viewport,
 };
 

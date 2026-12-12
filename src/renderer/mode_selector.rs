@@ -109,7 +109,7 @@ mod tests {
     }
     #[test] fn mask_excludes_detached_gaps_at_fractional_scale() {
         let c=Curve::for_height(1.0,27.0,HEIGHT);
-        for s in [1.0,1.2,1.5,2.0] {
+        for s in [1.0_f32,1.2,1.5,2.0] {
             let d=((580.0*s).ceil() as i32,(54.0*s).ceil() as i32);
             let cx=d.0 as f32*0.5;let cy=d.1 as f32*0.5;
             let rects=region(&c,580.0,1.0,d,(s,s),[cx,cy]);

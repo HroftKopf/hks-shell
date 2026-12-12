@@ -1,4 +1,4 @@
-use crate::animation::{keyframe,cubic_bezier,smoothstep,progress};
+use crate::animation::{cubic_bezier,smoothstep,progress};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
