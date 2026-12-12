@@ -2097,7 +2097,7 @@ impl Renderer {
                     // alpha so the list appears one row at a time. (Icons fade
                     // via their glyph id; tiles + selection fade in the shader.)
                     for i in 0..self.n_rows {
-                        let a = (reveal_alpha(self.reveal_t,i)*merge_alpha);
+                        let a = reveal_alpha(self.reveal_t,i)*merge_alpha;
                         let band_start=RESULTS_TOP*self.render_scale-scroll_shift+i as f32*row_adv+row_gap_before(i,section)*self.render_scale;
                         let band_bot=((band_start+row_adv).ceil() as i32).min(clip_bottom);
                         let top=(band_start.floor() as i32).max(clip_top);
