@@ -20,6 +20,9 @@ const MAX_RECENT: usize = 20;
 /// Record an activated result into the recent-apps history. Files are tracked
 /// by the system list, so only `Launch` actions are recorded here.
 pub fn record(result: &SearchResult) {
+    // Built-in actions are resolved afresh by their provider, not stored as
+    // executable paths that could point at an obsolete checkout after install.
+    if result.source==ResultSource::Settings{return;}
     let Action::Launch { program, args } = &result.action else {
         return;
     };

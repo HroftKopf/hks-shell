@@ -9,6 +9,7 @@ mod query;
 mod ranking;
 mod recent;
 mod usage;
+mod settings;
 
 pub use desktop::DesktopAppProvider;
 pub use files::FileProvider;
@@ -99,9 +100,7 @@ pub enum ResultSource {
     Clipboard,
     Calculator,
     DirectorySuggestion,
-    /// Reserved for a future `SettingsProvider` (see docs / TODO). Already routed
-    /// through ranking + the renderer so registering the provider needs no core
-    /// changes.
+    /// Built-in hks-shell settings, launched from the current executable.
     Settings,
     /// A non-selectable divider between the "recent" and "all" browse sections.
     Separator,
@@ -228,7 +227,6 @@ impl Action {
 pub enum ProviderId {
     Apps,
     Files,
-    #[allow(dead_code)] // reserved for the future SettingsProvider (see docs)
     Settings,
 }
 
@@ -267,6 +265,7 @@ impl Search {
     pub fn new() -> Self {
         Self {
             providers: vec![
+                Box::new(settings::SettingsProvider::new()),
                 Box::new(DesktopAppProvider::load()),
                 Box::new(FileProvider::new()),
             ],

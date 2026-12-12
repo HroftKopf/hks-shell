@@ -54,8 +54,10 @@ the default configuration only if no user configuration exists.
 ## Niri integration
 
 Niri 26.04+ with `ext-background-effect-v1` is the reference for client-defined
-blur. Replace older checkout-specific startup and keybind entries instead of
-duplicating them. Use the actual absolute paths printed by the installer.
+blur. Replace older checkout-specific startup and keybind entries (including
+old `run.sh` paths) instead of duplicating them. Use the actual absolute paths
+printed by the installer. This makes the installed executable the default
+launcher for your compositor shortcut, independently of the source checkout.
 
 Example for default XDG paths (replace USER):
 
@@ -94,10 +96,11 @@ theme = "macos-style"
 ```
 
 The theme overrides legacy tint, opacity, edge-alpha, highlight, outline and
-shadow values. Launcher width (540 logical px), vertical anchor (0.45), outer
-corner radius (27 px) and corner transition (1.0) are fixed in code. Legacy keys
-for these values are accepted for compatibility but do not change the shipped
-appearance. See the reference TOML for remaining supported glass options.
+shadow values. Launcher width (540 logical px), outer corner radius (27 px)
+and corner transition (1.0) remain fixed. Settings can override the default
+45% vertical position via `launcher.position_percent` and make the material
+opaque via `glass.reduce_transparency`. Legacy geometry and material keys
+remain accepted for compatibility. See the reference TOML for other options.
 
 The outer glass uses continuous curvature and an independent outline and
 exterior shadow. Shadow softness is Gaussian sigma in logical pixels; the
@@ -179,8 +182,8 @@ cargo build --release --locked
 ```
 
 On NixOS use the included nix-shell environment. The experimental
-`--scene-preview` mode opens a separate Wayland toplevel; it is not the
-settings UI.
+`--scene-preview` mode opens a separate Wayland toplevel. Use `--settings`
+for the native settings window, or find hks-shell Settings in the launcher.
 
 For rendering history and the current performance checkpoint see
 [docs/scene-architecture.md](docs/scene-architecture.md). Earlier contour
