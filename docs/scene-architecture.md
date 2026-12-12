@@ -621,3 +621,10 @@ system controls. The launcher Settings icon is a simple six-tooth vector gear.
 Settings outer panel radius is now 20 logical px, matching the reference Niri
 window radius. The shared constant also controls the blur and input regions.
 The continuous-corner curve and launcher geometry are unchanged.
+
+Settings v6 uses a single opaque neutral light-gray window with a 20px outer
+circular contour and an inset 188px sidebar with 17px continuous corners,
+white 1px outline and a soft layered ambient shadow. The content is flush with
+the opaque window backing; no compositor blur is requested for settings.
+The Light theme replaces macos-style (accepted as a legacy TOML alias), while
+the launcher's existing glass appearance and transparency override stay intact.

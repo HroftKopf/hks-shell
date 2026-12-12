@@ -11,7 +11,7 @@
 
 # Built-in material/color preset. Outer geometry is fixed in code.
 # Legacy material keys are accepted but the preset overrides them.
-theme = "macos-style"
+theme = "light"
 
 [launcher]
 # Width remains fixed at 540. The default vertical position is 45%.

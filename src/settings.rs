@@ -2,18 +2,22 @@
 //! Shared by the xdg-shell host and layout tests; no Wayland or GPU ownership.
 use crate::renderer::{hierarchy::{Label,LayerNode,Rect,SceneIcon},layout::horizontal_split,panels::Panel};
 
-// Match the reference Niri window radius; shared with blur and input regions.
+// The opaque window follows Niri's 20px circular clipping. The inset
+// sidebar uses a smaller continuous corner for optical alignment.
 pub const CORNER_RADIUS:f32=20.0;
-const MAX_GROUP_WIDTH:f32=680.0;
-const SIDEBAR:f32=200.0;
-const PADDING:f32=12.0;
-const GAP:f32=12.0;
-const FG:[u8;4]=[34,48,57,255];
-const SECONDARY:[u8;4]=[75,94,105,255];
-const MUTED:[u8;4]=[125,139,145,255];
-const ACCENT:[f32;4]=[57.0/255.0,111.0/255.0,200.0/255.0,1.0];
-const ACCENT_TEXT:[u8;4]=[40,97,187,255];
-const GROUP_FILL:[f32;4]=[1.0,1.0,1.0,0.38];
+const SIDEBAR_RADIUS:f32=17.0;
+const MAX_GROUP_WIDTH:f32=720.0;
+const SIDEBAR:f32=188.0;
+const PADDING:f32=10.0;
+const GAP:f32=10.0;
+const FG:[u8;4]=[31,31,34,255];
+const SECONDARY:[u8;4]=[100,100,105,255];
+const MUTED:[u8;4]=[150,150,155,255];
+const ACCENT:[f32;4]=[0.0,103.0/255.0,218.0/255.0,1.0];
+const ACCENT_TEXT:[u8;4]=[0,92,190,255];
+const WINDOW_FILL:[f32;4]=[248.0/255.0,248.0/255.0,249.0/255.0,1.0];
+const SIDEBAR_FILL:[f32;4]=[245.0/255.0,245.0/255.0,246.0/255.0,1.0];
+const GROUP_FILL:[f32;4]=[241.0/255.0,241.0/255.0,243.0/255.0,1.0];
 const ROW_H:f32=36.0;
 const HISTORY_MAX:usize=64;
 const CATEGORY_H:f32=28.0;
@@ -187,7 +191,7 @@ impl Settings {
     }
     fn toggle_transparency(&mut self){
         match crate::config::toggle_reduce_transparency(){
-            Ok(())=>{self.config=crate::config::Config::load();self.status=Some("Saved. Applies to the launcher and settings.".into());}
+            Ok(())=>{self.config=crate::config::Config::load();self.status=Some("Saved. Applies to the launcher.".into());}
             Err(err)=>self.status=Some(format!("Could not save: {err}")),
         }
     }
@@ -200,10 +204,9 @@ impl Settings {
         }
     }
 
-    pub fn scene(&self,size:[u32;2],blur:bool)->LayerNode{
+    pub fn scene(&self,size:[u32;2])->LayerNode{
         let Some(l)=layout(size) else{return LayerNode::default();};
-        let translucent=blur && !self.config.glass.reduce_transparency;
-        let mut sidebar=glass(l.sidebar,if translucent{0.80}else{1.0});
+        let mut sidebar=sidebar_surface(l.sidebar);
         let [sx,sy,sw,_]=l.sidebar.0;
         sidebar.children.push(label([sx+19.0,sy+14.0,sw-38.0,25.0],"Settings",18.0,FG));
         sidebar.children.push(label([sx+19.0,sy+49.0,sw-38.0,18.0],"Categories",11.0,SECONDARY));
@@ -229,7 +232,7 @@ impl Settings {
             sidebar.children.push(LayerNode{panel:Some(plate(Rect([vx+vw+2.0,vy+offset,3.0,thumb]),1.5,[0.28,0.34,0.39,0.30])),..Default::default()});
         }
 
-        let mut content=glass(l.content,if translucent{0.91}else{1.0});
+        let mut content=LayerNode{clip:Some(l.content),panel:Some(plate(l.content,0.0,WINDOW_FILL)),..Default::default()};
         let [_,y,_,_]=l.content.0;
         let [group_x,_,group_w,_]=group_rect(l.content,59.0,1).0;
         let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
@@ -275,7 +278,7 @@ impl Settings {
                 let radius=format!("{:.0} px",p.radius);
                 let reduced=self.config.glass.reduce_transparency;
                 let opacity=format!("{:.0}%",p.base_alpha*100.0);
-                add_group(&mut content,l.content,59.0,"Theme",&[("Appearance","macOS-style"),("Material",if reduced{"Opaque"}else{"Glass"}),("Opacity",&opacity),("Reduce transparency","")],false,false);
+                add_group(&mut content,l.content,59.0,"Theme",&[("Appearance","Light"),("Launcher material",if reduced{"Opaque"}else{"Glass"}),("Launcher opacity",&opacity),("Reduce transparency","")],false,false);
                 add_toggle(&mut content,toggle_rect(transparency_row(l.content)),reduced,self.hover==Some(Hit::ReduceTransparency));
                 add_group(&mut content,l.content,239.0,"Windows",&[("Launcher corner radius",&radius),("Corners","Continuous")],false,false);
                 if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+346.0,group_w-8.0,36.0],status,12.0,SECONDARY));}
@@ -304,7 +307,14 @@ impl Settings {
                 content.children.push(label([group_x+4.0,y+66.0,group_w-8.0,30.0],message,14.0,SECONDARY));
             }
         }
-        LayerNode{children:vec![sidebar,content],..Default::default()}
+        // A single opaque window eliminates the old translucent gutter and
+        // perimeter. The right pane is flush with this background.
+        let mut background=plate(Rect([0.0,0.0,size[0] as f32,size[1] as f32]),CORNER_RADIUS,WINDOW_FILL);
+        background.transition=0.0;
+        let mut root=LayerNode{panel:Some(background),mask_to_panel:true,..Default::default()};
+        root.children.extend(sidebar_shadow(l.sidebar));
+        root.children.extend([content,sidebar]);
+        root
     }
 }
 /// One rounded group, not one card per setting. The value column stays
@@ -349,21 +359,42 @@ fn right_label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
 fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
     Panel{rect:rect.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0}
 }
-fn glass(rect:Rect,alpha:f32)->LayerNode{
-    let mut p=plate(rect,CORNER_RADIUS,[234.0/255.0,245.0/255.0,250.0/255.0,alpha]);
-    p.outline=[103.0/255.0,121.0/255.0,132.0/255.0,0.52];
-    p.outline_width=0.8;
+fn sidebar_surface(rect:Rect)->LayerNode{
+    let mut p=plate(rect,SIDEBAR_RADIUS,SIDEBAR_FILL);
+    p.outline=[1.0;4];
+    p.outline_width=1.0;
     LayerNode{panel:Some(p),mask_to_panel:true,..Default::default()}
+}
+// Nested low-alpha contours approximate a soft ambient shadow without
+// a full-window blur texture. Only the left panel receives this shadow.
+fn sidebar_shadow(rect:Rect)->Vec<LayerNode>{
+    let [x,y,w,h]=rect.0;
+    [(9.0,0.012),(7.0,0.018),(5.0,0.024),(3.0,0.032),(1.5,0.035)]
+        .into_iter().map(|(spread,alpha)|{
+            let bounds=Rect([x-spread,y-spread+2.0,w+2.0*spread,h+2.0*spread]);
+            LayerNode{panel:Some(plate(bounds,SIDEBAR_RADIUS+spread,[0.0,0.0,0.0,alpha])),..Default::default()}
+        }).collect()
 }
 #[cfg(test)]
 mod tests{
     use super::*;
-    #[test]fn sidebar_fixed_and_gap_transparent(){
+    #[test]fn sidebar_fixed_and_gap_has_no_controls(){
         let a=panels(INITIAL);let b=panels([1020,700]);
         assert_eq!(a[0].0[2],SIDEBAR);
         assert_eq!(a[0].0[2],b[0].0[2]);
         assert_eq!(b[1].0[2]-a[1].0[2],200.0);
-        assert_eq!(hit(INITIAL,Page::General,[218.0,110.0],0.0),None);
+        assert_eq!(hit(INITIAL,Page::General,[203.0,110.0],0.0),None);
+    }
+    #[test]fn opaque_light_window_and_sidebar_outline(){
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,hover:None,status:None,config:crate::config::Config::default()};
+        let root=s.scene(INITIAL);
+        let bg=root.panel.unwrap();
+        assert_eq!(bg.fill,WINDOW_FILL);
+        assert_eq!(bg.transition,0.0);
+        let sidebar=root.children.last().unwrap().panel.unwrap();
+        assert_eq!(sidebar.fill,SIDEBAR_FILL);
+        assert_eq!(sidebar.outline,[1.0;4]);
+        assert_eq!(sidebar.radius,SIDEBAR_RADIUS);
     }
     #[test]fn hit_targets_follow_layout(){
         let size=MINIMUM;let l=layout(size).unwrap();let [x,y,_,_]=category_rows(l.sidebar,0.0)[1].0.0;

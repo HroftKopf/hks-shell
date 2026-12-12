@@ -196,7 +196,7 @@ fn run_window(settings:bool) {
     let wm:xdg_wm_base::XdgWmBase=globals.bind(&qh,1..=6,()).expect("xdg shell");
     let viewporter:wp_viewporter::WpViewporter=globals.bind(&qh,1..=1,()).expect("viewporter");
     let fs_manager:Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>=globals.bind(&qh,1..=1,()).ok();
-    let bg_manager:Option<bg::ExtBackgroundEffectManagerV1>=globals.bind(&qh,1..=1,()).ok();
+    let bg_manager:Option<bg::ExtBackgroundEffectManagerV1>=if settings{None}else{globals.bind(&qh,1..=1,()).ok()};
     let surface=compositor.create_surface(&qh,());
     let viewport=viewporter.get_viewport(&surface,&qh,());
     let fractional=fs_manager.as_ref().map(|m|m.get_fractional_scale(&surface,&qh,()));
@@ -243,7 +243,7 @@ fn run_window(settings:bool) {
     let mut applied=None;
     let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
-        let (opacity,settled)=intro.sample(std::time::Instant::now());
+        let (opacity,settled)=if settings{(1.0,true)}else{intro.sample(std::time::Instant::now())};
         if !settled {state.dirty=true;}
         if state.dirty {
             let limit=device.limits().max_texture_dimension_2d;
@@ -259,7 +259,7 @@ fn run_window(settings:bool) {
                 gpu_surface.configure(&device,&config);
                 applied=Some(context.buffer);
             }
-            if state.blur_supported && effect.is_none() {
+            if !settings && state.blur_supported && effect.is_none() {
                 effect=bg_manager.as_ref().map(|m|m.get_background_effect(&surface,&qh,()));
                 blur_size=None;
             }
@@ -271,13 +271,18 @@ fn run_window(settings:bool) {
                 let [w,h]=state.size;
                 let region=compositor.create_region(&qh,());
                 if settings {
-                    for rect in crate::settings::panels(state.size){
-                        let [x,y,pw,ph]=rect.0;
-                        let radius=crate::settings::CORNER_RADIUS;
-                        let curve=crate::geometry::Curve::for_rect(1.0,radius,pw,ph);
-                        for [x,y,w,h] in curve.region_at((pw,ph),(w as i32,h as i32),(1.0,1.0),radius,[x+pw*0.5,y+ph*0.5]){region.add(x,y,w,h);}
-                    }
+                    // Input now covers the complete opaque window, not the
+                    // two old disjoint glass regions. Mark only the safely
+                    // opaque interior to avoid advertising rounded corners.
+                    let radius=crate::settings::CORNER_RADIUS.ceil() as i32;
+                    let wi=w as i32;let hi=h as i32;
+                    let curve=crate::geometry::Curve::for_rect(0.0,radius as f32,w as f32,h as f32);
+                    for [x,y,rw,rh] in curve.region_at((w as f32,h as f32),(wi,hi),(1.0,1.0),radius as f32,[w as f32*0.5,h as f32*0.5]){region.add(x,y,rw,rh);}
                     surface.set_input_region(Some(&region));
+                    region.subtract(0,0,wi,hi);
+                    region.add(radius,1,wi-2*radius,hi-2);
+                    region.add(1,radius,wi-2,hi-2*radius);
+                    surface.set_opaque_region(Some(&region));
                 } else {
                     let curve=crate::geometry::Curve::for_height(1.0,27.0,h as f32);
                     for [x,y,w,h] in curve.region_padded_axes((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0,[0.0,0.0]) {region.add(x,y,w,h);}
@@ -291,7 +296,7 @@ fn run_window(settings:bool) {
                 wgpu::CurrentSurfaceTexture::Success(frame)|wgpu::CurrentSurfaceTexture::Suboptimal(frame)=>{
                     let view=frame.texture.create_view(&Default::default());
                     let mut encoder=device.create_command_encoder(&Default::default());
-                    let mut scene=if let Some(settings)=state.settings.as_ref(){settings.scene(state.size,effect.is_some())}else{preview_scene(state.size)};
+                    let mut scene=if let Some(settings)=state.settings.as_ref(){settings.scene(state.size)}else{preview_scene(state.size)};
                     scene.transform.opacity=opacity;
                     renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);
                     queue.submit(Some(encoder.finish()));

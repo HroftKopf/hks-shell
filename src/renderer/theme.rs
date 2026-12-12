@@ -1,5 +1,5 @@
 //! Built-in appearance presets. Geometry and animation do not belong here.
-//! White and Black can be added as additional enum variants and palettes.
+//! Additional light/dark palettes can be added here.
 use super::GlassParams;
 use glyphon::Color;
 use serde::Deserialize;
@@ -8,7 +8,8 @@ use serde::Deserialize;
 #[serde(rename_all="kebab-case")]
 pub enum Theme {
     #[default]
-    MacosStyle,
+    #[serde(alias="macos-style")]
+    Light,
 }
 
 #[derive(Clone,Copy,Debug,PartialEq)]
@@ -22,7 +23,7 @@ pub struct Palette {
     pub icon_tile_shadow:f32,
 }
 impl Palette {
-    pub const MACOS:Self=Self{
+    pub const LIGHT:Self=Self{
         foreground:[34,48,57],
         secondary:[75,94,105],
         symbol:[69,84,93],
@@ -41,8 +42,8 @@ impl Palette {
 impl Theme {
     pub fn apply(self,mut p:GlassParams)->GlassParams{
         match self {
-            Self::MacosStyle=>{
-                p.palette=Palette::MACOS;
+            Self::Light=>{
+                p.palette=Palette::LIGHT;
                 p.tint_rgb=[234.0/255.0,245.0/255.0,250.0/255.0];
                 p.base_alpha=0.82;
                 p.edge_alpha_scale=1.0;

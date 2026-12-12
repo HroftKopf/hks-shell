@@ -163,7 +163,7 @@ impl Default for GlassParams {
     fn default() -> Self {
         // Glass Launcher spec material.
         Self {
-            palette: Palette::MACOS,
+            palette: Palette::LIGHT,
             radius: crate::config::CORNER_RADIUS,
             edge_feather: 2.5,
             material_fade_width: 16.0,

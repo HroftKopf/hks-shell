@@ -92,9 +92,11 @@ Edit your own file at `$XDG_CONFIG_HOME/hks-shell/config.toml` (default:
 The currently available built-in theme is:
 
 ```toml
-theme = "macos-style"
+theme = "light"
 ```
 
+The legacy theme name `macos-style` is accepted as an alias for `light`.
+The settings window is opaque regardless of the launcher material.
 The theme overrides legacy tint, opacity, edge-alpha, highlight, outline and
 shadow values. Launcher width (540 logical px), outer corner radius (27 px)
 and corner transition (1.0) remain fixed. Settings can override the default

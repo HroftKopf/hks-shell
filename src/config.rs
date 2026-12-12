@@ -136,7 +136,7 @@ impl Config {
 
     pub fn glass_params(&self) -> GlassParams {
         let mut params=self.theme.apply(GlassParams {
-            palette: Palette::MACOS,
+            palette: Palette::LIGHT,
             radius: CORNER_RADIUS,
             edge_feather: self.glass.edge_feather,
             material_fade_width: self.glass.material_fade_width,
@@ -272,6 +272,13 @@ mod tests {
         assert_eq!(c.launcher_width(),540);
         assert_eq!(c.vertical_anchor(),0.45);
         assert_eq!(p.palette.foreground,[34,48,57]);
+    }
+    #[test]
+    fn light_theme_accepts_old_name(){
+        let light:Config=toml::from_str("theme = \"light\"").unwrap();
+        let old:Config=toml::from_str("theme = \"macos-style\"").unwrap();
+        assert_eq!(light.theme,Theme::Light);
+        assert_eq!(old.theme,light.theme);
     }
     #[test]
     fn settings_position_preserves_legacy_defaults_and_comments(){

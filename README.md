@@ -108,7 +108,7 @@ locked during Tab-driven transitions.
 Edit `~/.config/hks-shell/config.toml` (or
 `$XDG_CONFIG_HOME/hks-shell/config.toml`). The reference configuration is
 [config/default.toml](config/default.toml). Existing configurations are not
-overwritten on update. The current `macos-style` theme overrides legacy tint,
+overwritten on update. The current `light` theme overrides legacy tint,
 opacity, outline and shadow settings. Launcher width (540 logical px), vertical
 anchor (0.45), corner radius (27 px) and corner transition (1.0) are fixed in
 code. Supported settings are reloaded by the daemon; compositor blur settings
