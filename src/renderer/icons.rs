@@ -25,11 +25,11 @@ use std::path::{Path, PathBuf};
 use glyphon::{ContentType, RasterizeCustomGlyphRequest, RasterizedCustomGlyph};
 
 /// Icon sizes (physical px) result rows request: normal and selected (grown).
-/// Derived from ICON_INNER(24) at a 1.2 output scale and the 1.12 selection grow.
+/// Derived from ICON_INNER(27) at a 1.2 output scale and the 1.12 selection grow.
 /// NOTE: still fixed to the 1.2 scale — making these track the runtime
 /// `Renderer::render_scale` is a separate follow-up (icon re-rasterization).
 /// Kept here so the cache can be pre-rasterized at startup.
-pub const RESULT_ICON_SIZES: [u32; 2] = [29, 32];
+pub const RESULT_ICON_SIZES: [u32; 2] = [32, 36];
 
 /// A decoded icon source, rasterized on demand at the requested size.
 // The variants differ a lot in size (a parsed SVG tree vs an RGBA bitmap), but
@@ -333,14 +333,25 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
         }
         IconSource::ModeBlur{..}=>return None, // resolved through IconCache
         IconSource::Raster(img) => {
-            let resized = image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3);
-            let mut data = resized.into_raw();
-            // Premultiply alpha to match glyphon's color-glyph expectation.
+            // Filter in premultiplied space, avoiding colored fringes
+            // from transparent source texels during fractional resizing.
+            let mut source=img.clone();
+            for px in source.as_mut().chunks_exact_mut(4) {
+                let a=px[3] as u16;
+                for c in &mut px[..3] {*c=((*c as u16*a+127)/255) as u8;}
+            }
+            let scale=(w as f32/source.width().max(1) as f32)
+                .min(h as f32/source.height().max(1) as f32);
+            let iw=((source.width() as f32*scale).round() as u32).clamp(1,w);
+            let ih=((source.height() as f32*scale).round() as u32).clamp(1,h);
+            let resized=image::imageops::resize(&source,iw,ih,image::imageops::FilterType::Lanczos3);
+            let mut padded=image::RgbaImage::new(w,h);
+            image::imageops::replace(&mut padded,&resized,((w-iw)/2) as i64,((h-ih)/2) as i64);
+            let mut data=padded.into_raw();
+            // Lanczos may overshoot at high contrast edges. Keep RGB<=A.
             for px in data.chunks_exact_mut(4) {
-                let a = px[3] as u16;
-                px[0] = (px[0] as u16 * a / 255) as u8;
-                px[1] = (px[1] as u16 * a / 255) as u8;
-                px[2] = (px[2] as u16 * a / 255) as u8;
+                let a=px[3];
+                for c in &mut px[..3] {*c=(*c).min(a);}
             }
             data
         }

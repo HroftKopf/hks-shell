@@ -62,7 +62,7 @@ const CHIP_LEFT: f32 = 48.0; // after the magnifier (height 29 hardcoded in shad
 const CHIP_GAP: f32 = 11.0; // gap chip -> input
 const CHIP_FONT: f32 = 12.0;
 const CHIP_TOP: f32 = 17.5; // baseline nudge to center in the row
-const HINT_FONT: f32 = 10.0; // right-aligned row hint
+const HINT_FONT: f32 = 12.0; // right-aligned row hint
 // Detached mode buttons: All is the implicit default, not a button.
 const MODE_ICON:f32=24.0;
 const MODE_ICONS:[&str;3]=["filetype:mode-apps","filetype:mode-files",icons::COPY_ICON];
@@ -81,7 +81,7 @@ fn physical(logical: u32, scale: f32) -> u32 {
 pub const BAR_H: f32 = crate::geometry::COMPACT_HEIGHT; // search-row height
 pub const ROW_H: f32 = 53.0; // result-row height
 const RESULT_FONT: f32 = 14.0; // app name
-const COMPACT_FONT: f32 = 11.0; // clipboard rows (entries can be long)
+const COMPACT_FONT: f32 = 12.0; // clipboard rows (entries can be long)
 const SUB_FONT: f32 = 11.0;
 const ANSWER_FONT: f32 = 22.0; // big calculator result
 const CALC_EXPR_FONT: f32 = 11.5; // small "expr =" line above the answer
@@ -92,7 +92,7 @@ pub const RESULTS_TOP: f32 = BAR_H + 7.0; // results top padding
 const NAME_DY: f32 = 13.0;
 const ICON_LEFT: f32 = 20.0; // icon tile left
 const ICON_SIZE: f32 = 34.0; // app icon tile
-const ICON_INNER: f32 = 24.0; // app icon inside the tile
+const ICON_INNER: f32 = 27.0; // app icon inside the tile
 const ICON_SEL_GROW: f32 = 1.12; // selected row: icon grows this much at full lift
 
 // Stagger-reveal of the results list: each row fades in `REVEAL_STAGGER` s after
@@ -1651,6 +1651,13 @@ impl Renderer {
                 {
                     let row_top = reference_px(RESULTS_TOP + NAME_DY) - scroll_shift;
                     let row_adv = ROW_H * self.render_scale; // physical per-row advance
+                    // Each visible row gets its own fractional baseline
+                    // correction. Do not round the row pitch (cumulative
+                    // drift) or change logical hit-test/scroll geometry.
+                    let aligned_top = |i:usize| {
+                        let y=row_top+i as f32*row_adv;
+                        row_top+(y.round()-y)
+                    };
                     let title_right = (self.panel_px.0 as f32 - 92.0 * self.render_scale) as i32;
                     // Input scroll + clip: the query text shifts left by
                     // `input_scroll` when long and is clipped to the input area
@@ -1740,8 +1747,8 @@ impl Renderer {
                         // to 2px right as the selection lift ramps in.
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.sel_hint_buffer,
-                            left: (-25.0 + 2.0 * self.sel_grow) * self.render_scale,
-                            top: row_top,
+                            left: ((-25.0 + 2.0 * self.sel_grow) * self.render_scale).round(),
+                            top: aligned_top(self.selected),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: clip_left,
@@ -1840,8 +1847,8 @@ impl Renderer {
                         if top >= band_bot { continue; }
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.results_buffer,
-                            left: reference_px(self.results_left),
-                            top: row_top,
+                            left: reference_px(self.results_left).round(),
+                            top: aligned_top(i),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: clip_left,
@@ -1853,8 +1860,8 @@ impl Renderer {
                         }));
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.hint_buffer,
-                            left: -25.0 * self.render_scale,
-                            top: row_top,
+                            left: (-25.0 * self.render_scale).round(),
+                            top: aligned_top(i),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: clip_left,
