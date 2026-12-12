@@ -269,6 +269,11 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    transition_pipeline: wgpu::RenderPipeline,
+    transition_uniform: wgpu::Buffer,
+    transition_sampler: wgpu::Sampler,
+    transition_target: Option<wgpu::Texture>,
+    transition_pose: [f32; 4],
     uniform_buffer: wgpu::Buffer,
     uniforms_dirty: std::cell::Cell<bool>,
     row_shape_key: Option<(u32,bool,bool,Vec<String>,Vec<String>)>,
@@ -478,7 +483,7 @@ impl Renderer {
 
         let context=RenderContext::new(width,height,render_scale,render_scale);
         let panel_px=context.buffer;
-        let pad_px = if continuous { physical(crate::geometry::SHADOW_PAD as u32,render_scale) } else { 0 };
+        let pad_px = physical(crate::geometry::SHADOW_PAD as u32,render_scale);
         let mut config = surface
             .get_default_config(
                 &adapter,
@@ -663,12 +668,31 @@ impl Renderer {
             cache: None,
         });
 
+        let transition_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("launcher transition"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/transition.wgsl").into()),
+        });
+        let transition_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("launcher transition"),
+            layout: None,
+            vertex: wgpu::VertexState { module: &transition_shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState { module: &transition_shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
+            primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
+        });
+        let transition_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("transition pose"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        let transition_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
+        });
         let mut renderer = Self {
             surface,
             device,
             queue,
             config,
             pipeline,
+            transition_pipeline, transition_uniform, transition_sampler,
+            transition_target: None, transition_pose: [1.0,1.0,1.0,0.0],
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(false),
             row_shape_key:None,hint_shape_key:None,input_shape_key:None,chip_shape_key:None,
@@ -1119,7 +1143,7 @@ impl Renderer {
         }
         let (w,h)=self.context.logical;
         let next=RenderContext::new(w,h,scale,scale);
-        let pad=if self.continuous {physical(crate::geometry::SHADOW_PAD as u32,scale)} else {0};
+        let pad=physical(crate::geometry::SHADOW_PAD as u32,scale);
         let limit=self.device.limits().max_texture_dimension_2d;
         let Some(width)=next.buffer.0.checked_add(pad.saturating_mul(2)) else {return false;};
         let canvas=RenderContext::new(w,self.canvas_height.unwrap_or(h),scale,scale);
@@ -1268,6 +1292,8 @@ impl Renderer {
     /// Set the open-flourish uniforms: sub-pixel content scale per axis and the
     /// opacity fade (all 1.0 = neutral). Writing is enough; the next `render()`
     /// picks them up.
+    pub fn set_transition(&mut self, pose: [f32; 4]) { self.transition_pose = pose; }
+
     pub fn set_intro(&mut self, scale_x: f32, scale_y: f32, fade: f32) {
         let fade_changed = self.presentation.update(scale_x, scale_y, fade);
         // Colored mode icons bake their alpha into the composed glyph, so refade
@@ -1357,7 +1383,7 @@ impl Renderer {
     /// Skip rebuilding the region during caret, scrolling and text-only redraws.
     pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;9] {
         [self.context.logical.0, self.visual_height.map(f32::to_bits).unwrap_or(self.context.logical.1), destination.0 as u32, destination.1 as u32,
-         self.render_scale.to_bits(), self.presentation.scale[0].to_bits(), self.presentation.scale[1].to_bits(),
+         self.render_scale.to_bits(), self.transition_pose[0].to_bits(), self.transition_pose[1].to_bits(),
          self.params.radius.to_bits(), self.params.corner_transition.to_bits()]
     }
 
@@ -1367,14 +1393,14 @@ impl Renderer {
         if let Some(h)=self.visual_height {
             let w=self.context.logical.0 as f32;
             let vx=destination.0 as f32/self.config.width as f32;let vy=destination.1 as f32/self.config.height as f32;
-            let sx=self.context.raster_scale()[0]*vx*self.presentation.scale[0];let sy=self.render_scale*vy;
-            let center=[destination.0 as f32*0.5,self.pad_px as f32*vy+h*sy*0.5];
+            let sx=self.context.raster_scale()[0]*vx*self.transition_pose[0];let sy=self.render_scale*vy*self.transition_pose[1];
+            let center=[destination.0 as f32*0.5,self.pad_px as f32*vy+h*self.render_scale*vy*0.5];
             return self.curve.region_at((w,h),destination,(sx,sy),self.params.radius,center);
         }
         self.curve.region_padded_axes(
             (self.context.logical.0 as f32,self.context.logical.1 as f32),
             destination,
-            (self.presentation.scale[0], self.presentation.scale[1]),
+            (self.transition_pose[0], self.transition_pose[1]),
             self.params.radius,
             self.context.logical_padding(self.pad_px),
         )
@@ -1424,6 +1450,19 @@ impl Renderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let transitioning = self.transition_pose != [1.0,1.0,1.0,0.0];
+        let source_view = if transitioning {
+            let size = wgpu::Extent3d { width: self.config.width, height: self.config.height, depth_or_array_layers: 1 };
+            if self.transition_target.as_ref().is_none_or(|t| t.size() != size) {
+                self.transition_target = Some(self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("transition scene"), size, mip_level_count: 1, sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2, format: self.config.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
+                }));
+            }
+            self.transition_target.as_ref().map(|t| t.create_view(&Default::default()))
+        } else { self.transition_target = None; None };
 
         let glyphs=crate::perf::span(crate::perf::Stage::Glyphs);
         // Prepare text for this frame.
@@ -1697,7 +1736,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("glass pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: source_view.as_ref().unwrap_or(&view),
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
@@ -1730,6 +1769,29 @@ impl Renderer {
             }
         }
 
+        if let Some(source) = source_view.as_ref() {
+            let center_y = self.pad_px as f32 + self.visual_height.map(|h| h*self.render_scale).unwrap_or(self.panel_px.1 as f32)*0.5;
+            let [sx,sy,alpha,blur] = self.transition_pose;
+            let uniform = [sx,sy,alpha,blur*self.render_scale,self.config.width as f32*0.5,center_y,self.config.width as f32,self.config.height as f32];
+            self.queue.write_buffer(&self.transition_uniform, 0, bytemuck::cast_slice(&uniform));
+            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("transition bindings"), layout: &self.transition_pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(source) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.transition_sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.transition_uniform.as_entire_binding() },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("transition composite"), color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None, depth_slice: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            });
+            pass.set_pipeline(&self.transition_pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
         let commands=encoder.finish();
         drop(encode);
         {let _submit=crate::perf::span(crate::perf::Stage::Submit);self.queue.submit(Some(commands));}

@@ -86,26 +86,27 @@ fn file_mtime(path: PathBuf) -> Option<SystemTime> {
 /// (horizontal component near nil) about the top-centre, plus an opacity fade.
 /// Driven off a fixed clock; the first presented frame is already the opened
 /// (1.035 / opacity-0) state, so there's no flash of the resting size.
-const INTRO_DUR: f32 = 0.256; // 256 ms (20% faster than the 320 ms spec)
+const INTRO_DUR: f32 = 0.230;
+const CLOSE_DUR: f32 = 0.100;
 
-/// Piecewise keyframe interpolation (smootherstep between points) at normalized
-/// time `p` in 0..1. `kfs` must be sorted by time and span [0, 1].
-
-/// Horizontal spawn scale over normalized time: 1.035 → 0.992 (pull-in past rest)
-/// → 1.002 (tiny settle out) → 1.0. Total delta kept ≤ 4%.
-fn intro_scale(p: f32) -> f32 {
-    keyframe(p, &[(0.0, 1.035), (0.60, 0.992), (0.82, 1.002), (1.0, 1.0)])
+fn opening_pose(t: f32) -> [f32; 4] {
+    let p = (t / INTRO_DUR).clamp(0.0, 1.0);
+    let e = if p == 0.0 || p == 1.0 { p } else { cubic_bezier(0.16, 1.0, 0.3, 1.0, p) };
+    let f = (t / 0.100).clamp(0.0, 1.0);
+    [1.15 - 0.15 * e, 0.95 + 0.05 * e, 1.0 - (1.0-f).powi(3), 0.0]
 }
 
-/// Extra horizontal factor on top of the main horizontal scale (≤ 1%).
-fn intro_scale_x_extra(p: f32) -> f32 {
-    keyframe(p, &[(0.0, 1.01), (0.60, 0.997), (0.82, 1.001), (1.0, 1.0)])
-}
-
-/// Spawn opacity: fully transparent at start, opaque by 52% of the duration (a
-/// touch ahead of the scale settle).
-fn intro_opacity(p: f32) -> f32 {
-    keyframe(p, &[(0.0, 0.0), (0.52, 1.0), (1.0, 1.0)])
+#[cfg(test)]
+#[test]
+fn opening_pose_is_monotone() {
+    assert_eq!(opening_pose(0.0), [1.15, 0.95, 0.0, 0.0]);
+    assert_eq!(opening_pose(INTRO_DUR), [1.0, 1.0, 1.0, 0.0]);
+    assert_eq!(opening_pose(0.100)[2], 1.0);
+    for i in 0..230 {
+        let a = opening_pose(i as f32 / 1000.0);
+        let b = opening_pose((i+1) as f32 / 1000.0);
+        assert!(b[0] <= a[0] && b[1] >= a[1] && b[2] >= a[2]);
+    }
 }
 
 /// Short kind label for the right of a result row, keyed off the result's
@@ -284,6 +285,7 @@ pub struct App {
     intro_active: bool,
     intro_armed: bool,
     intro_anim: Instant,
+    close_anim: Option<(Instant, [f32; 4])>,
     /// Last on-screen size committed to the surface, to skip redundant resizes
     /// (the stretch spans only ~15 integer widths, so most frames are no-ops).
     last_commit_wh: (i32, i32),
@@ -415,6 +417,7 @@ impl App {
             intro_active: false,
             intro_armed: false,
             intro_anim: Instant::now(),
+            close_anim: None,
             last_commit_wh: (-1, -1),
             dirty: false,
             copy_hover: false,
@@ -444,7 +447,10 @@ impl App {
 
     /// Toggle the launcher between shown and hidden (the hotkey action).
     pub fn toggle(&mut self, queue_handle: &QueueHandle<Self>) {
-        if self.ui.is_some() {
+        if self.close_anim.is_some() {
+            self.hide_now();
+            self.show(queue_handle);
+        } else if self.ui.is_some() {
             self.hide();
         } else {
             self.show(queue_handle);
@@ -527,7 +533,7 @@ impl App {
         // Separate namespace prevents an old forced rounded blur/shadow rule
         // from overriding our client-defined shape.
         let namespace = if background_effect.is_some() { "hks-shell-continuous" } else { "hks-shell" };
-        let padding = if background_effect.is_some() {crate::geometry::SHADOW_PAD} else {0};
+        let padding = crate::geometry::SHADOW_PAD;
         eprintln!("hks-shell: namespace={namespace}, shadow padding={padding}");
         let layer_surface = self.layer_shell.create_layer_surface(
             queue_handle,
@@ -591,6 +597,17 @@ impl App {
     /// The process and the search index stay alive. Close is instant — the
     /// close animation is intentionally omitted (a different one is planned).
     pub fn hide(&mut self) {
+        if self.close_anim.is_some() || self.ui.is_none() { return; }
+        if self.ui.as_ref().is_none_or(|ui| ui.renderer.is_none()) { self.hide_now(); return; }
+        self.held_key = None;
+        let pose = self.intro_t().map(opening_pose).unwrap_or([1.0,1.0,1.0,0.0]);
+        self.intro_active = false;
+        self.close_anim = Some((Instant::now(), pose));
+        self.dirty = true;
+    }
+
+    fn hide_now(&mut self) {
+        self.close_anim = None;
         self.held_key = None;
         self.intro_active = false;
         if let Some(ui) = self.ui.take() {
@@ -631,11 +648,13 @@ impl App {
             ui.background_effect.is_some(),
         );
         if let Some(capacity)=ui.canvas_height {renderer.set_canvas_height(capacity as u32);}
+        renderer.set_transition(opening_pose(0.0));
         ui.renderer=Some(renderer);
     }
 
     /// Apply a key press to the search query. Shared by press and key-repeat.
     fn handle_key(&mut self, event: &KeyEvent) {
+        if self.close_anim.is_some() { return; }
         match event.keysym {
             Keysym::Escape => {
                 self.hide();
@@ -1387,56 +1406,8 @@ impl App {
         if t >= INTRO_DUR { None } else { Some(t) }
     }
 
-    /// The open flourish's exact on-screen target size (float px): the base size
-    /// scaled by the uniform pop plus the tiny horizontal extra. `None` when the
-    /// intro isn't running.
-    fn intro_target(&self) -> Option<(f32, f32)> {
-        let t = self.intro_t()?;
-        let ui = self.ui.as_ref()?;
-        let p = t / INTRO_DUR;
-        let u = intro_scale(p); // horizontal pop scale, -> 1.0
-        let hx = intro_scale_x_extra(p); // tiny extra horizontal, -> 1.0
-        let bw = on_screen(ui.surface_width) as f32;
-        let bh = on_screen(ui.surface_height) as f32;
-        Some((bw * u * hx, bh))
-    }
-
-    /// On-screen size offset of the open flourish, in on-screen px:
-    /// `(extra width, extra height)`. `ceil` so the integer surface is always
-    /// >= the exact float target; the sub-pixel remainder is applied in-buffer
-    /// > (`intro_content_scale`), which needs content to sit inside the surface.
-    fn intro_offset(&self) -> (i32, i32) {
-        let Some((wf, hf)) = self.intro_target() else {
-            return (0, 0);
-        };
-        let ui = self.ui.as_ref().unwrap();
-        let (bw, bh) = (on_screen(ui.surface_width), on_screen(ui.surface_height));
-        (wf.ceil() as i32 - bw, hf.ceil() as i32 - bh)
-    }
-
-    /// Sub-pixel content scale `(Wf/Wi, Hf/Hi)`: exact float target over the
-    /// (ceil-rounded) integer surface size, per axis. The shader shrinks the
-    /// drawn content by this so that, after the integer surface resize, its
-    /// edges land at the exact float size — smoothing motion between integer
-    /// steps. `(1.0, 1.0)` when not animating.
-    fn intro_content_scale(&self) -> (f32, f32) {
-        let Some((wf, hf)) = self.intro_target() else {
-            return (1.0, 1.0);
-        };
-        if let Some(ui)=self.ui.as_ref() && ui.canvas_height.is_some() {return (wf/on_screen(ui.surface_width) as f32,1.0);}
-        let csx = if wf.ceil() > 0.5 { wf / wf.ceil() } else { 1.0 };
-        let csy = if hf.ceil() > 0.5 { hf / hf.ceil() } else { 1.0 };
-        (csx.clamp(0.5, 1.0), csy.clamp(0.5, 1.0))
-    }
-
-    /// Spawn opacity: fully transparent at t=0, opaque by 60% of the duration.
-    /// 1.0 when not animating.
-    fn intro_fade(&self) -> f32 {
-        match self.intro_t() {
-            Some(t) => intro_opacity(t / INTRO_DUR),
-            None => 1.0,
-        }
-    }
+    // The animation is a GPU composition transform, not a Wayland resize.
+    fn intro_offset(&self) -> (i32, i32) { (0, 0) }
 
     /// Apply a concrete panel height (design px): rebuild the rounded blur
     /// region to match and resize the surface, folding in the intro stretch
@@ -1573,18 +1544,10 @@ impl App {
             self.intro_armed = false;
         }
         let done = self.intro_anim.elapsed().as_secs_f32() >= INTRO_DUR;
-        // Push this frame's sub-pixel scales + fade before (re)drawing.
-        let (csx, csy, fade) = if done {
-            (1.0, 1.0, 1.0)
-        } else {
-            let (sx, sy) = self.intro_content_scale();
-            (sx, sy, self.intro_fade())
-        };
+        let pose = opening_pose(self.intro_anim.elapsed().as_secs_f32());
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
-            r.set_intro(csx, csy, fade);
+            r.set_transition(pose);
         }
-        let h = self.panel_h.round() as i32;
-        self.set_panel_height(h);
         self.render_now();
         if done {
             self.intro_active = false; // settled at rest, scale/fade reset to 1.0
@@ -1606,7 +1569,7 @@ impl App {
         self.intro_active = false;
         self.intro_armed = false;
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
-            r.set_intro(1.0, 1.0, 1.0);
+            r.set_transition([1.0, 1.0, 1.0, 0.0]);
         }
         self.dirty = true;
     }
@@ -1630,6 +1593,15 @@ impl App {
 
     /// Animation sampling order is unchanged, with a single subsequent present.
     pub fn tick_animations(&mut self) {
+        if let Some((start, pose)) = self.close_anim {
+            let p = (start.elapsed().as_secs_f32() / CLOSE_DUR).clamp(0.0, 1.0);
+            if p >= 1.0 { self.hide_now(); return; }
+            if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
+                r.set_transition([pose[0], pose[1], pose[2] * (1.0-p), 12.0*p]);
+            }
+            self.dirty = true;
+            return;
+        }
         self.tick_key_repeat();
         if self.frame_waiting(){return;}
         self.tick_scroll();
@@ -1642,7 +1614,7 @@ impl App {
     }
 
     pub fn needs_animation_frames(&self) -> bool {
-        self.key_held() || (!self.frame_waiting() && (self.scrolling() || self.mode_animating()
+        self.close_anim.is_some() || self.key_held() || (!self.frame_waiting() && (self.scrolling() || self.mode_animating()
             || self.sel_grow_animating() || self.panel_animating()
             || self.reveal_animating() || self.ui_intro_animating()
             || self.geometry_animating()))
@@ -1931,7 +1903,7 @@ impl LayerShellHandler for App {
     ) {
         // Compositor destroyed our surface — drop our state and stay a hidden
         // daemon rather than exiting.
-        self.hide();
+        self.hide_now();
     }
 
     fn configure(
