@@ -28,7 +28,7 @@ interface, continuous-corner geometry, and a resident daemon for quick access.
 ## Screenshots
 
 The search bar above shows the compact launcher. The screenshots below show
-its animated mode selector, application browsing and inline calculator.
+its animated mode selector, search results and inline calculator.
 
 ### Mode selector
 
@@ -36,7 +36,11 @@ its animated mode selector, application browsing and inline calculator.
   <img src="docs/mode-selector.webp" width="760" alt="Compact search bar with Apps, Files and Clipboard mode buttons">
 </p>
 
-### Application browsing
+### Search and browsing
+
+Search across applications, local files and clipboard history in All mode, or
+switch to a dedicated Apps, Files or Clipboard mode. Browse available or recent
+items in the active scope. The screenshot below shows the Apps mode as an example.
 
 <p align="center">
   <img src="docs/launcher-results.webp" width="760" alt="Application list in Apps mode, with recent apps and a highlighted result">
