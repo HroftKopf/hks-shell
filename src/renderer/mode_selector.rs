@@ -3,6 +3,10 @@
 use crate::geometry::Curve;
 pub const HEIGHT: f32 = 54.0;
 pub const DURATION: f32 = 0.490;
+// Opt-in diagnostic only: freeze the morph at a reproducible phase.
+pub fn debug_phase()->Option<f32>{
+    std::env::var("HKS_MODE_DEBUG_PHASE").ok()?.parse::<f32>().ok().filter(|v|v.is_finite()).map(|v|v.clamp(0.0,1.0))
+}
 pub const BLUR_LEVELS:u8=6;
 
 fn smooth(a:f32,b:f32,x:f32)->f32 {
@@ -169,6 +173,7 @@ fn smax(a:f32,b:f32,k:f32)->f32 {
     a.max(b)+h*h*k*0.25
 }
 pub fn profile(w:f32,p:f32)->PackedProfile {
+    let p=if p>0.0 && p<1.0 {debug_phase().unwrap_or(p)} else {p};
     let step=(w+2.0*PAD)/(N-1) as f32;
     let width=main_width(w,p);
     let cs=[center(w,p,0),center(w,p,1),center(w,p,2)];
