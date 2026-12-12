@@ -207,8 +207,12 @@ struct Uniforms {
     planes: [[f32; 4]; crate::geometry::PLANES],
     mode_profile: mode_selector::PackedProfile,
     mode_centers: [f32;4],
+    shape_rects: [[f32;4];8],
+    shape_planes: [[[f32;4];32];8],
 }
 
+// Portable minimum uniform binding limit (16 KiB).
+const _: () = assert!(std::mem::size_of::<Uniforms>()<=16*1024);
 impl Uniforms {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -219,6 +223,8 @@ impl Uniforms {
         continuous: bool,
         pad_px: u32,
         destination: Option<(i32,i32)>,
+        inner_curves: &mut CurveCache,
+        visual_height: Option<f32>,
     ) -> Self {
         let SelectionPaint { sel_top, sel_height, row_count, sel_grow, hover_top } = scene.selection;
         let SearchPaint { caret_x, caret_alpha, mode_pos, mode_stretch, chip_width } = scene.search;
@@ -230,6 +236,39 @@ impl Uniforms {
             destination, scene.presentation);
         let [lw,lh] = layer.logical_size;
         let [sx,sy] = context.raster_scale();
+        let h=visual_height.unwrap_or(lh);
+        let row_w=(lw-24.0).max(0.002);
+        let small=params.corner_smoothing_small;
+        let grow=2.5*sel_grow;
+        // Indices are shared with the analytic shader. The actual flat
+        // lengths, not launcher height, determine each control's ramps.
+        let specs=[
+            (1.8,22.6,0.9,small),
+            (row_w,48.0,20.5,params.corner_smoothing_row),
+            (row_w,(sel_height-5.0).max(0.002),20.5,params.corner_smoothing_row),
+            (row_w,54.0+calc_grow.max(0.0),23.5,params.corner_smoothing_card),
+            (34.0,34.0,12.0,small),
+            (34.0+2.0*grow,34.0+2.0*grow,12.0+grow*0.5,small),
+            (3.0,(h-16.0-sb_track_top).max(0.002),1.5,small),
+            (5.0,(scrollbar_height-2.0).max(0.002),2.5,small),
+        ];
+        let mut shape_rects=[[0.0;4];8];
+        let mut shape_planes=[[[0.0;4];32];8];
+        for (i,(width,height,radius,strength)) in specs.into_iter().enumerate(){
+            let radius=radius.min(width*0.5).min(height*0.5).max(0.001);
+            // Exact circles and explicitly disabled smoothing use analytic
+            // circular distance. Otherwise sample the common 128-plane
+            // geometry at 32 points for these small controls.
+            if strength<=0.0 || ((width*0.5-radius).abs()<0.0001 &&
+                                  (height*0.5-radius).abs()<0.0001){
+                shape_rects[i]=[width*0.5,height*0.5,radius,0.0];
+                continue;
+            }
+            let c=inner_curves.get_rect(strength,radius,width,height);
+            let (hw,hh,e)=c.rect_panel(width,height);
+            shape_rects[i]=[hw,hh,e,c.span];
+            for j in 0..32 {shape_planes[i][j]=c.planes[j*4+1];}
+        }
         Self {
             resolution: [lw,lh],
             radius: params.radius,
@@ -264,6 +303,8 @@ impl Uniforms {
             planes: curve.planes,
             mode_profile: if lh<=BAR_H+0.01 {mode_selector::profile(curve,lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
             mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw,1.0,0)],
+            shape_rects,
+            shape_planes,
         }
     }
 }
@@ -294,6 +335,7 @@ pub struct Renderer {
     params: GlassParams,
     curve: crate::geometry::Curve,
     curve_cache: CurveCache,
+    inner_curves: RefCell<CurveCache>,
     continuous: bool,
     panel_px: (u32,u32),
     canvas_height: Option<u32>,
@@ -588,6 +630,7 @@ impl Renderer {
         });
 
         let curve = crate::geometry::Curve::for_height(params.corner_transition,params.radius,height as f32);
+        let mut inner_curves=CurveCache::default();
         let uniforms = Uniforms::new(
             &params,
             context,
@@ -624,6 +667,8 @@ impl Renderer {
             &curve,
             continuous,
             pad_px,
+            None,
+            &mut inner_curves,
             None,
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -707,6 +752,7 @@ impl Renderer {
             params,
             curve,
             curve_cache: CurveCache::default(),
+            inner_curves: RefCell::new(inner_curves),
             continuous,
             panel_px,
             canvas_height,visual_height:canvas_height.map(|_|height as f32),
@@ -1261,6 +1307,8 @@ impl Renderer {
             self.continuous,
             self.pad_px,
             self.destination,
+            &mut self.inner_curves.borrow_mut(),
+            self.visual_height,
         );
         if let Some(height)=self.visual_height {
             uniforms.resolution[1]=height;

@@ -35,6 +35,8 @@ struct Uniforms {
     planes: array<vec4<f32>, 128>,
     mode_profile: array<vec4<f32>,512>,
     mode_centers: vec4<f32>,
+    shape_rects: array<vec4<f32>,8>,
+    shape_planes: array<array<vec4<f32>,32>,8>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -61,46 +63,29 @@ fn reveal_a(row: f32) -> f32 {
     return smootherstep(0.0, 0.08, u.anim.x - row * 0.0225);
 }
 
-// Signed distance to a continuous ("squircle") rounded rectangle. The corner is
-// a p-norm superellipse instead of a quarter circle: `smoothing = 0` reproduces
-// the plain circular rounded rect exactly (n = 2, circular arc); higher values
-// raise the exponent so the curve leaves the straight edge earlier and curvature
-// ramps up smoothly toward the corner (G2-continuous, no visible arc junction),
-// giving the inflated/oval look of the macOS Spotlight panel.
-//
-// The bounding box is unchanged, so smoothing does not alter the element's size.
-// Because a superellipse corner hugs the box corner, at a fixed `r` it reads as a
-// *smaller* radius than the circle; to keep the visible corner the SAME size the
-// effective radius is compensated upward with the exponent (`k = 1` at n = 2, so
-// smoothing = 0 is untouched), then clamped to `min(half)` so it never self-
-// intersects on small elements. A first-order gradient normalisation keeps |grad|
-// ~ 1 everywhere, so distance-based borders/rings stay a constant width around the
-// whole perimeter (they don't thicken at the corners). On near-capsule elements
-// (little flat edge left) the smoothing is attenuated back toward circular so the
-// caps don't deform.
-fn sd_squircle(p: vec2<f32>, half: vec2<f32>, r: f32, smoothing: f32) -> f32 {
-    // Fade smoothing out as the remaining flat edge shrinks (capsule-safe).
-    let flat0 = min(half.x, half.y) - r;
-    let atten = smootherstep(0.0, 0.35, flat0 / max(r, 0.001));
-    let n = 2.0 + 3.0 * clamp(smoothing, 0.0, 1.0) * atten;
-    // Radius compensation: keep the corner's apex the same distance from the box
-    // corner as the plain circle of radius r would sit. k(2) = 1 (no change).
-    let k = (1.0 - 0.70710678) / (1.0 - pow(2.0, -1.0 / n));
-    let rc = clamp(r * k, r, min(half.x, half.y) - 0.5);
-    let q = abs(p) - half + vec2<f32>(rc, rc);
-    let inner = min(max(q.x, q.y), 0.0);
-    let m = max(q, vec2<f32>(0.0, 0.0));
-    // Straight-edge / interior region: identical to the circular case.
-    let sum = pow(m.x, n) + pow(m.y, n);
-    if (sum <= 0.0) {
-        return inner - rc;
+// Circular fallback for zero smoothing or circles with no flat edges.
+fn sd_round_rect(p:vec2<f32>,half:vec2<f32>,r:f32)->f32{
+    let rr=clamp(r,0.0,min(half.x,half.y));
+    let q=abs(p)-half+vec2<f32>(rr);
+    return length(max(q,vec2<f32>(0.0)))+min(max(q.x,q.y),0.0)-rr;
+}
+// Same curvature-ramp support geometry as the outer panel. The CPU
+// resolves each control's independent flat budgets and caches the result.
+fn sd_control(p:vec2<f32>,idx:u32)->f32{
+    let rect=u.shape_rects[idx];
+    let half=rect.xy;
+    let r=rect.z;
+    if rect.w<=0.0 {return sd_round_rect(p,half,r);}
+    let pos=abs(p);
+    let q=pos-half+vec2<f32>(r*rect.w,r);
+    var d=max(pos.x-half.x,pos.y-half.y);
+    if q.x>0.0 && q.y>0.0 {
+        for(var j=0u;j<32u;j+=1u){
+            let plane=u.shape_planes[idx][j];
+            d=max(d,dot(plane.xy,q)-plane.z*r);
+        }
     }
-    let norm = pow(sum, 1.0 / n);
-    // |grad(norm)| = sqrt((mx/norm)^(2(n-1)) + (my/norm)^(2(n-1))); == 1 at n = 2.
-    let gx = pow(m.x / norm, n - 1.0);
-    let gy = pow(m.y / norm, n - 1.0);
-    let gmag = max(sqrt(gx * gx + gy * gy), 1.0e-4);
-    return inner + (norm - rc) / gmag;
+    return d;
 }
 
 // V3 convex outline: same support half-planes as geometry.rs. Straight edges
@@ -217,7 +202,7 @@ fn launcher_distance(p:vec2<f32>)->f32 {
     let half=res*0.5;
     let rr=clamp(u.radius,1.0,min(half.x,half.y)-0.5);
     if u.panel.w>0.0 {return sd_continuous_panel(p-half);}
-    return sd_squircle(p-half,half,rr,0.0);
+    return sd_round_rect(p-half,half,rr);
 }
 
 // Gaussian-smoothed step: the exact convolution of a straight silhouette edge
@@ -352,7 +337,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.
     if (u.caret_x > 0.5) {
-        let cd = sd_squircle(p - vec2<f32>(u.caret_x, 27.0), vec2<f32>(0.9, 11.3), 0.9, u.corners.w);
+        let cd = sd_control(p - vec2<f32>(u.caret_x, 27.0),0u);
         let ccov = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage * u.caret_alpha;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), ccov);
         a = max(a, ccov);
@@ -364,8 +349,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.extra.y > 0.5) {
         let inset = 12.0;
         let hv_center = vec2<f32>(res.x * 0.5, u.extra.y + 53.0 * 0.5);
-        let hv_half = vec2<f32>(res.x * 0.5 - inset, 53.0 * 0.5 - 2.5);
-        let hv_d = sd_squircle(p - hv_center, hv_half, 20.5, u.corners.y);
+        let hv_d = sd_control(p-hv_center,1u);
         let clip = result_clip;
         let hv_cov = (1.0 - smootherstep(-0.75, 0.75, hv_d)) * coverage * clip;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), hv_cov * 0.22);
@@ -380,8 +364,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Rows inset from the panel edge; selected plate radius 20.5.
         let inset = 12.0;
         let hl_center = vec2<f32>(res.x * 0.5, u.sel_top + u.sel_height * 0.5);
-        let hl_half = vec2<f32>(res.x * 0.5 - inset, u.sel_height * 0.5 - 2.5);
-        let hl_d = sd_squircle(p - hl_center, hl_half, 20.5, u.corners.y);
+        let hl_d = sd_control(p-hl_center,2u);
         // Clip a partially-scrolled selection 6px below the divider (top only).
         let clip = result_clip;
         // Fade the plate in with its row during the stagger-reveal.
@@ -402,8 +385,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // The card grows downward (top edge fixed) to fit a tall/wrapped answer.
         let grow = max(u.extra.x, 0.0);
         let c = vec2<f32>(res.x * 0.5, top + 28.5 + grow * 0.5);
-        let half = vec2<f32>(res.x * 0.5 - inset, 27.0 + grow * 0.5);
-        let d = sd_squircle(p - c, half, 23.5, u.corners.z);
+        let d = sd_control(p-c,3u);
         let clip = result_clip;
         // Same fill as the mode chip ("All" pill): a light translucent plate.
         let fill = (1.0 - smootherstep(-0.75, 0.75, d)) * coverage * clip;
@@ -438,8 +420,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             // Selected row's tile grows with the lift (mode_sel.w = sel_grow).
             let sel_row = round((u.sel_top - 61.0 + u.scroll_offset) / 53.0);
             let is_sel = u.sel_height > 0.5 && abs(row - sel_row) < 0.5;
-            let grow = select(0.0, 2.5 * u.mode_sel.w, is_sel);
-            let td = sd_squircle(p - tile_center, vec2<f32>(17.0 + grow, 17.0 + grow), 12.0 + grow * 0.5, u.corners.w);
+            let td = sd_control(p-tile_center,select(4u,5u,is_sel));
             // Fade the tile in with its row during the stagger-reveal.
             let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage * result_clip * reveal_a(row);
             rgb = mix(rgb, vec3<f32>(0.78, 0.78, 0.81), tcov * 0.85);
@@ -491,13 +472,13 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let track_top = u.misc.z;
         let track_bot = res.y - 16.0;
         let track_c = vec2<f32>(sb_x, (track_top + track_bot) * 0.5);
-        let track_d = sd_squircle(p - track_c, vec2<f32>(1.5, (track_bot - track_top) * 0.5), 1.5, u.corners.w);
+        let track_d = sd_control(p-track_c,6u);
         let track_cov = (1.0 - smootherstep(-0.75, 0.75, track_d)) * coverage;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), track_cov * 0.07);
         a = max(a, track_cov * 0.07);
 
         let thumb_c = vec2<f32>(sb_x, u.scrollbar_top + u.scrollbar_height * 0.5);
-        let thumb_d = sd_squircle(p - thumb_c, vec2<f32>(2.5, u.scrollbar_height * 0.5 - 1.0), 2.5, u.corners.w);
+        let thumb_d = sd_control(p-thumb_c,7u);
         let thumb_cov = (1.0 - smootherstep(-0.75, 0.75, thumb_d)) * coverage * result_clip;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), thumb_cov * 0.5);
         a = max(a, thumb_cov * 0.5);

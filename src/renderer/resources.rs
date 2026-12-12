@@ -3,17 +3,23 @@ use crate::geometry::Curve;
 use std::collections::VecDeque;
 const CAPACITY:usize=64;
 #[derive(Default)]
-pub struct CurveCache { entries:VecDeque<([u32;3],Curve)> }
+pub struct CurveCache { entries:VecDeque<([u32;4],Curve)> }
 impl CurveCache {
     pub fn get(&mut self, transition:f32,radius:f32,height:f32)->Curve {
-        let key=[transition.to_bits(),radius.to_bits(),height.to_bits()];
+        self.resolve(transition,radius,0.0,height)
+    }
+    pub fn get_rect(&mut self,transition:f32,radius:f32,width:f32,height:f32)->Curve{
+        self.resolve(transition,radius,width.max(0.001),height)
+    }
+    fn resolve(&mut self,transition:f32,radius:f32,width:f32,height:f32)->Curve{
+        let key=[transition.to_bits(),radius.to_bits(),height.to_bits(),width.to_bits()];
         if let Some(i)=self.entries.iter().position(|(k,_)|*k==key) {
             let item=self.entries.remove(i).unwrap();
             let curve=item.1.clone();
             self.entries.push_back(item);
             return curve;
         }
-        let curve=Curve::for_height(transition,radius,height);
+        let curve=if width>0.0 {Curve::for_rect(transition,radius,width,height)} else {Curve::for_height(transition,radius,height)};
         if self.entries.len()>=CAPACITY {self.entries.pop_front();}
         self.entries.push_back((key,curve.clone()));
         curve

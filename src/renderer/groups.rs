@@ -91,7 +91,7 @@ impl GroupRenderer {
                 CompositeCommand::Draw(positioned,clip)=>{
                     let panel=positioned.panel;
                     let scale=positioned.geometry_scale;
-                    let curve=self.curves.get(panel.transition,panel.radius/scale,panel.rect[3]/scale);
+                    let curve=self.curves.get_rect(panel.transition,panel.radius/scale,panel.rect[2]/scale,panel.rect[3]/scale);
                     if let Some(mut uniform)=PanelUniform::resolve_scaled(panel,context,clip,&curve,scale) {
                         // The isolated parent applies its coverage once at End.
                         // Its own fill must not be multiplied by that coverage twice.
@@ -129,7 +129,7 @@ impl GroupRenderer {
                     let positioned=mask.unwrap_or(PositionedPanel{panel:Panel{rect:rect.0,radius:1.0,transition:0.0,
                         fill:[0.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0},geometry_scale:1.0});
                     let p=positioned.panel;let scale=positioned.geometry_scale;
-                    let curve=self.curves.get(p.transition,p.radius/scale,p.rect[3]/scale);
+                    let curve=self.curves.get_rect(p.transition,p.radius/scale,p.rect[2]/scale,p.rect[3]/scale);
                     let Some(mut uniform)=PanelUniform::resolve_scaled(p,context,clip,&curve,scale) else {continue;};
                     uniform.style[1]=opacity;
                     uniform.style[2]=if masked {1.0}else{0.0};

@@ -36,7 +36,7 @@ impl PanelUniform {
     pub(super) fn resolve_clipped(panel: Panel, context: RenderContext, clip: Rect) -> Option<Self> {
         if !panel.rect.iter().all(|v| v.is_finite())
             || panel.rect[2] < 1.0 || panel.rect[3] < 1.0 { return None; }
-        let curve=Curve::for_height(panel.transition,panel.radius,panel.rect[3]);
+        let curve=Curve::for_rect(panel.transition,panel.radius,panel.rect[2],panel.rect[3]);
         Self::resolve_with_curve(panel,context,clip,&curve)
     }
     pub(super) fn resolve_with_curve(panel:Panel,context:RenderContext,clip:Rect,curve:&Curve)->Option<Self> {
@@ -46,7 +46,7 @@ impl PanelUniform {
     pub(super) fn resolve_scaled(panel:Panel,context:RenderContext,clip:Rect,curve:&Curve,scale:f32)->Option<Self> {
         if !Rect(panel.rect).valid() || !clip.valid() || !scale.is_finite() || scale<=0.0 {return None;}
         let [_,_,w,h]=panel.rect;
-        let (hw,hh,r)=curve.panel(w/scale,h/scale,panel.radius/scale);
+        let (hw,hh,r)=curve.rect_panel(w/scale,h/scale);
         let (hw,hh,r)=(hw*scale,hh*scale,r*scale);
         let [sx,sy]=context.raster_scale();
         Some(Self { rect:panel.rect, raster:[sx,sy,0.0,0.0],

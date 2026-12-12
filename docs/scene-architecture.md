@@ -488,3 +488,16 @@ no second config knob. The old 0.5px horizontal inset of the continuous
 panel now also applies to the compact bar. Droplet chain, timing and GPU
 coverage path are unchanged. Other internal shader plates still use their
 existing geometry; they are not yet migrated to the shared contour.
+
+### Universal corner geometry for controls
+
+All rounded analytic launcher controls now resolve through the shared
+curvature-ramp integrator. Each rectangle has independent straight-side
+budgets; circles and zero smoothing use exact circular distance. Eight
+cached control profiles (caret, hover, selection, calculator, two icon
+sizes, scrollbar track and thumb) upload 32 support planes each, keeping
+the uniform within 16 KiB. Generic positioned panels and group masks use
+the same general rectangle resolver at their own dimensions. Per-element
+smoothing values remain configurable. The approved outer launcher and
+liquid chain are unchanged. SVG icon paths remain separately authored.
+Native compilation, shader validation and performance checks remain pending.

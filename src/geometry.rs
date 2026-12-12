@@ -87,6 +87,30 @@ impl Curve {
         curve
     }
 
+    /// General rectangle: each curvature ramp gets its own straight-edge
+    /// budget. A capsule still smooths the long sides; a circle has no flats
+    /// and therefore no transition. Radius is the nominal circular radius.
+    pub fn for_rect(strength:f32,radius:f32,width:f32,height:f32)->Self {
+        let hw=(width*0.5).max(0.001);
+        let hh=(height*0.5).max(0.001);
+        let r=radius.max(0.001).min(hw).min(hh);
+        let f=0.45*Self::smoothing(strength);
+        let target=f64::from(r)*std::f64::consts::FRAC_PI_2*f/(1.0-f*0.5);
+        let a=smoothing::fit_length(target,f64::from(hw-r));
+        let b=smoothing::fit_length(target,f64::from(hh-r));
+        let (f,g)=smoothing::quarter_fractions(f64::from(r),a,b);
+        let mut curve=Self::integrate(f,g);
+        curve.corner_extent=(r*curve.extent_per_radius).min(hh).min(hw/curve.span);
+        curve
+    }
+
+    /// Exact requested bounds, without the launcher-specific half-pixel inset.
+    pub fn rect_panel(&self,width:f32,height:f32)->(f32,f32,f32){
+        let hw=(width*0.5).max(0.001);
+        let hh=(height*0.5).max(0.001);
+        (hw,hh,self.corner_extent.min(hh).min(hw/self.span))
+    }
+
     fn sample(f: f64, g: f64) -> ([[f64;2];PLANES+1],f64,f64) {
         let mut points = [[0.0_f64; 2]; PLANES + 1];
         let (mut x, mut y) = (0.0, 0.0);
@@ -250,6 +274,24 @@ impl HorizontalSection<'_>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn universal_curves_fit_and_adapt_each_axis(){
+        for (w,h,r) in [(556.0,48.0,20.5),(556.0,54.0,23.5),(34.0,34.0,12.0),
+                        (1.8,22.6,0.9),(3.0,100.0,1.5),(5.0,15.0,2.5)]{
+            let c=Curve::for_rect(1.0,r,w,h);
+            let (hw,hh,e)=c.rect_panel(w,h);
+            assert!(e>0.0 && e<=hh+1e-5 && e*c.span<=hw+1e-5);
+            assert!(c.planes.iter().flatten().all(|v|v.is_finite()));
+        }
+        let wide=Curve::for_rect(1.0,27.0,580.0,54.0);
+        let tall=Curve::for_rect(1.0,27.0,54.0,580.0);
+        assert!(wide.span>1.0 && tall.span<1.0);
+        let circle=Curve::for_rect(1.0,27.0,54.0,54.0);
+        assert!((circle.span-1.0).abs()<1e-5);
+        assert!((circle.corner_extent-27.0).abs()<1e-4);
+        let plain=Curve::for_rect(0.0,12.0,34.0,34.0);
+        assert!((plain.corner_extent-12.0).abs()<1e-4);
+    }
     #[test]
     fn horizontal_section_matches_panel_support_planes(){
         for strength in [0.0,0.56,1.0]{
