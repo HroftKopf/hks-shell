@@ -2,9 +2,9 @@
 //! Keep the constants and distance law in glass.wgsl in sync.
 use crate::geometry::{Curve,HorizontalSection,smoothing};
 pub const HEIGHT: f32 = 54.0;
-pub const DURATION: f32 = 0.490;
-pub const MERGE_DURATION:f32=0.200;
-pub const MERGE_HEIGHT_DURATION:f32=0.170;
+pub const DURATION: f32 = 0.440;
+pub const MERGE_DURATION:f32=0.150;
+pub const MERGE_HEIGHT_DURATION:f32=0.120;
 // Both directions sample the same height and content tracks.
 pub fn merge_height(t:f32,list_height:f32)->f32{
     HEIGHT+(list_height-HEIGHT)*smooth(0.0,MERGE_HEIGHT_DURATION/MERGE_DURATION,t)

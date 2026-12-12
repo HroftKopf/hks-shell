@@ -345,6 +345,8 @@ pub struct App {
     mode_from: f32,
     mode_to: f32,
     mode_anim: Instant,
+    /// Tab owns input until the final frame of its mode transition is submitted.
+    tab_input_locked: bool,
     /// Restore the previous browse/query after dismissing the mode chooser.
     chooser_resume: bool,
     mode_merging: bool,
@@ -452,6 +454,7 @@ impl App {
             mode_from: 0.0,
             mode_to: 0.0,
             mode_anim: Instant::now(),
+            tab_input_locked:false,
             chooser_resume: false,
             mode_merging:false,
             merge_list_height:BAR_H,
@@ -462,6 +465,7 @@ impl App {
 
     /// Toggle the launcher between shown and hidden (the hotkey action).
     pub fn toggle(&mut self, queue_handle: &QueueHandle<Self>) {
+        if self.tab_input_locked {return;}
         if self.close_anim.is_some() {
             self.hide_now();
             self.show(queue_handle);
@@ -536,6 +540,7 @@ impl App {
         self.mode_pos = 0.0;
         self.mode_from = 0.0;
         self.mode_to = 0.0;
+        self.tab_input_locked=false;
         self.chooser_resume = false;
         self.mode_merging=false;
         self.merge_list_height=BAR_H;
@@ -652,6 +657,7 @@ impl App {
         if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){r.collect_gpu_profile();}
         crate::perf::report();
         self.close_anim = None;
+        self.tab_input_locked=false;
         self.held_key = None;
         self.scrollbar_drag=None;
         self.intro_active = false;
@@ -719,7 +725,7 @@ impl App {
 
     /// Apply a key press to the search query. Shared by press and key-repeat.
     fn handle_key(&mut self, event: &KeyEvent) {
-        if self.close_anim.is_some() { return; }
+        if self.close_anim.is_some() || self.tab_input_locked { return; }
         match event.keysym {
             Keysym::Escape => {
                 if self.mode_merging {self.hide();}
@@ -1043,6 +1049,7 @@ impl App {
     }
 
     pub fn tick_key_repeat(&mut self) {
+        if self.tab_input_locked {self.held_key=None;return;}
         let Some(key) = self.held_key else {
             return;
         };
@@ -1132,7 +1139,15 @@ impl App {
     }
 
     fn cycle_mode_chooser(&mut self,backward:bool) {
+        if self.tab_input_locked{return;}
+        self.tab_input_locked=true;
+        self.held_key=None;
         self.scrollbar_drag=None;
+        self.scroll_target=self.scroll_px;
+        self.scroll_tick_at=None;
+        self.scroll_end_pinned=false;
+        self.update_scrollbar_hover(None);
+        self.update_mode_hover(None);
         if self.mode_merging{
             self.retarget_merge(if self.mode_to==0.0{1.0}else{0.0});
             return;
@@ -1972,6 +1987,7 @@ impl App {
     /// Present one frame now (vsync-paced by the renderer's Fifo present).
     pub fn flush_render(&mut self, qh: &QueueHandle<Self>) {
         let animating=self.close_anim.is_some() || self.scrolling() || self.mode_animating() || self.sel_grow_animating() || self.panel_animating() || self.reveal_animating() || self.ui_intro_animating() || self.geometry_animating() || self.scope_icon_animating();
+        let unlock_tab=self.tab_input_locked && !self.mode_animating() && !self.panel_animating() && !self.scope_icon_animating() && !self.reveal_animating();
         if let Some(ui) = self.ui.as_mut() && let Some(r) = ui.renderer.as_mut() {
             let _frame=crate::perf::span(crate::perf::Stage::Frame);
             if let Some(scale)=self.preferred_scale && r.set_render_scale(scale) {
@@ -2022,6 +2038,7 @@ impl App {
                 let now=Instant::now();
                 crate::perf::frame_interval(crate::perf::Stage::PresentInterval,&mut ui.last_anim_present,now,animating);
                 if ui.frame_pacing && ui.frame_callback.is_some(){ui.frame_gate.submitted(now);}
+                if unlock_tab{self.tab_input_locked=false;}
             }
         }
     }
@@ -2592,6 +2609,15 @@ impl PointerHandler for App {
                 continue;
             }
 
+            if self.tab_input_locked {
+                // Preserve protocol bookkeeping but discard interaction events.
+                match &event.kind {
+                    PointerEventKind::Enter{serial}=>{self.pointer_serial=*serial;self.cursor_is_pointer=false;}
+                    PointerEventKind::Leave{..}=>{self.cursor_is_pointer=false;self.scrollbar_drag=None;}
+                    _=>{}
+                }
+                continue;
+            }
             match &event.kind {
                 PointerEventKind::Axis { vertical, .. } => {
                     if self.scrollbar_drag.is_some(){continue;}
@@ -2704,6 +2730,7 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
+        if self.tab_input_locked || self.close_anim.is_some(){return;}
         self.handle_key(&event);
         // Arm manual key-repeat for arrows and backspace.
         if matches!(
@@ -2730,6 +2757,8 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
+        // A held Tab must not start another transition when the lock clears.
+        if matches!(event.keysym,Keysym::Tab | Keysym::ISO_Left_Tab){return;}
         self.handle_key(&event);
     }
 
