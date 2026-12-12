@@ -209,7 +209,7 @@ fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&s
     for (i,(name,value)) in rows.iter().enumerate(){
         let yy=gy+i as f32*ROW_H;
         if i>0{
-            group.children.push(LayerNode{panel:Some(plate(Rect([gx+12.0,yy,gw-24.0,0.7]),0.35,[0.28,0.34,0.39,0.14])),..Default::default()});
+            group.children.push(LayerNode{panel:Some(plate(Rect([gx+12.0,yy,gw-24.0,1.0]),0.5,[0.28,0.34,0.39,0.14])),..Default::default()});
         }
         group.children.push(label([gx+12.0,yy+9.0,(value_x-gx-22.0).max(1.0),24.0],name,13.0,FG));
         group.children.push(label([value_x,yy+9.0,(gx+gw-12.0-value_x).max(1.0),24.0],value,13.0,if action{ACCENT_TEXT}else{SECONDARY}));
