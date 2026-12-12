@@ -271,6 +271,8 @@ pub struct App {
     scroll_px: f32,
     scroll_target: f32,
     scroll_tick_at: Option<Instant>,
+    /// Pointer's relative position within the grabbed scrollbar thumb.
+    scrollbar_drag: Option<f32>,
 
     /// Panel-height animation (design px): the shell grows/shrinks smoothly as
     /// results appear/disappear. `panel_h` is the live height driven toward
@@ -414,6 +416,7 @@ impl App {
             scroll_px: 0.0,
             scroll_target: 0.0,
             scroll_tick_at:None,
+            scrollbar_drag:None,
             panel_h: SURFACE_HEIGHT as f32,
             panel_from: SURFACE_HEIGHT as f32,
             panel_to: SURFACE_HEIGHT as f32,
@@ -531,6 +534,7 @@ impl App {
         self.scroll_px = 0.0;
         self.scroll_target = 0.0;
         self.scroll_tick_at=None;
+        self.scrollbar_drag=None;
         self.results.clear();
         self.separator_before = None;
         self.revealing = false;
@@ -623,6 +627,7 @@ impl App {
         if self.close_anim.is_some() || self.ui.is_none() { return; }
         if self.ui.as_ref().is_none_or(|ui| ui.renderer.is_none()) { self.hide_now(); return; }
         self.held_key = None;
+        self.scrollbar_drag=None;
         let pose = self.intro_t().map(opening_pose).unwrap_or([1.0,1.0,1.0,0.0]);
         self.intro_active = false;
         self.close_anim = Some((Instant::now(), pose));
@@ -634,6 +639,7 @@ impl App {
         crate::perf::report();
         self.close_anim = None;
         self.held_key = None;
+        self.scrollbar_drag=None;
         self.intro_active = false;
         if let Some(mut ui) = self.ui.take() {
             if std::env::var_os("HKS_PERSIST_GPU").is_some() || std::env::var_os("HKS_GPU_PREWARM").is_some() {
@@ -841,6 +847,7 @@ impl App {
     }
 
     fn move_selection(&mut self, delta: i32) {
+        self.scrollbar_drag=None;
         let n = self.results.len() as i32;
         let step = if delta < 0 { -1 } else { 1 };
         // Step in the requested direction, skipping non-selectable rows
@@ -1024,6 +1031,7 @@ impl App {
     }
 
     fn cycle_mode_chooser(&mut self,backward:bool) {
+        self.scrollbar_drag=None;
         if self.mode_to==0.0 {
             self.end_intro();
             self.chooser_resume |= !self.results.is_empty() || self.collapsing;
@@ -1224,9 +1232,58 @@ impl App {
         }
     }
 
+    /// Same logical geometry as the painted scrollbar. Hit region is wider
+    /// than the visible 5px thumb, so it remains easy to grab.
+    fn scrollbar_metrics(&self)->Option<(f32,f32,f32,f32,f32)>{
+        if self.collapsing || self.mode_chooser_active() || self.close_anim.is_some()
+            || self.results.len()<=MAX_ROWS {return None;}
+        let h=self.ui.as_ref()?.surface_height;
+        let track_top=if self.results.first().is_some_and(|r|r.source==ResultSource::Calculator){
+            RESULTS_TOP+ROW_H+12.0
+        }else{RESULTS_TOP};
+        let track_bottom=h as f32-16.0;
+        if track_bottom<=track_top{return None;}
+        let max=self.max_scroll_px();
+        let (thumb_top,thumb_h)=scrollbar_geometry(self.results.len(),h,track_top,self.scroll_px,max);
+        if thumb_h<=0.0 || track_bottom-track_top<=thumb_h{return None;}
+        Some((track_top,track_bottom,thumb_top,thumb_h,max))
+    }
+    fn over_scrollbar(&self,x:f32,y:f32)->bool{
+        self.scrollbar_metrics().is_some_and(|(top,bottom,_,_,_)|
+            (x-(self.surface_width as f32-8.0)).abs()<=7.0
+            && y>=top && y<=bottom.min(self.panel_h))
+    }
+    /// Consume presses on the track before result activation. Grabbing the
+    /// thumb preserves its pointer offset; a track click centers it there.
+    fn begin_scrollbar_drag(&mut self,x:f32,y:f32)->bool{
+        if !self.over_scrollbar(x,y){return false;}
+        let Some((_,_,top,height,_))=self.scrollbar_metrics() else{return false;};
+        let anchor=if y>=top && y<=top+height {(y-top)/height}else{0.5};
+        self.scrollbar_drag=Some(anchor);
+        self.scroll_target=self.scroll_px;
+        self.scroll_tick_at=None;
+        self.update_hovered_row(None);
+        self.update_copy_hover(None);
+        self.drag_scrollbar(y);
+        true
+    }
+    fn drag_scrollbar(&mut self,y:f32){
+        let Some(anchor)=self.scrollbar_drag else{return;};
+        let Some((top,bottom,_,height,max))=self.scrollbar_metrics() else{
+            self.scrollbar_drag=None;return;
+        };
+        let next=scrollbar_offset(y,anchor,top,bottom,height,max);
+        if next!=self.scroll_px{
+            self.scroll_px=next;
+            self.scroll_target=next;
+            self.refresh_visual();
+        }
+    }
+
     /// Whether design-space point `(dx, dy)` is over something clickable (a mode
     /// button or a selectable result row) — mirrors `handle_click`'s hit-testing.
     fn point_is_clickable(&self, dx: f32, dy: f32) -> bool {
+        if self.scrollbar_drag.is_some() || self.over_scrollbar(dx,dy){return true;}
         if dy < BAR_H {return self.mode_button_at(dx,dy).is_some();}
         if self.mode_chooser_active(){return false;}
         let row = ((dy - RESULTS_TOP + self.scroll_px) / ROW_H).floor();
@@ -1264,8 +1321,8 @@ impl App {
     /// left the surface). A hoverable row is a selectable, openable result that
     /// isn't the calculator card. Refreshes only when the hovered row changes.
     fn update_hovered_row(&mut self, pos: Option<(f32, f32)>) {
-        let new_hover = pos.and_then(|(_, dy)| {
-            if dy < BAR_H {
+        let new_hover = pos.and_then(|(dx, dy)| {
+            if self.scrollbar_drag.is_some() || self.over_scrollbar(dx,dy) || dy < BAR_H {
                 return None;
             }
             let row = ((dy - RESULTS_TOP + self.scroll_px) / ROW_H).floor();
@@ -1322,6 +1379,7 @@ impl App {
 
     /// Re-run the search after the query changed, resize the panel and redraw.
     fn on_query_changed(&mut self) {
+        self.scrollbar_drag=None;
         if self.mode_chooser_active() {self.close_mode_chooser(false,true);return;}
         // The open stretch is an entrance flourish; once the user starts editing
         // (which grows/collapses the list), snap it to rest so the two don't
@@ -2017,6 +2075,34 @@ mod inline_completion_tests{
     }
 }
 
+fn scrollbar_offset(y:f32,anchor:f32,top:f32,bottom:f32,thumb_h:f32,max:f32)->f32{
+    let travel=bottom-top-thumb_h;
+    if travel<=0.0 || max<=0.0{return 0.0;}
+    ((y-anchor.clamp(0.0,1.0)*thumb_h-top)/travel).clamp(0.0,1.0)*max
+}
+
+#[cfg(test)]
+mod scrollbar_drag_tests{
+    use super::*;
+    #[test]
+    fn drag_maps_track_to_entire_scroll_range(){
+        assert_eq!(scrollbar_offset(70.0,0.5,60.0,460.0,40.0,1800.0),0.0);
+        assert_eq!(scrollbar_offset(260.0,0.5,60.0,460.0,40.0,1800.0),900.0);
+        assert_eq!(scrollbar_offset(470.0,0.5,60.0,460.0,40.0,1800.0),1800.0);
+        assert_eq!(scrollbar_offset(200.0,0.5,60.0,100.0,40.0,1800.0),0.0);
+    }
+    #[test]
+    fn grabbing_thumb_does_not_jump(){
+        let max=1000.0;
+        let scroll=370.0;
+        let (top,height)=scrollbar_geometry(MAX_ROWS+20,500,RESULTS_TOP,scroll,max);
+        for anchor in [0.0_f32,0.25,0.5,1.0]{
+            let next=scrollbar_offset(top+anchor*height,anchor,RESULTS_TOP,484.0,height,max);
+            assert!((next-scroll).abs()<0.001);
+        }
+    }
+}
+
 fn scrollbar_geometry(total:usize,surface_height:i32,track_top:f32,scroll_px:f32,max_scroll:f32)->(f32,f32) {
     if total<=MAX_ROWS {return (0.0,0.0);}
     let track_h=((surface_height as f32-16.0)-track_top).max(1.0);
@@ -2203,6 +2289,7 @@ impl PointerHandler for App {
 
             match &event.kind {
                 PointerEventKind::Axis { vertical, .. } => {
+                    if self.scrollbar_drag.is_some(){continue;}
                     // value120 is the modern high-res field (deprecated `discrete`
                     // is 0 on niri); fall back to the pixel amount.
                     let step = if vertical.value120 != 0 {
@@ -2230,17 +2317,34 @@ impl PointerHandler for App {
                 PointerEventKind::Press { button, serial, .. } if *button == 0x110 => {
                     self.pointer_serial = *serial;
                     let (dx,dy) = self.panel_position(event.position.0,event.position.1);
+                    if self.begin_scrollbar_drag(dx,dy){
+                        scroll_delta=0;
+                        self.update_cursor(dx,dy);
+                        continue;
+                    }
                     self.handle_click(dx, dy);
                     return;
+                }
+                PointerEventKind::Release { button, .. } if *button == 0x110 => {
+                    if self.scrollbar_drag.take().is_some(){
+                        let (dx,dy)=self.panel_position(event.position.0,event.position.1);
+                        self.update_cursor(dx,dy);
+                        self.update_hovered_row(Some((dx,dy)));
+                    }
                 }
                 // Track the pointer for the copy-button hover + cursor + row hover.
                 PointerEventKind::Motion { .. } => {
                     let (dx,dy) = self.panel_position(event.position.0,event.position.1);
+                    if self.scrollbar_drag.is_some(){
+                        self.drag_scrollbar(dy);
+                        continue;
+                    }
                     self.update_copy_hover(Some((dx, dy)));
                     self.update_cursor(dx, dy);
                     self.update_hovered_row(Some((dx, dy)));
                 }
                 PointerEventKind::Leave { .. } => {
+                    self.scrollbar_drag=None;
                     self.update_copy_hover(None);
                     self.cursor_is_pointer = false;
                     self.update_hovered_row(None);
@@ -2249,7 +2353,7 @@ impl PointerHandler for App {
             }
         }
 
-        if scroll_delta != 0 && self.results.len() > MAX_ROWS {
+        if scroll_delta != 0 && self.scrollbar_drag.is_none() && self.results.len() > MAX_ROWS {
             // Nudge the target; tick_scroll eases scroll_px toward it.
             self.scroll_target =
                 (self.scroll_target + scroll_delta as f32 * ROW_H).clamp(0.0, self.max_scroll_px());
