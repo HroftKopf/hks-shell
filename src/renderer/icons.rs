@@ -336,9 +336,9 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
             // Filter in premultiplied space, avoiding colored fringes
             // from transparent source texels during fractional resizing.
             let mut source=img.clone();
-            for px in source.as_mut().chunks_exact_mut(4) {
-                let a=px[3] as u16;
-                for c in &mut px[..3] {*c=((*c as u16*a+127)/255) as u8;}
+            for px in source.pixels_mut() {
+                let a=px.0[3] as u16;
+                for c in &mut px.0[..3] {*c=((*c as u16*a+127)/255) as u8;}
             }
             let scale=(w as f32/source.width().max(1) as f32)
                 .min(h as f32/source.height().max(1) as f32);
