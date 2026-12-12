@@ -577,3 +577,15 @@ are reconfigured and retried. The known wgpu 30 unconfigured-surface panic
 at acquisition has a narrowly scoped recovery path; unrelated panics still
 propagate. No changes to shader geometry or animation durations. Native
 compile and repeated hotkey stress testing remain necessary.
+
+## Settings window — first functional preview
+
+`--settings` opens an independent xdg-toplevel using the existing GroupRenderer
+and native fractional scaling. The left 200 logical px category panel stays
+fixed; the content panel resizes. Both use the shared continuous-corner panel
+geometry. Their union defines the compositor blur and pointer regions, leaving
+a transparent gap. Mouse category selection, Up/Down, Escape and a close button
+are implemented. General can open an existing TOML config via xdg-open; other
+pages display current values read-only. No settings are silently persisted and
+no new runtime dependencies are introduced. The launcher daemon and its surface
+lifecycle are unchanged. Native build and visual tests are pending.

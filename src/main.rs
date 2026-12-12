@@ -3,6 +3,7 @@ mod animation;
 mod perf;
 mod frame;
 mod window;
+mod settings;
 mod clipboard;
 mod config;
 mod geometry;
@@ -28,6 +29,10 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use app::App;
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--settings") {
+        window::run_settings();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--scene-preview") {
         window::run_preview();
         return;

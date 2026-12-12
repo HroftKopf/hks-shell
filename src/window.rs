@@ -1,5 +1,4 @@
-//! Window layout contracts shared by future surface roles.
-//! Protocol ownership remains in App until the xdg_toplevel is implemented.
+//! Window layout contracts and the standalone xdg-toplevel host.
 #![allow(dead_code)]
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum WindowRole {LauncherOverlay,SettingsToplevel}
@@ -21,15 +20,73 @@ impl WindowSpec {
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use raw_window_handle::{RawDisplayHandle,RawWindowHandle,WaylandDisplayHandle,WaylandWindowHandle};
-use wayland_client::{Connection,Dispatch,Proxy,QueueHandle,delegate_noop,globals::{registry_queue_init,GlobalListContents},protocol::{wl_compositor,wl_registry,wl_surface}};
+use wayland_client::{Connection,Dispatch,Proxy,QueueHandle,delegate_noop,globals::{registry_queue_init,GlobalListContents},protocol::{wl_compositor,wl_registry,wl_surface,wl_seat,wl_pointer,wl_keyboard}};
 use wayland_protocols::xdg::shell::client::{xdg_wm_base,xdg_surface,xdg_toplevel};
 use wayland_protocols::wp::{viewporter::client::{wp_viewporter,wp_viewport},fractional_scale::v1::client::{wp_fractional_scale_manager_v1,wp_fractional_scale_v1}};
 use crate::renderer::{groups::GroupRenderer,hierarchy::{Label,SceneIcon,Rect,LayerNode,Transform},layout::{horizontal_split,vertical_rows},panels::Panel,scale::RenderContext};
 
 use wayland_protocols::ext::background_effect::v1::client::{ext_background_effect_manager_v1 as bg,ext_background_effect_surface_v1 as bg_surface};
 use wayland_client::{WEnum,protocol::wl_region};
+use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,wp_cursor_shape_device_v1::{WpCursorShapeDeviceV1,Shape}};
 struct Preview {
     size:[u32;2], pending:[u32;2], scale:f32, configured:bool, dirty:bool, closed:bool, blur_supported:bool,
+    spec:WindowSpec,
+    settings:Option<crate::settings::Settings>,
+    surface:wl_surface::WlSurface,
+    pointer:Option<wl_pointer::WlPointer>, keyboard:Option<wl_keyboard::WlKeyboard>,
+    cursor_manager:Option<WpCursorShapeManagerV1>,cursor:Option<WpCursorShapeDeviceV1>,
+    pointer_position:Option<[f64;2]>,pointer_serial:u32,
+}
+impl Preview {
+    fn hover(&mut self,p:Option<[f64;2]>){
+        self.pointer_position=p;
+        if let Some(s)=self.settings.as_mut(){
+            if s.pointer(self.size,p){self.dirty=true;}
+            if let Some(cursor)=&self.cursor && p.is_some(){cursor.set_shape(self.pointer_serial,if s.clickable(){Shape::Pointer}else{Shape::Default});}
+        }
+    }
+}
+delegate_noop!(Preview: ignore WpCursorShapeManagerV1);
+delegate_noop!(Preview: ignore WpCursorShapeDeviceV1);
+impl Dispatch<wl_seat::WlSeat,()> for Preview{
+    fn event(s:&mut Self,seat:&wl_seat::WlSeat,event:wl_seat::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>){
+        if let wl_seat::Event::Capabilities{capabilities:WEnum::Value(c)}=event{
+            if c.contains(wl_seat::Capability::Pointer){
+                if s.pointer.is_none(){let pointer=seat.get_pointer(qh,());s.cursor=s.cursor_manager.as_ref().map(|m|m.get_pointer(&pointer,qh,()));s.pointer=Some(pointer);}
+            }else{
+                if let Some(cursor)=s.cursor.take(){cursor.destroy();}
+                if let Some(pointer)=s.pointer.take(){if pointer.version()>=3{pointer.release();}}
+                s.hover(None);
+            }
+            if c.contains(wl_seat::Capability::Keyboard){
+                if s.keyboard.is_none(){s.keyboard=Some(seat.get_keyboard(qh,()));}
+            }else if let Some(keyboard)=s.keyboard.take(){if keyboard.version()>=3{keyboard.release();}}
+        }
+    }
+}
+impl Dispatch<wl_pointer::WlPointer,()> for Preview{
+    fn event(s:&mut Self,p:&wl_pointer::WlPointer,event:wl_pointer::Event,_:&(),_:&Connection,_:&QueueHandle<Self>){
+        if s.pointer.as_ref()!=Some(p){return;}
+        match event{
+            wl_pointer::Event::Enter{serial,surface,surface_x,surface_y} if surface==s.surface=>{s.pointer_serial=serial;s.hover(Some([surface_x,surface_y]));}
+            wl_pointer::Event::Motion{surface_x,surface_y,..} if s.pointer_position.is_some()=>s.hover(Some([surface_x,surface_y])),
+            wl_pointer::Event::Leave{surface,..} if surface==s.surface=>s.hover(None),
+            wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Pressed),..}=>{
+                if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){s.closed|=settings.activate(s.size,pos);s.dirty=true;}
+            }
+            _=>{}
+        }
+    }
+}
+impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
+    fn event(s:&mut Self,k:&wl_keyboard::WlKeyboard,event:wl_keyboard::Event,_:&(),_:&Connection,_:&QueueHandle<Self>){
+        if s.keyboard.as_ref()!=Some(k){return;}
+        // These are Linux evdev physical keys, not typed characters.
+        if let wl_keyboard::Event::Key{key,state:WEnum::Value(wl_keyboard::KeyState::Pressed),..}=event{
+            if key==1{s.closed=true;}
+            else if let Some(settings)=s.settings.as_mut(){if key==103 || key==108 {settings.navigate(key==103);s.dirty=true;}}
+        }
+    }
 }
 impl Dispatch<wl_registry::WlRegistry,GlobalListContents> for Preview {
     fn event(_: &mut Self,_:&wl_registry::WlRegistry,_:wl_registry::Event,_:&GlobalListContents,_:&Connection,_:&QueueHandle<Self>) {}
@@ -57,8 +114,9 @@ impl Dispatch<xdg_surface::XdgSurface,()> for Preview {
     fn event(s:&mut Self,p:&xdg_surface::XdgSurface,e:xdg_surface::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
         if let xdg_surface::Event::Configure{serial}=e {
             p.ack_configure(serial);
-            s.size=s.pending;
+            s.size=s.spec.constrain(s.pending);
             s.configured=true;
+            if s.settings.is_some(){s.hover(s.pointer_position);}
             s.dirty=true;
         }
     }
@@ -117,8 +175,11 @@ fn preview_scene(size:[u32;2])->LayerNode {
     root
 }
 
-pub fn run_preview() {
-    let spec=WindowSpec::settings();
+pub fn run_preview(){run_window(false);}
+pub fn run_settings(){run_window(true);}
+fn run_window(settings:bool) {
+    let mut spec=WindowSpec::settings();
+    if settings{spec.minimum=crate::settings::MINIMUM;}
     let conn=Connection::connect_to_env().expect("Wayland connection");
     let (globals,mut events)=registry_queue_init::<Preview>(&conn).expect("registry");
     let qh=events.handle();
@@ -132,10 +193,13 @@ pub fn run_preview() {
     let fractional=fs_manager.as_ref().map(|m|m.get_fractional_scale(&surface,&qh,()));
     let xdg=wm.get_xdg_surface(&surface,&qh,());
     let top=xdg.get_toplevel(&qh,());
-    top.set_title("hks-shell — Scene Preview".into());
-    top.set_app_id("hks-shell-scene-preview".into());
+    top.set_title(if settings{"hks-shell — Settings"}else{"hks-shell — Scene Preview"}.into());
+    top.set_app_id(if settings{"hks-shell-settings"}else{"hks-shell-scene-preview"}.into());
     top.set_min_size(spec.minimum[0] as i32,spec.minimum[1] as i32);
-    let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false,blur_supported:false};
+    let cursor_manager:Option<WpCursorShapeManagerV1>=if settings{globals.bind(&qh,1..=1,()).ok()}else{None};
+    let _seat:Option<wl_seat::WlSeat>=if settings{globals.bind(&qh,1..=8,()).ok()}else{None};
+    let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false,blur_supported:false,spec,
+        settings:settings.then(crate::settings::Settings::default),surface:surface.clone(),pointer:None,keyboard:None,cursor_manager,cursor:None,pointer_position:None,pointer_serial:0};
     surface.commit();
     while !state.configured && !state.closed {events.blocking_dispatch(&mut state).expect("initial configure");}
     if state.closed {return;}
@@ -154,7 +218,7 @@ pub fn run_preview() {
     let mut limits=wgpu::Limits::downlevel_defaults();
     limits.max_texture_dimension_2d=adapter.limits().max_texture_dimension_2d;
     let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label:Some("scene preview"),required_features:wgpu::Features::empty(),
+        label:Some(if settings{"settings window"}else{"scene preview"}),required_features:wgpu::Features::empty(),
         required_limits:limits,experimental_features:Default::default(),
         memory_hints:crate::renderer::memory_hints(),trace:wgpu::Trace::Off
     })).expect("GPU device");
@@ -188,19 +252,29 @@ pub fn run_preview() {
             }
             if state.blur_supported && effect.is_none() {
                 effect=bg_manager.as_ref().map(|m|m.get_background_effect(&surface,&qh,()));
+                blur_size=None;
             }
             if !state.blur_supported {
                 if let Some(e)=effect.take() {e.destroy();}
-                blur_size=None;
+                if !settings{blur_size=None;}
             }
-            if let Some(e)=effect.as_ref() {
-                if blur_size!=Some(state.size) {
-                    let [w,h]=state.size;
+            if blur_size!=Some(state.size){
+                let [w,h]=state.size;
+                let region=compositor.create_region(&qh,());
+                if settings {
+                    for rect in crate::settings::panels(state.size){
+                        let [x,y,pw,ph]=rect.0;
+                        let radius=crate::config::CORNER_RADIUS;
+                        let curve=crate::geometry::Curve::for_rect(1.0,radius,pw,ph);
+                        for [x,y,w,h] in curve.region_at((pw,ph),(w as i32,h as i32),(1.0,1.0),radius,[x+pw*0.5,y+ph*0.5]){region.add(x,y,w,h);}
+                    }
+                    surface.set_input_region(Some(&region));
+                } else {
                     let curve=crate::geometry::Curve::for_height(1.0,27.0,h as f32);
-                    let region=compositor.create_region(&qh,());
                     for [x,y,w,h] in curve.region_padded_axes((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0,[0.0,0.0]) {region.add(x,y,w,h);}
-                    e.set_blur_region(Some(&region));region.destroy();blur_size=Some(state.size);
                 }
+                if let Some(e)=effect.as_ref(){e.set_blur_region(Some(&region));}
+                region.destroy();blur_size=Some(state.size);
             }
             viewport.set_destination(state.size[0] as i32,state.size[1] as i32);
             xdg.set_window_geometry(0,0,state.size[0] as i32,state.size[1] as i32);
@@ -208,7 +282,7 @@ pub fn run_preview() {
                 wgpu::CurrentSurfaceTexture::Success(frame)|wgpu::CurrentSurfaceTexture::Suboptimal(frame)=>{
                     let view=frame.texture.create_view(&Default::default());
                     let mut encoder=device.create_command_encoder(&Default::default());
-                    let mut scene=preview_scene(state.size);
+                    let mut scene=if let Some(settings)=state.settings.as_ref(){settings.scene(state.size,effect.is_some())}else{preview_scene(state.size)};
                     scene.transform.opacity=opacity;
                     renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);
                     queue.submit(Some(encoder.finish()));
@@ -239,6 +313,9 @@ pub fn run_preview() {
     drop(gpu_surface);
     if let Some(e)=effect {e.destroy();}
     if let Some(f)=fractional {f.destroy();}
+    if let Some(cursor)=state.cursor.take(){cursor.destroy();}
+    if let Some(pointer)=state.pointer.take(){if pointer.version()>=3{pointer.release();}}
+    if let Some(keyboard)=state.keyboard.take(){if keyboard.version()>=3{keyboard.release();}}
     viewport.destroy();
     top.destroy();
     xdg.destroy();
