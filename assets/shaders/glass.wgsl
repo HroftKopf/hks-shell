@@ -209,7 +209,7 @@ fn merging_distance(p:vec2<f32>)->f32{
     let taper=smoothstep(0.0,8.0,min(p.y,54.0-p.y));
     for(var i=0u;i<3u;i+=1u){
         let f=u.merge[i+1u];
-        if f<=0.001{continue;}
+        if f<=0.0{continue;}
         let radii=vec2<f32>(u.mode_centers.w,27.0);
         let b=(length((p-vec2<f32>(u.mode_centers[i],27.0))/radii)-1.0)*min(radii.x,radii.y);
         let k=8.0*taper;
@@ -225,7 +225,6 @@ fn merging_distance(p:vec2<f32>)->f32{
 fn launcher_distance(p:vec2<f32>)->f32 {
     if u.merge.x>0.0{return merging_distance(p);}
     let res=u.resolution;
-    if res.y<=54.01 {return compact_distance(p);}
     let half=res*0.5;
     let rr=clamp(u.radius,1.0,min(half.x,half.y)-0.5);
     if u.panel.w>0.0 {return sd_continuous_panel(p-half);}
@@ -325,18 +324,18 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0);
     var coverage = 1.0 - smoothstep(-feather,feather,dist);
     var inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
-    if res.y<=54.01 && u.merge.x<=0.0 {
+    // Blend only during the liquid chooser deformation. A plain search bar
+    // and expanded list share the analytic contour, and a settled chooser
+    // uses the same body/lobes as the merge. No hard edge-filter switch.
+    let compact_weight=clamp(u.interaction.w,0.0,1.0);
+    if compact_weight>0.0 {
         let pixel=vec2<f32>(1.0)/max(raster_scale*vec2<f32>(csx,csy),vec2<f32>(0.001));
-        let cov=compact_coverage(p,pixel,dist,max(u.effects.x,0.0));
-        coverage=cov.x;
-        inner_cov=cov.y;
+        let cov=compact_coverage(p,pixel,compact_distance(p),max(u.effects.x,0.0));
+        coverage=mix(coverage,cov.x,compact_weight);
+        inner_cov=mix(inner_cov,cov.y,compact_weight);
     }
     var shadow_alpha = 0.0;
-    if res.y<=54.01 && u.merge.x<=0.0 && u.effects.y>0.0 && coverage<1.0 {
-        shadow_alpha=compact_shadow(p,clamp(u.effects.z,1.0,25.0),u.effects.w)
-            *clamp(u.effects.y,0.0,1.0)*(1.0-coverage);
-    }
-    if ((res.y>54.01 || u.merge.x>0.0) && u.panel.w > 0.0 && u.effects.y > 0.0) {
+    if compact_weight<1.0 && u.panel.w > 0.0 && u.effects.y > 0.0 {
         // Dynamic sigma is bounded by geometry::MAX_SHADOW_SIGMA; the
         // transparent margin accommodates the maximum tail and y offset.
         let sigma = clamp(u.effects.z, 1.0, 25.0);
@@ -351,6 +350,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             // Same exterior coverage convention as the compact shadow.
             shadow_alpha = falloff * tail * (1.0-coverage) * clamp(u.effects.y,0.0,1.0);
         }
+    }
+    if compact_weight>0.0 && u.effects.y>0.0 && coverage<1.0 {
+        let compact_alpha=compact_shadow(p,clamp(u.effects.z,1.0,25.0),u.effects.w)
+            *clamp(u.effects.y,0.0,1.0)*(1.0-coverage);
+        shadow_alpha=mix(shadow_alpha,compact_alpha,compact_weight);
     }
     if (coverage <= 0.0) {
         return vec4<f32>(0.0,0.0,0.0,shadow_alpha*u.anim.w);

@@ -327,7 +327,7 @@ impl Uniforms {
             effects: layer.effects,
             margin: [layer.margin[0],layer.margin[1],scrollbar_track_bottom(h),if separator_top>0.0 && hide_bar_divider<0.5 {SECTION_GAP}else{0.0}],
             planes: curve.planes,
-            mode_profile: if lh<=BAR_H+0.01 {mode_selector::profile(curve,lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
+            mode_profile: if h<=BAR_H+0.01 && mode_selector::compact_render_weight(mode_stretch)>0.0 {mode_selector::profile(curve,lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
             mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw,1.0,0)],
             shape_rects,
             shape_planes,
@@ -1469,9 +1469,6 @@ impl Renderer {
         );
         if let Some(height)=self.visual_height {
             uniforms.resolution[1]=height;
-            if height<=BAR_H+0.01 && self.context.logical.1 as f32>BAR_H+0.01 {
-                uniforms.mode_profile=mode_selector::profile(&self.curve,uniforms.resolution[0],self.mode_stretch);
-            }
             let (hw,hh,rr)=self.curve.panel(self.context.logical.0 as f32,height,self.params.radius);
             uniforms.panel[0]=hw;uniforms.panel[1]=hh;uniforms.panel[2]=rr;
             uniforms.extra[3]=self.render_scale;
@@ -1479,9 +1476,13 @@ impl Renderer {
                 self.params.shadow_opacity,self.params.shadow_softness,self.params.shadow_offset_y);
             uniforms.effects[1]=opacity;uniforms.effects[2]=sigma;uniforms.effects[3]=offset;
         }
-        if self.mode_merging && (self.mode_stretch<0.99999 || uniforms.resolution[1]>BAR_H+0.01){
+        let compact=uniforms.resolution[1]<=BAR_H+0.01;
+        let settled_chooser=!self.mode_merging && compact && self.mode_stretch>0.88;
+        // At the chooser endpoint use the very same analytic body/lobes as
+        // the first frame of list expansion, including its edge filter.
+        if self.mode_merging || settled_chooser {
             let w=uniforms.resolution[0];
-            uniforms.merge=mode_selector::merge_shape(w,1.0-self.mode_stretch);
+            uniforms.merge=mode_selector::merge_shape(w,if self.mode_merging{1.0-self.mode_stretch}else{0.0});
             uniforms.mode_centers=[mode_selector::center(w,1.0,0),mode_selector::center(w,1.0,1),
                 mode_selector::center(w,1.0,2),mode_selector::radius_x(w,1.0,0)];
         }
@@ -1489,6 +1490,7 @@ impl Renderer {
         uniforms.interaction[0]=if self.scrollbar_hover {1.0}else{0.0};
         uniforms.interaction[1]=self.scope_icon_blend.weights[0];
         uniforms.interaction[2]=self.merge_content_alpha();
+        uniforms.interaction[3]=if compact && !self.mode_merging{mode_selector::compact_render_weight(self.mode_stretch)}else{0.0};
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }

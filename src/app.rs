@@ -604,7 +604,10 @@ impl App {
         // The intro offset stretches this first frame (buffer stays design-size).
         let (dw, dh) = self.intro_offset();
         let on_w = on_screen(width) + dw + 2*padding;
-        let canvas_height=(background_effect.is_some() && std::env::var_os("HKS_FIXED_CANVAS").is_some()).then_some(crate::renderer::scale::canvas_height(open_h));
+        // Allocate the stable backing canvas before the first visible frame.
+        // HKS_FIXED_CANVAS=0 retains the legacy resize path for comparison.
+        let fixed_canvas=std::env::var("HKS_FIXED_CANVAS").as_deref()!=Ok("0");
+        let canvas_height=(background_effect.is_some() && fixed_canvas).then_some(crate::renderer::scale::canvas_height(open_h));
         let on_h = on_screen(canvas_height.unwrap_or(open_h)) + dh + 2*padding;
         self.last_commit_wh = (on_w, on_h);
         viewport.set_destination(on_w, on_h);
@@ -1785,7 +1788,8 @@ impl App {
         if let Some(ui)=self.ui.as_mut() {
             let required=target.max(if promote{self.merge_list_height}else{BAR_H}).ceil() as i32;
             let grow=ui.canvas_height.is_some_and(|capacity|required>capacity);
-            let enable=promote && ui.canvas_height.is_none() && ui.background_effect.is_some();
+            let enable=promote && ui.canvas_height.is_none() && ui.background_effect.is_some()
+                && std::env::var("HKS_FIXED_CANVAS").as_deref()!=Ok("0");
             if grow || enable {
                 let capacity=crate::renderer::scale::canvas_height(required.max(ui.surface_height));
                 ui.canvas_height=Some(capacity);

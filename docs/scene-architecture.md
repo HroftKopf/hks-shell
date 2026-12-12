@@ -528,13 +528,13 @@ The old config keys remain parseable but cannot override fixed geometry.
 
 ### Mode chooser to result list
 
-A fully opened chooser uses a distinct 150 ms absorption transition on
+A fully opened chooser uses a distinct 170 ms absorption transition on
 confirmation. The existing 440 ms compact morph is unchanged. The body
 expands in width and height concurrently, absorbs the three lobes with a
 smooth union, and fades their blurred symbols early. Shared CPU/WGSL
 geometry drives the glass outline and compositor blur region. The same
-phase drives both directions: the body height grows over 120 ms and
-result content fades in over the full 150 ms transition, with a temporary
+phase drives both directions: the body height grows over 140 ms and
+result content fades in over the full 170 ms transition, with a temporary
 3 logical-pixel glyph blur that resolves as opacity increases. Ordinary
 compact-to-list expansion uses the same visual treatment over 190 ms.
 Only result glyphs are isolated during blur; the neutral path retains the
@@ -552,3 +552,14 @@ fixed backing canvas once before the height tween, retaining that canvas until
 close. This avoids repeated Wayland configure/swapchain changes during absorption
 and keeps stationary mode symbols pixel-snapped. Other opens still use their
 existing canvas policy. No transition duration or shape track is changed.
+
+## Stable edge transition
+
+The fixed backing canvas is now enabled by default when client blur/input
+regions are supported. HKS_FIXED_CANVAS=0 selects the legacy resize path.
+Plain compact and expanded panels use the same analytic antialiasing and
+shadow. The compact chooser blends its sampled contour into the analytic
+body/lobe endpoints; confirmation starts from that identical endpoint.
+Vertical corner ramps use a C2 envelope with extra side-length budget rather
+than an abrupt change in ramp slope. No additional GPU pass is introduced.
+Native visual and memory validation are still required.

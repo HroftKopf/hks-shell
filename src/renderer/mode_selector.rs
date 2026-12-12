@@ -3,14 +3,19 @@
 use crate::geometry::{Curve,HorizontalSection,smoothing};
 pub const HEIGHT: f32 = 54.0;
 pub const DURATION: f32 = 0.440;
-pub const MERGE_DURATION:f32=0.150;
-pub const MERGE_HEIGHT_DURATION:f32=0.120;
+pub const MERGE_DURATION:f32=0.170;
+pub const MERGE_HEIGHT_DURATION:f32=0.140;
 // Both directions sample the same height and content tracks.
 pub fn merge_height(t:f32,list_height:f32)->f32{
     HEIGHT+(list_height-HEIGHT)*smooth(0.0,MERGE_HEIGHT_DURATION/MERGE_DURATION,t)
 }
 pub fn merge_list_alpha(t:f32)->f32{
     smooth(0.0,1.0,t)
+}
+/// Use the same analytic edge at both ends of a compact mode morph.
+/// The sampled liquid contour is needed only during its deformation.
+pub fn compact_render_weight(p:f32)->f32{
+    smooth(0.0,0.12,p)*(1.0-smooth(0.88,1.0,p))
 }
 // Opt-in diagnostic only: freeze the morph at a reproducible phase.
 pub fn debug_phase()->Option<f32>{
@@ -230,7 +235,7 @@ fn merge_distance(curve:&Curve,h:f32,shape:[f32;4],centers:[f32;3],rx0:f32,x:f32
     let taper=smooth(0.0,8.0,y.min(54.0-y));
     for i in 0..3{
         let f=shape[i+1];
-        if f<=0.001{continue;}
+        if f<=0.0{continue;}
         let rx=rx0;
         let ry=27.0;
         let q=((x-centers[i])/rx).hypot((y-27.0)/ry);
@@ -252,7 +257,7 @@ pub fn merge_region(curve:&Curve,w:f32,h:f32,t:f32,dest:(i32,i32),
     let shape=merge_shape(w,t);
     let mut out=curve.region_at((shape[0],h),dest,scale,27.0,
         [left+shape[0]*sx*0.5,top+h*sy*0.5]);
-    if shape[1..].iter().all(|&f|f<=0.001){return out;}
+    if shape[1..].iter().all(|&f|f<=0.0){return out;}
     let centers=[0,1,2].map(|i|center(w,1.0,i));
     let rx=radius_x(w,1.0,0);
     let x0=(left+(shape[0]-48.0).max(0.0)*sx).floor().max(0.0) as i32;
@@ -318,6 +323,13 @@ mod merge_tests{
             assert!(next.0>=last.0 && next.1>=last.1);
             last=next;
         }
+    }
+    #[test] fn compact_filter_has_continuous_endpoints(){
+        assert_eq!(compact_render_weight(0.0),0.0);
+        assert_eq!(compact_render_weight(1.0),0.0);
+        assert_eq!(compact_render_weight(0.5),1.0);
+        assert!(compact_render_weight(0.001)<0.001);
+        assert!(compact_render_weight(0.999)<0.001);
     }
     #[test] fn merge_starts_and_ends_at_rest(){
         let w=540.0;

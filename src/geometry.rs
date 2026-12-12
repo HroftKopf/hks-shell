@@ -76,8 +76,13 @@ impl Curve {
         let horizontal=std::f64::consts::FRAC_PI_2*f/(1.0-f*0.5);
         // All lengths below are expressed in units of the true arc radius.
         // Match horizontal and vertical ramp lengths at full expansion.
-        let t=(f64::from(available)/(r*horizontal).max(1e-9)).clamp(0.0,1.0);
-        let vertical=smoothing::fit_length(horizontal*t*t*(3.0-2.0*t),f64::from(available)/r);
+        // Reserve a little extra side length for the ramp. The old hard min
+        // changed its slope midway through the transition. A C2 envelope
+        // approaches the same full corner with zero velocity at both ends.
+        let budget=(r*horizontal).max(1e-9);
+        let t=(f64::from(available)/(1.5*budget)).clamp(0.0,1.0);
+        let eased=t*t*t*(10.0+t*(-15.0+6.0*t));
+        let vertical=smoothing::fit_length(horizontal*eased,f64::from(available)/r);
         if vertical<1e-8 {return base;}
         // Both normal panels and sampled morph profiles use these same
         // curvature ramps. The short side is independently constrained.
