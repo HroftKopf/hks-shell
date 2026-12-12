@@ -280,7 +280,7 @@ impl Settings {
             if selected || self.hover==Some(Hit::Category(page)){
                 item.panel=Some(plate(r,8.0,if selected{ACCENT}else{[0.28,0.34,0.39,0.10]}));
             }
-            item.children.push(LayerNode{icon:Some(SceneIcon{name:page.icon().into(),rect:Rect([x+7.0,y+4.0,22.0,22.0]),opacity:1.0}),..Default::default()});
+            item.children.push(LayerNode{icon:Some(SceneIcon{name:page.icon().into(),rect:Rect([x+5.625,y+2.625,24.75,24.75]),opacity:1.0}),..Default::default()});
             item.children.push(label([x+37.0,y+5.0,w-43.0,h-2.0],page.title(),15.0,if selected{[255;4]}else{FG}));
             categories.children.push(item);
         }
@@ -519,7 +519,7 @@ mod tests{
         assert_eq!(s.active_hit(INITIAL,physical),Some(Hit::Category(page)));
         let commands=s.scene(INITIAL).composition(Rect([0.0,0.0,INITIAL[0] as f32,INITIAL[1] as f32]));
         assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Text(label,_) if label.text=="Wi-Fi" && (label.font_size-15.0*UI_SCALE).abs()<0.001)));
-        assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Icon(icon,_) if icon.name==Page::Wifi.icon() && (icon.rect.0[2]-22.0*UI_SCALE).abs()<0.001)));
+        assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Icon(icon,_) if icon.name==Page::Wifi.icon() && (icon.rect.0[2]-24.75*UI_SCALE).abs()<0.001)));
     }
     #[test]fn navigation_capsule_has_independent_shadow_and_white_outline(){
         let l=layout(INITIAL).unwrap();

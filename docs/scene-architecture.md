@@ -659,3 +659,11 @@ Settings v12 clips navigation hover to a half of the shared capsule instead
 of painting an independent rounded button, and redraws all 17 category
 SVG icons with consistent tile dimensions, symbol weight and restrained
 color gradients. The launcher Settings app icon is unchanged.
+
+Settings v13 replaces the sidebar headings with a category search and local
+user identity (USER/LOGNAME). Search uses compositor XKB keymap text and
+supports Backspace, Ctrl+A to clear, Enter to select, and Escape to unfocus.
+It filters category rows, not individual preference values. Category icons
+have heavier rounded symbols and baked SVG shadows, with padded raster bounds
+preserving the previous visible tile size; labels request medium weight.
+Sidebar and navigation shadow alpha are both reduced by 15%.
