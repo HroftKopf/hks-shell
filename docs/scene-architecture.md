@@ -173,3 +173,17 @@ requests; text keeps the existing raster placement. Blur and input region use
 explicit canvas mapping. Capacity is reserved at open and grows before a larger
 target. Legacy path remains default. Build and visual validation pending; frame
 callbacks and full launcher Scene Graph migration remain open.
+
+## Sixteenth increment: frame scheduling and elapsed-time scroll
+
+HKS_FRAME_CALLBACKS=1 together with HKS_FIXED_CANVAS=1 enables experimental
+Wayland frame-callback gating on the launcher. Pending redraws are retained;
+input and repeat continue to be serviced while waiting. Failed acquisitions
+retry without waiting on an uncommitted callback; after 100 ms the gate opens
+as a fallback. Only callbacks matching the active surface's pending proxy
+release the gate. Scroll now uses elapsed-time exponential decay, calibrated
+to the old 0.22 step at 180 Hz, with exact terminal snap. Fixed-canvas intro
+frames avoid full refresh when the integer visual height is unchanged.
+Neither callback pacing nor fixed canvas is enabled by default. Compile,
+GPU timing and visual validation pending; launcher still has specialized
+analytic/glyph composition rather than full generic Scene Graph migration.

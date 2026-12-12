@@ -176,6 +176,9 @@ struct Ui {
     destination: (i32,i32),
     padding: i32,
     canvas_height: Option<i32>,
+    frame_callback: Option<wayland_client::protocol::wl_callback::WlCallback>,
+    frame_requested_at: Option<Instant>,
+    frame_pacing: bool,
     layer_surface: LayerSurface,
     surface_width: i32,
     surface_height: i32,
@@ -263,6 +266,7 @@ pub struct App {
     /// current value easing toward the target.
     scroll_px: f32,
     scroll_target: f32,
+    scroll_tick_at: Option<Instant>,
 
     /// Panel-height animation (design px): the shell grows/shrinks smoothly as
     /// results appear/disappear. `panel_h` is the live height driven toward
@@ -404,6 +408,7 @@ impl App {
             sel_anim: Instant::now() - Duration::from_secs(1),
             scroll_px: 0.0,
             scroll_target: 0.0,
+            scroll_tick_at:None,
             panel_h: SURFACE_HEIGHT as f32,
             panel_from: SURFACE_HEIGHT as f32,
             panel_to: SURFACE_HEIGHT as f32,
@@ -497,6 +502,7 @@ impl App {
         self.selected = 0;
         self.scroll_px = 0.0;
         self.scroll_target = 0.0;
+        self.scroll_tick_at=None;
         self.results.clear();
         self.separator_before = None;
         self.revealing = false;
@@ -572,6 +578,8 @@ impl App {
             destination: (on_w,on_h),
             padding,
             canvas_height,
+            frame_callback:None,frame_requested_at:None,
+            frame_pacing:canvas_height.is_some() && std::env::var_os("HKS_FRAME_CALLBACKS").is_some(),
             layer_surface,
             surface_width: width,
             surface_height: open_h,
@@ -876,13 +884,17 @@ impl App {
         }
         let diff = self.scroll_target - self.scroll_px;
         if diff.abs() < 0.4 {
+            self.scroll_tick_at=None;
             if self.scroll_px != self.scroll_target {
                 self.scroll_px = self.scroll_target;
                 self.refresh();
             }
             return;
         }
-        self.scroll_px += diff * 0.22;
+        let now=Instant::now();
+        let dt=self.scroll_tick_at.replace(now).map_or(1.0/180.0,|t|now.saturating_duration_since(t).as_secs_f32());
+        self.scroll_px += diff * crate::animation::decay_step(0.22,180.0,dt);
+        if (self.scroll_target-self.scroll_px).abs()<0.4 {self.scroll_px=self.scroll_target;self.scroll_tick_at=None;}
         self.refresh();
     }
 
@@ -1433,9 +1445,10 @@ impl App {
     /// (so the caller knows whether a redraw is already coming).
     fn set_panel_height(&mut self, h: i32) -> bool {
         if let Some(ui)=self.ui.as_mut() && ui.canvas_height.is_some() {
+            let changed=ui.surface_height!=h;
             ui.surface_height=h;
             if let Some(r)=ui.renderer.as_mut() {r.resize(ui.surface_width as u32,h.max(1) as u32);r.set_visual_height(self.panel_h);}
-            self.refresh();
+            if changed {self.refresh();} else {self.dirty=true;}
             return false;
         }
         let (dw, dh) = self.intro_offset();
@@ -1618,6 +1631,7 @@ impl App {
     /// Animation sampling order is unchanged, with a single subsequent present.
     pub fn tick_animations(&mut self) {
         self.tick_key_repeat();
+        if self.frame_waiting(){return;}
         self.tick_scroll();
         self.tick_mode();
         self.tick_sel_grow();
@@ -1628,14 +1642,19 @@ impl App {
     }
 
     pub fn needs_animation_frames(&self) -> bool {
-        self.key_held() || self.scrolling() || self.mode_animating()
+        self.key_held() || (!self.frame_waiting() && (self.scrolling() || self.mode_animating()
             || self.sel_grow_animating() || self.panel_animating()
             || self.reveal_animating() || self.ui_intro_animating()
-            || self.geometry_animating()
+            || self.geometry_animating()))
+    }
+
+    fn frame_waiting(&self)->bool {
+        self.ui.as_ref().is_some_and(|ui|ui.frame_pacing && ui.frame_callback.is_some() && ui.frame_requested_at.is_some_and(|t|t.elapsed()<Duration::from_millis(100)))
     }
 
     /// True if a redraw was requested since the last call (and clears it).
     pub fn take_dirty(&mut self) -> bool {
+        if self.frame_waiting(){return false;}
         std::mem::take(&mut self.dirty)
     }
 
@@ -1666,7 +1685,18 @@ impl App {
                     ui.blur_key = Some(key);
                 }
             }
-            if !r.render() { self.dirty=true; }
+            if ui.frame_pacing && ui.frame_callback.is_none() {
+                ui.frame_callback=Some(ui.layer_surface.wl_surface().frame(qh,()));
+                ui.frame_requested_at=Some(Instant::now());
+            }
+            if !r.render() {
+                // A failed acquisition has not committed the callback. Retry
+                // without waiting for a callback that the server cannot send yet.
+                ui.frame_requested_at=None;
+                self.dirty=true;
+            } else if ui.frame_pacing && ui.frame_callback.is_some() && ui.frame_requested_at.is_none() {
+                ui.frame_requested_at=Some(Instant::now());
+            }
         }
     }
 
@@ -1879,6 +1909,16 @@ impl Dispatch<wl_surface::WlSurface, ()> for App {
         _connection: &Connection,
         _queue_handle: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_callback::WlCallback,()> for App {
+    fn event(state:&mut Self,proxy:&wayland_client::protocol::wl_callback::WlCallback,event:wayland_client::protocol::wl_callback::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
+        if let wayland_client::protocol::wl_callback::Event::Done{..}=event {
+            if let Some(ui)=state.ui.as_mut() && ui.frame_callback.as_ref()==Some(proxy) {
+                ui.frame_callback=None;ui.frame_requested_at=None;
+            }
+        }
     }
 }
 

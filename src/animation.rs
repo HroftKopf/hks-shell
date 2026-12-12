@@ -84,3 +84,16 @@ mod easing_tests {
         assert!((cubic_bezier(0.22,0.61,0.36,1.0,1.0)-1.0).abs()<0.00001);
     }
 }
+
+/// Exponential interpolation with a reference refresh rate. Splitting a time
+/// interval into more frames does not change the remaining distance.
+pub fn decay_step(reference_step:f32,reference_hz:f32,dt:f32)->f32 {
+    if !dt.is_finite() || dt<=0.0 {return 0.0;}
+    1.0-(1.0-reference_step.clamp(0.0,1.0)).powf(reference_hz.max(0.0)*dt)
+}
+#[cfg(test)]
+mod decay_tests {
+    use super::*;
+    #[test] fn matches_reference_at_180hz(){assert!((decay_step(0.22,180.0,1.0/180.0)-0.22).abs()<0.00001);}
+    #[test] fn independent_of_frame_partition(){for hz in [60.0,120.0,180.0,240.0] {let remaining=(1.0-decay_step(0.22,180.0,1.0/hz)).powf(hz/10.0);let expected=1.0-decay_step(0.22,180.0,0.1);assert!((remaining-expected).abs()<0.00001);}}
+}
