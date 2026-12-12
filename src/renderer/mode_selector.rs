@@ -89,6 +89,23 @@ pub fn radius_x(w:f32,p:f32,i:usize)->f32 {
     };
     v*unit(w)
 }
+fn deformation(p:f32,i:usize)->f32 {
+    let delay=i as f32*0.055;
+    smooth(0.13+delay,0.34+delay,p)*(1.0-smooth(0.52+delay,0.86+delay,p))
+}
+// The horizontal mapping is strictly monotone: no fold or sharp join at the
+// centre. Negative q faces the preceding element; positive q faces the next.
+// A broad shoulder and a slightly pointed, rounded leading cap emerge from
+// the cubic/quartic warp, rather than a pair of different half-ellipses.
+fn lobe_field(x:f32,c:f32,rx:f32,ry:f32,amount:f32)->f32 {
+    let q=(x-c)/rx;
+    let u=q.clamp(-2.0,2.0);
+    // Odd component changes the cap curvature; even component shifts the
+    // left/right extent. Outside the useful interval continue monotonically.
+    let warp=|v:f32| v+amount*(0.14*v*v+0.12*v*v*v);
+    let z=warp(u)+(q-u)*(1.0+amount*(0.28*u+0.36*u*u));
+    ry*ry*(1.0-z*z)
+}
 pub fn icon_alpha(p:f32,i:usize)->f32 {
     let lag=i as f32*0.035;
     smooth(0.50+lag,0.83+lag,p)
@@ -101,8 +118,8 @@ pub fn input_right(w:f32,p:f32)->f32 {main_width(w,p)-10.0}
 
 pub fn hit(w:f32,p:f32,x:f32,y:f32)->Option<usize> {
     if p<0.82 || w<=0.0 {return None;}
-    (0..3).find(|&i| ((x-center(w,p,i))/radius_x(w,p,i)).powi(2)
-        +((y-HEIGHT*0.5)/radius_y(p,i)).powi(2)<=1.0)
+    (0..3).find(|&i| (y-HEIGHT*0.5).powi(2)<=lobe_field(
+        x,center(w,p,i),radius_x(w,p,i).max(0.01),radius_y(p,i),deformation(p,i)))
 }
 
 // A packed one-dimensional squared-height field, shared by GPU and Wayland.
@@ -128,7 +145,11 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
     let cs=[center(w,p,0),center(w,p,1),center(w,p,2)];
     let ry=[radius_y(p,0),radius_y(p,1),radius_y(p,2)];
     let rx=[0,1,2].map(|i|radius_x(w,p,i).max(0.01));
-    let ranges=[(0.22,0.43),(0.46,0.62),(0.59,0.75)];
+    let shape=[0,1,2].map(|i|deformation(p,i));
+    // Keep the chain broad while the leading cap pulls away. The pairwise
+    // necks then thin in sequence, instead of inheriting a narrow ellipse
+    // intersection for the entire movement.
+    let ranges=[(0.20,0.43),(0.46,0.68),(0.59,0.80)];
     let ks=ranges.map(|(a,b)|760.0*(1.0-smooth(a,b,p)));
     let m=smooth(0.0,0.22,p);
     let mut raw=[0.0_f32;N];
@@ -136,7 +157,8 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
         let x=j as f32*step-PAD;
         let mut h=capsule(x,width);
         for i in 0..3{
-            h=smax(h,ry[i].powi(2)*(1.0-((x-cs[i])/rx[i]).powi(2)),ks[i]);
+            let lobe=lobe_field(x,cs[i],rx[i],ry[i],shape[i]);
+            h=smax(h,lobe,ks[i]);
         }
         // Smooth upper saturation, identical to V14. No hard Y intersection.
         if h>675.0 {
@@ -203,6 +225,26 @@ pub fn region(_curve:&Curve,w:f32,p:f32,dest:(i32,i32),scale:(f32,f32),center_xy
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn lobe_deforms_and_recovers(){
+        let w=580.0;
+        let p=0.40;
+        let c=center(w,p,0);
+        let rx=radius_x(w,p,0);
+        let ry=radius_y(p,0);
+        let a=deformation(p,0);
+        assert!(a>0.5);
+        let left=lobe_field(c-rx*0.7,c,rx,ry,a);
+        let right=lobe_field(c+rx*0.7,c,rx,ry,a);
+        assert!((left-right).abs()>10.0);
+        assert_eq!(deformation(1.0,0),0.0);
+        for i in 0..3{
+            let c=center(w,1.0,i);
+            let rx=radius_x(w,1.0,i);
+            let ry=radius_y(1.0,i);
+            assert!((lobe_field(c-rx,c,rx,ry,0.0)).abs()<0.01);
+            assert!((lobe_field(c+rx,c,rx,ry,0.0)).abs()<0.01);
+        }
+    }
     #[test] fn endpoints_and_height(){
         let w=580.0;
         assert_eq!(main_width(w,0.0),580.0);

@@ -454,3 +454,12 @@ within the original 54 px envelope; endpoint geometry and icon timing remain
 unchanged. Compact coverage uses a minimum 0.85 physical-pixel AA half-width
 (with a degenerate-gradient cap). Static material and constant outline are
 retained. Native visual testing is required.
+
+### Asymmetric droplet geometry (shape pass)
+
+Keep 490 ms and the existing V14 material and antialiasing. A monotone
+polynomial coordinate warp changes the leading and trailing cap curvature
+independently during extraction; the lobes return to their original final
+ellipses. Pairwise neck release is staggered, with a longer broad-chain
+phase. The same field drives the shared GPU profile, Wayland mask and mode
+hit test. Visual comparison against the supplied reference remains pending.
