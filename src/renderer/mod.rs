@@ -205,6 +205,8 @@ struct Uniforms {
     effects: [f32;4], // outline width, shadow opacity, softness, y offset
     margin: [f32;4], // physical margin in x/y, reserved z/w
     planes: [[f32; 4]; crate::geometry::PLANES],
+    mode_profile: mode_selector::PackedProfile,
+    mode_centers: [f32;4],
 }
 
 impl Uniforms {
@@ -260,6 +262,8 @@ impl Uniforms {
             effects: layer.effects,
             margin: layer.margin,
             planes: curve.planes,
+            mode_profile: if lh<=BAR_H+0.01 {mode_selector::profile(lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
+            mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw)],
         }
     }
 }
@@ -1260,6 +1264,9 @@ impl Renderer {
         );
         if let Some(height)=self.visual_height {
             uniforms.resolution[1]=height;
+            if height<=BAR_H+0.01 && self.context.logical.1 as f32>BAR_H+0.01 {
+                uniforms.mode_profile=mode_selector::profile(uniforms.resolution[0],self.mode_stretch);
+            }
             let (hw,hh,rr)=self.curve.panel(self.context.logical.0 as f32,height,self.params.radius);
             uniforms.panel[0]=hw;uniforms.panel[1]=hh;uniforms.panel[2]=rr;
             uniforms.extra[3]=self.render_scale;
@@ -1405,7 +1412,7 @@ impl Renderer {
     pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
         let w=self.context.logical.0 as f32;
         let h=self.visual_height.unwrap_or(self.context.logical.1 as f32);
-        if self.mode_stretch>0.0 && h<=BAR_H+0.01 && self.continuous {
+        if h<=BAR_H+0.01 {
             let (dw,dh)=destination;
             if dw<=0||dh<=0 {return Vec::new();}
             let (sx,sy,cy)=if self.visual_height.is_some() {

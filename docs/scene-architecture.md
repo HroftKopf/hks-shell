@@ -431,3 +431,17 @@ animate each droplet's center and radius, and use three staggered neck releases.
 The icon alpha and Gaussian blur levels follow the individual droplet tracks.
 No extra surfaces or GPU passes. The CPU mask, hit-test and WGSL use matching
 track values. Runtime visual and performance verification remain pending.
+
+### Approved V14 liquid selector
+
+550 ms. One squared-height profile, generated in Rust and uploaded as 2048
+packed uniform samples, defines compact glass and conservative Wayland regions.
+The V14 preview's PCHIP timing, smooth maximum (720 squared px), saturation
+at 27², and spatial Gaussian smoothing are retained. The bar is 54 px high;
+mode lobes grow from vertical radii 27/20/17 to 27 px, with fixed horizontal
+radius 26.5 px at the reference width. Icons appear from 50% onward. Compact
+material is static (configured tint/alpha/outline), without moving highlight
+or exterior shadow; expanded panels retain their original material. A selected
+scope is highlighted only once the morph is complete. GPU outline distance is
+computed from local profile segments, rather than the preview's raster EDT.
+Native visual validation and performance measurements are still required.

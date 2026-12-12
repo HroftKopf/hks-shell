@@ -33,6 +33,8 @@ struct Uniforms {
     effects: vec4<f32>,
     margin: vec4<f32>,
     planes: array<vec4<f32>, 128>,
+    mode_profile: array<vec4<f32>,512>,
+    mode_centers: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -120,134 +122,53 @@ fn sd_continuous_shape(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
 fn sd_continuous_panel(p:vec2<f32>)->f32 {
     return sd_continuous_shape(p,u.panel.xy,u.panel.z);
 }
-fn liquid_union(a:f32,b:f32,k:f32)->f32 {
-    if k<=0.0001 {return min(a,b);}
-    let h=max(k-abs(a-b),0.0)/k;
-    return min(a,b)-h*h*k*0.25;
+// V14 compact silhouette: the CPU uploads the same squared-height profile
+// used for the compositor blur/input region. Uniform samples are linearly
+// interpolated; the closest local contour segment gives a stable outline.
+fn profile_at(i:u32)->f32 {
+    return u.mode_profile[i/4u][i%4u];
 }
-// Same logical geometry as renderer/mode_selector.rs.
-fn raw_width(t:f32)->f32 {
-    if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return 0.0+q*(0.0+q*(26.3492063+q*-6.3492063));}
-    if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return 20.0+q*(33.6507937+q*(154.932992+q*-82.5837857));}
-    if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return 126.0+q*(82.9966979+q*(57.8457866+q*-64.8424845));}
-    if t<=0.55 {let q=clamp((t-0.43)/0.12,0.0,1.0);return 202.0+q*(3.8407547+q*(-1.6815093+q*-0.1592453));}
-    if t<=0.74 {let q=clamp((t-0.55)/0.19,0.0,1.0);return 204.0+q*(0.0+q*(-54.0+q*36.0));}
-    if t<=1.0 {let q=clamp((t-0.74)/0.26,0.0,1.0);return 186.0+q*(0.0+q*(0.0+q*0.0));}
-    return 186.0;
+fn profile_height(x:f32)->f32{
+    let q=clamp((x+20.0)/(u.resolution.x+40.0)*2047.0,0.0,2047.0);
+    let i=u32(floor(q));
+    return mix(profile_at(i),profile_at(min(i+1u,2047u)),fract(q));
 }
-fn raw_x0(t:f32)->f32 {
-    if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -107.0+q*(0.0+q*(-3.5625+q*0.5625));}
-    if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -110.0+q*(-5.4375+q*(-53.6828673+q*30.1203673));}
-    if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -139.0+q*(-19.4498484+q*(-9.1003033+q*12.5501516));}
-    if t<=0.55 {let q=clamp((t-0.43)/0.12,0.0,1.0);return -155.0+q*(0.0+q*(1.4381779+q*-0.4381779));}
-    if t<=0.68 {let q=clamp((t-0.55)/0.13,0.0,1.0);return -154.0+q*(1.691974+q*(8.6160521+q*-6.308026));}
-    if t<=0.83 {let q=clamp((t-0.68)/0.15,0.0,1.0);return -150.0+q*(0.0+q*(-6.0+q*4.0));}
-    if t<=1.0 {let q=clamp((t-0.83)/0.17,0.0,1.0);return -152.0+q*(0.0+q*(3.0+q*-2.0));}
-    return -151.0;
-}
-fn raw_x1(t:f32)->f32 {
-    if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -65.0+q*(0.0+q*(-3.5625+q*0.5625));}
-    if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -68.0+q*(-5.4375+q*(-65.1084682+q*41.5459682));}
-    if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -97.0+q*(-9.5476609+q*(1.0953218+q*2.4523391));}
-    if t<=0.55 {let q=clamp((t-0.43)/0.12,0.0,1.0);return -103.0+q*(0.0+q*(13.4522293+q*-5.4522293));}
-    if t<=0.66 {let q=clamp((t-0.55)/0.11,0.0,1.0);return -95.0+q*(9.6687898+q*(22.6624204+q*-18.3312102));}
-    if t<=0.76 {let q=clamp((t-0.66)/0.1,0.0,1.0);return -81.0+q*(0.0+q*(-7.7275542+q*3.7275542));}
-    if t<=0.89 {let q=clamp((t-0.76)/0.13,0.0,1.0);return -85.0+q*(-5.5541796+q*(-6.8916409+q*6.4458204));}
-    if t<=1.0 {let q=clamp((t-0.89)/0.11,0.0,1.0);return -91.0+q*(0.0+q*(6.0+q*-4.0));}
-    return -89.0;
-}
-fn raw_x2(t:f32)->f32 {
-    if t<=0.15 {let q=clamp((t-0.0)/0.15,0.0,1.0);return -27.0+q*(0.0+q*(-3.7826087+q*0.7826087));}
-    if t<=0.3 {let q=clamp((t-0.15)/0.15,0.0,1.0);return -30.0+q*(-5.2173913+q*(-47.4287189+q*32.6461102));}
-    if t<=0.43 {let q=clamp((t-0.3)/0.13,0.0,1.0);return -50.0+q*(-1.851632+q*(0.7032641+q*0.148368));}
-    if t<=0.55 {let q=clamp((t-0.43)/0.12,0.0,1.0);return -51.0+q*(0.0+q*(14.9066874+q*-5.9066874));}
-    if t<=0.7 {let q=clamp((t-0.55)/0.15,0.0,1.0);return -42.0+q*(15.1166407+q*(41.7667185+q*-32.8833593));}
-    if t<=0.81 {let q=clamp((t-0.7)/0.11,0.0,1.0);return -18.0+q*(0.0+q*(-4.6363636+q*1.6363636));}
-    if t<=0.92 {let q=clamp((t-0.81)/0.11,0.0,1.0);return -21.0+q*(-4.3636364+q*(-15.2727273+q*11.6363636));}
-    if t<=1.0 {let q=clamp((t-0.92)/0.08,0.0,1.0);return -29.0+q*(0.0+q*(6.0+q*-4.0));}
-    return -27.0;
-}
-fn raw_rad1(t:f32)->f32 {
-    if t<=0.38 {let q=clamp((t-0.0)/0.38,0.0,1.0);return 20.0+q*(0.0+q*(1.0042805+q*-0.0042805));}
-    if t<=0.58 {let q=clamp((t-0.38)/0.2,0.0,1.0);return 21.0+q*(1.0503787+q*(14.3992427+q*-9.9496213));}
-    if t<=1.0 {let q=clamp((t-0.58)/0.42,0.0,1.0);return 26.5+q*(0.0+q*(0.0+q*0.0));}
-    return 26.5;
-}
-fn raw_rad2(t:f32)->f32 {
-    if t<=0.38 {let q=clamp((t-0.0)/0.38,0.0,1.0);return 17.0+q*(0.0+q*(1.0250896+q*-0.0250896));}
-    if t<=0.58 {let q=clamp((t-0.38)/0.2,0.0,1.0);return 18.0+q*(1.0394265+q*(7.921147+q*-3.9605735));}
-    if t<=0.72 {let q=clamp((t-0.58)/0.14,0.0,1.0);return 23.0+q*(3.5+q*(3.5+q*-3.5));}
-    if t<=1.0 {let q=clamp((t-0.72)/0.28,0.0,1.0);return 26.5+q*(0.0+q*(0.0+q*0.0));}
-    return 26.5;
-}
-
-fn track_width(t:f32)->f32 {
-    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
-    return raw_width(t-h)*0.25+raw_width(t)*0.5+raw_width(t+h)*0.25;
-}
-fn track_x0(t:f32)->f32 {
-    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
-    return raw_x0(t-h)*0.25+raw_x0(t)*0.5+raw_x0(t+h)*0.25;
-}
-fn track_x1(t:f32)->f32 {
-    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
-    return raw_x1(t-h)*0.25+raw_x1(t)*0.5+raw_x1(t+h)*0.25;
-}
-fn track_x2(t:f32)->f32 {
-    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
-    return raw_x2(t-h)*0.25+raw_x2(t)*0.5+raw_x2(t+h)*0.25;
-}
-fn track_rad1(t:f32)->f32 {
-    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
-    return raw_rad1(t-h)*0.25+raw_rad1(t)*0.5+raw_rad1(t+h)*0.25;
-}
-fn track_rad2(t:f32)->f32 {
-    let h=0.045*smoothstep(0.0,0.12,t)*smoothstep(0.0,0.12,1.0-t);
-    return raw_rad2(t-h)*0.25+raw_rad2(t)*0.5+raw_rad2(t+h)*0.25;
-}
-
-fn mode_center(w:f32,t:f32,i:u32)->f32 {
-    var offset=track_x2(t);
-    if i==0u {offset=track_x0(t);}
-    if i==1u {offset=track_x1(t);}
-    return w+offset*clamp(w/580.0,0.0,1.0);
-}
-fn mode_radius(unit:f32,t:f32,i:u32)->f32 {
-    var r=track_rad2(t);
-    if i==0u {r=26.5;}
-    if i==1u {r=track_rad1(t);}
-    return r*unit;
-}
-fn mode_neck(unit:f32,t:f32,i:u32)->f32 {
-    var range=vec2<f32>(0.59,0.75);
-    if i==0u {range=vec2<f32>(0.22,0.43);}
-    if i==1u {range=vec2<f32>(0.46,0.62);}
-    return 28.0*unit*(1.0-smoothstep(range.x,range.y,t));
+fn compact_distance(p:vec2<f32>)->f32{
+    let y=abs(p.y-27.0);
+    let h=profile_height(p.x);
+    let f=y*y-h;
+    // The true local distance to the sampled boundary, including the
+    // horizontal closure at zero crossings. Avoid the normal-length
+    // singularity at pinch-off which caused bright transient necks.
+    let step=(u.resolution.x+40.0)/2047.0;
+    let center=i32(floor((p.x+20.0)/step));
+    var best=4.0;
+    for(var j=-12;j<=12;j+=1){
+        let k=clamp(center+j,0,2046);
+        let x0=f32(k)*step-20.0;
+        let x1=x0+step;
+        let a=profile_at(u32(k));
+        let b=profile_at(u32(k+1));
+        if a>=0.0 || b>=0.0 {
+            var v0=vec2<f32>(x0,sqrt(max(a,0.0)));
+            var v1=vec2<f32>(x1,sqrt(max(b,0.0)));
+            if a<0.0 {v0.x=mix(x0,x1,-a/(b-a));}
+            if b<0.0 {v1.x=mix(x0,x1,a/(a-b));}
+            let e=v1-v0;
+            let q=vec2<f32>(p.x,y)-v0;
+            let t=clamp(dot(q,e)/max(dot(e,e),0.000001),0.0,1.0);
+            best=min(best,length(q-t*e));
+        }
+    }
+    return select(best,-best,f<=0.0);
 }
 fn launcher_distance(p:vec2<f32>)->f32 {
     let res=u.resolution;
+    if res.y<=54.01 {return compact_distance(p);}
     let half=res*0.5;
     let rr=clamp(u.radius,1.0,min(half.x,half.y)-0.5);
-    var old=sd_squircle(p-half,half,rr,0.0);
-    if u.panel.w>0.0 {old=sd_continuous_panel(p-half);}
-    let t=clamp(u.mode_sel.y,0.0,1.0);
-    if t<=0.0 || res.y>54.01 {return old;}
-    let unit=clamp(res.x/580.0,0.0,1.0);
-    let width=res.x-track_width(t)*unit;
-    let mid=vec2<f32>(width*0.5,27.0);
-    var d=sd_squircle(p-mid,mid, min(rr,min(mid.x,mid.y)-0.5),0.0);
-    if u.panel.w>0.0 {
-        let hw=max(mid.x-0.5,0.5);
-        let radius=min(u.panel.z,hw/u.panel.w);
-        d=sd_continuous_shape(p-mid,vec2<f32>(hw,27.0),radius);
-    }
-    for(var i=0u;i<3u;i+=1u) {
-        let cx=mode_center(res.x,t,i);
-        d=liquid_union(d,length(p-vec2<f32>(cx,27.0))-mode_radius(unit,t,i),mode_neck(unit,t,i));
-    }
-    // Keep the material inside the original search-row height, while
-    // retaining independent horizontal trajectories and the exterior shadow.
-    return max(mix(old,d,smoothstep(0.0,0.22,t)),abs(p.y-27.0)-27.0);
+    if u.panel.w>0.0 {return sd_continuous_panel(p-half);}
+    return sd_squircle(p-half,half,rr,0.0);
 }
 
 // Gaussian-smoothed step: the exact convolution of a straight silhouette edge
@@ -298,11 +219,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let aa = max(0.5*length(grad),0.0001);
     let normal = grad*vec2<f32>(csx,csy);
     let ny = clamp(normal.y/max(length(normal),0.0001),-1.0,1.0);
-    let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0);
+    let feather = select(max(u.edge_feather,0.5),aa,u.panel.w>0.0 || res.y<=54.01);
     let coverage = 1.0 - smoothstep(-feather,feather,dist);
     let inner_cov = 1.0-smoothstep(-feather,feather,dist+max(u.effects.x,0.0));
     var shadow_alpha = 0.0;
-    if (u.panel.w > 0.0 && u.effects.y > 0.0) {
+    if (res.y>54.01 && u.panel.w > 0.0 && u.effects.y > 0.0) {
         // Dynamic sigma is bounded by geometry::MAX_SHADOW_SIGMA; the
         // transparent margin accommodates the maximum tail and y offset.
         let sigma = clamp(u.effects.z, 1.0, 25.0);
@@ -343,6 +264,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Keep an unmodified material sample for the outline ring. Inner controls
     // and row plates must not brighten or thicken the perimeter.
+    // V14 compact material: a single tint/alpha, no moving highlight,
+    // directional shadow or depth-dependent opacity.
+    if res.y<=54.01 {rgb=u.tint; a=clamp(u.base_alpha,0.0,0.65);}
     let edge_rgb = rgb;
     let edge_alpha = a;
     // The result viewport ends 9 logical px above the panel bottom.
@@ -360,15 +284,13 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     rgb = mix(rgb, vec3<f32>(0.9, 0.9, 0.93), icon_cov);
     a = max(a, icon_cov * 0.85);
 
-    // The mode buttons are part of the outer liquid silhouette, not painted
-    // over a rectangular plate. Tint only the selected detached button.
+    // Only the completed chooser shows a selected scope; the V14 morph
+    // itself has no moving selection sheen. Preserve keyboard feedback.
     let t=clamp(u.mode_sel.y,0.0,1.0);
-    if t>0.0 && res.y<=54.01 && u.mode_sel.x>=1.0 {
-        let unit=clamp(res.x/580.0,0.0,1.0);
+    if t>=1.0 && res.y<=54.01 && u.mode_sel.x>=1.0 {
         let i=u32(clamp(u.mode_sel.x-1.0,0.0,2.0));
-        let cx=mode_center(res.x,t,i);
-        let d=length(p-vec2<f32>(cx,27.0))-mode_radius(unit,t,i);
-        let selected=(1.0-smoothstep(-0.75,0.75,d))*coverage*smoothstep(0.82,1.0,t);
+        let q=(p-vec2<f32>(u.mode_centers[i],27.0))/vec2<f32>(max(u.mode_centers.w,0.01),27.0);
+        let selected=(1.0-smoothstep(0.94,1.0,length(q)))*coverage;
         rgb=mix(rgb,vec3<f32>(1.0),selected*0.20);
         a=max(a,selected*0.20);
     }
