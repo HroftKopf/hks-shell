@@ -28,7 +28,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Close,Back,Forward,OpenConfig,PositionDown,PositionUp}
+enum Hit {Category(Page),Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency}
 pub struct Settings {
     page:Page,
     history:Vec<Page>,
@@ -55,12 +55,9 @@ fn category_rows(side:Rect)->Vec<Rect>{
     let [x,y,w,h]=side.0;
     vertical_rows(Rect([x,y+64.0,w,h-64.0]),10.0,32.0,3.0,PAGES.len())
 }
-fn close_rect(side:Rect)->Rect{
-    let [x,y,_,_]=side.0;Rect([x+17.0,y+17.0,14.0,14.0])
-}
 fn nav_rect(content:Rect,forward:bool)->Rect{
-    let [x,y,_,_]=content.0;
-    Rect([x+16.0+if forward{30.0}else{0.0},y+12.0,30.0,32.0])
+    let [x,y,_,_]=group_rect(content,59.0,1).0;
+    Rect([x+if forward{30.0}else{0.0},y-70.0,30.0,32.0])
 }
 fn group_rect(content:Rect,top:f32,count:usize)->Rect{
     let [x,y,w,_]=content.0;
@@ -74,12 +71,19 @@ fn position_rect(content:Rect,up:bool)->Rect{
     let [x,y,w,_]=group_rect(content,59.0,2).0;
     Rect([x+w-12.0-if up{26.0}else{58.0},y+ROW_H+5.0,26.0,26.0])
 }
+fn transparency_row(content:Rect)->Rect{
+    let [x,y,w,_]=group_rect(content,59.0,4).0;
+    Rect([x,y+3.0*ROW_H,w,ROW_H])
+}
+fn toggle_rect(row:Rect)->Rect{
+    let [x,y,w,h]=row.0;Rect([x+w-12.0-38.0,y+(h-22.0)*0.5,38.0,22.0])
+}
 fn hit(size:[u32;2],page:Page,p:[f64;2])->Option<Hit>{
     let l=layout(size)?;
-    if contains(close_rect(l.sidebar),p){return Some(Hit::Close);}
     if contains(nav_rect(l.content,false),p){return Some(Hit::Back);}
     if contains(nav_rect(l.content,true),p){return Some(Hit::Forward);}
     if page==Page::General && contains(config_rect(l.content),p){return Some(Hit::OpenConfig);}
+    if page==Page::Appearance && contains(toggle_rect(transparency_row(l.content)),p){return Some(Hit::ReduceTransparency);}
     if page==Page::Launcher{
         if contains(position_rect(l.content,false),p){return Some(Hit::PositionDown);}
         if contains(position_rect(l.content,true),p){return Some(Hit::PositionUp);}
@@ -117,19 +121,18 @@ impl Settings {
     }
     pub fn clickable(&self)->bool {self.hover.is_some()}
     pub fn navigate(&mut self,back:bool){self.select(self.page.next(back));}
-    /// Returns true only for the close action.
-    pub fn activate(&mut self,size:[u32;2],p:[f64;2])->bool{
+    pub fn activate(&mut self,size:[u32;2],p:[f64;2]){
         match self.active_hit(size,p){
-            Some(Hit::Close)=>return true,
             Some(Hit::Category(page))=>self.select(page),
             Some(Hit::Back)=>self.travel(false),
             Some(Hit::Forward)=>self.travel(true),
             Some(Hit::OpenConfig)=>self.open_config(),
             Some(Hit::PositionDown)=>self.change_position(false),
             Some(Hit::PositionUp)=>self.change_position(true),
+            Some(Hit::ReduceTransparency)=>self.toggle_transparency(),
             None=>{}
         }
-        self.pointer(size,Some(p));false
+        self.pointer(size,Some(p));
     }
     fn change_position(&mut self,up:bool){
         // Reload first, so repeated edits use the latest on-disk value.
@@ -137,6 +140,12 @@ impl Settings {
         let next=if up{current.saturating_add(5).min(60)}else{current.saturating_sub(5).max(20)};
         match crate::config::save_position(next){
             Ok(())=>{self.config=crate::config::Config::load();self.status=Some("Saved. Applies the next time the launcher opens.".into());}
+            Err(err)=>self.status=Some(format!("Could not save: {err}")),
+        }
+    }
+    fn toggle_transparency(&mut self){
+        match crate::config::toggle_reduce_transparency(){
+            Ok(())=>{self.config=crate::config::Config::load();self.status=Some("Saved. Applies to the launcher and settings.".into());}
             Err(err)=>self.status=Some(format!("Could not save: {err}")),
         }
     }
@@ -151,15 +160,10 @@ impl Settings {
 
     pub fn scene(&self,size:[u32;2],blur:bool)->LayerNode{
         let Some(l)=layout(size) else{return LayerNode::default();};
-        let mut sidebar=glass(l.sidebar,if blur{0.80}else{1.0});
+        let translucent=blur && !self.config.glass.reduce_transparency;
+        let mut sidebar=glass(l.sidebar,if translucent{0.80}else{1.0});
         let [sx,sy,sw,_]=l.sidebar.0;
-        let close=close_rect(l.sidebar);
-        sidebar.children.push(LayerNode{panel:Some(plate(close,7.0,if self.hover==Some(Hit::Close){[0.87,0.19,0.22,1.0]}else{[0.96,0.34,0.35,1.0]})),..Default::default()});
-        if self.hover==Some(Hit::Close){
-            let [x,y,_,_]=close.0;
-            sidebar.children.push(label([x+3.0,y-1.0,13.0,18.0],"×",11.0,[100,24,24,255]));
-        }
-        sidebar.children.push(label([sx+41.0,sy+13.0,sw-52.0,25.0],"Settings",16.0,FG));
+        sidebar.children.push(label([sx+19.0,sy+14.0,sw-38.0,25.0],"Settings",18.0,FG));
         sidebar.children.push(label([sx+19.0,sy+49.0,sw-38.0,18.0],"Categories",11.0,SECONDARY));
         for (r,page) in category_rows(l.sidebar).into_iter().zip(PAGES){
             let selected=page==self.page;
@@ -173,8 +177,8 @@ impl Settings {
             sidebar.children.push(item);
         }
 
-        let mut content=glass(l.content,if blur{0.91}else{1.0});
-        let [x,y,w,_]=l.content.0;
+        let mut content=glass(l.content,if translucent{0.91}else{1.0});
+        let [_,y,_,_]=l.content.0;
         let [group_x,_,group_w,_]=group_rect(l.content,59.0,1).0;
         let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
         content.children.push(LayerNode{panel:Some(plate(Rect([back.0[0],back.0[1],60.0,32.0]),16.0,[1.0,1.0,1.0,0.54])),..Default::default()});
@@ -183,7 +187,7 @@ impl Settings {
             if enabled && self.hover==Some(target){content.children.push(LayerNode{panel:Some(plate(r,15.0,[0.28,0.34,0.39,0.11])),..Default::default()});}
             content.children.push(label([bx+10.0,by+1.0,bw-10.0,bh],symbol,23.0,if enabled{FG}else{MUTED}));
         }
-        content.children.push(label([x+88.0,y+14.0,w-104.0,31.0],self.page.title(),20.0,FG));
+        content.children.push(label([group_x+72.0,y+14.0,group_w-72.0,31.0],self.page.title(),20.0,FG));
 
         match self.page{
             Page::General=>{
@@ -217,9 +221,12 @@ impl Settings {
             Page::Appearance=>{
                 let p=self.config.glass_params();
                 let radius=format!("{:.0} px",p.radius);
-                let opacity=format!("{:.0}% · preset",p.base_alpha*100.0);
-                add_group(&mut content,l.content,59.0,"Theme",&[("Appearance","macOS-style"),("Material","Glass"),("Opacity",&opacity)],false,false);
-                add_group(&mut content,l.content,203.0,"Windows",&[("Corner radius",&radius),("Corners","Continuous")],false,false);
+                let reduced=self.config.glass.reduce_transparency;
+                let opacity=format!("{:.0}%",p.base_alpha*100.0);
+                add_group(&mut content,l.content,59.0,"Theme",&[("Appearance","macOS-style"),("Material",if reduced{"Opaque"}else{"Glass"}),("Opacity",&opacity),("Reduce transparency","")],false,false);
+                add_toggle(&mut content,toggle_rect(transparency_row(l.content)),reduced,self.hover==Some(Hit::ReduceTransparency));
+                add_group(&mut content,l.content,239.0,"Windows",&[("Launcher corner radius",&radius),("Corners","Continuous")],false,false);
+                if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+346.0,group_w-8.0,36.0],status,12.0,SECONDARY));}
             }
             Page::Language=>{
                 add_group(&mut content,l.content,59.0,"Language",&[("Interface language","English")],false,false);
@@ -252,6 +259,19 @@ fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&s
     }
     group.clip=Some(Rect([gx,gy,gw,gh]));
     root.children.push(group);
+}
+fn add_toggle(root:&mut LayerNode,rect:Rect,on:bool,hover:bool){
+    let [x,y,w,h]=rect.0;
+    let fill=match (on,hover){
+        (true,true)=>[0.18,0.36,0.66,1.0],
+        (true,false)=>ACCENT,
+        (false,true)=>[0.43,0.48,0.52,0.52],
+        (false,false)=>[0.43,0.48,0.52,0.34],
+    };
+    root.children.push(LayerNode{panel:Some(plate(rect,h*0.5,fill)),..Default::default()});
+    let diameter=h-4.0;
+    let left=x+if on{w-diameter-2.0}else{2.0};
+    root.children.push(LayerNode{panel:Some(plate(Rect([left,y+2.0,diameter,diameter]),diameter*0.5,[1.0;4])),..Default::default()});
 }
 fn label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
     LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,align_right:false}),..Default::default()}
@@ -293,6 +313,12 @@ mod tests{
             assert_eq!(hit([1800,800],Page::Launcher,[(x+5.0)as f64,(y+5.0)as f64]),Some(expected));
         }
         assert_eq!(CORNER_RADIUS,24.0);
+    }
+    #[test]fn transparency_toggle_hit_and_removed_close(){
+        let size=MINIMUM;let l=layout(size).unwrap();
+        let [x,y,_,_]=toggle_rect(transparency_row(l.content)).0;
+        assert_eq!(hit(size,Page::Appearance,[(x+4.0)as f64,(y+4.0)as f64]),Some(Hit::ReduceTransparency));
+        assert_eq!(hit(size,Page::General,[(l.sidebar.0[0]+24.0)as f64,(l.sidebar.0[1]+24.0)as f64]),None);
     }
     #[test]fn navigation_history_branches_after_back(){
         let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,hover:None,status:None,config:crate::config::Config::default()};

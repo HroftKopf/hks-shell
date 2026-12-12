@@ -43,6 +43,8 @@ pub struct Glass {
     /// Base material alpha (how strongly the backdrop is darkened).
     #[serde(alias="base_alpha")]
     pub opacity: f32,
+    /// User override applied after the theme preset.
+    pub reduce_transparency: bool,
     /// Legacy key, accepted but ignored. See CORNER_RADIUS.
     pub corner_radius: f32,
     pub edge_feather: f32,
@@ -85,6 +87,7 @@ impl Default for Glass {
         Self {
             tint: "#05050A".to_string(),
             opacity: 0.30,
+            reduce_transparency:false,
             corner_radius: CORNER_RADIUS, // total smoothed corner extent
             edge_feather: 0.75,
             material_fade_width: 20.0,
@@ -132,7 +135,7 @@ impl Config {
     pub fn position_percent(&self)->u32 {(self.vertical_anchor()*100.0).round() as u32}
 
     pub fn glass_params(&self) -> GlassParams {
-        self.theme.apply(GlassParams {
+        let mut params=self.theme.apply(GlassParams {
             palette: Palette::MACOS,
             radius: CORNER_RADIUS,
             edge_feather: self.glass.edge_feather,
@@ -153,25 +156,40 @@ impl Config {
             corner_smoothing_row: self.glass.corner_smoothing_row,
             corner_smoothing_card: self.glass.corner_smoothing_card,
             corner_smoothing_small: self.glass.corner_smoothing_small,
-        })
+        });
+        if self.glass.reduce_transparency{params.base_alpha=1.0;}
+        params
     }
 }
 
 /// Edit one key without rewriting unrelated settings or TOML comments.
 pub(crate) fn update_position_text(text:&str,percent:u32)->Result<String,String>{
+    update_setting_text(text,"launcher","position_percent",toml_edit::value(i64::from(percent.clamp(20,60))))
+}
+fn update_setting_text(text:&str,section:&str,key:&str,value:toml_edit::Item)->Result<String,String>{
     toml::from_str::<Config>(text).map_err(|e|format!("Invalid existing configuration: {e}"))?;
     let mut doc=text.parse::<toml_edit::DocumentMut>().map_err(|e|e.to_string())?;
-    if doc.get("launcher").is_none(){doc["launcher"]=toml_edit::Item::Table(toml_edit::Table::new());}
-    let launcher=doc.get_mut("launcher").and_then(|i|i.as_table_like_mut()).ok_or("Invalid launcher table")?;
-    launcher.insert("position_percent",toml_edit::value(i64::from(percent.clamp(20,60))));
+    if doc.get(section).is_none(){doc[section]=toml_edit::Item::Table(toml_edit::Table::new());}
+    let table=doc.get_mut(section).and_then(|i|i.as_table_like_mut()).ok_or("Invalid configuration table")?;
+    table.insert(key,value);
     let output=doc.to_string();
     toml::from_str::<Config>(&output).map_err(|e|e.to_string())?;
     Ok(output)
+}
+fn toggle_transparency_text(text:&str)->Result<String,String>{
+    let config=toml::from_str::<Config>(text).map_err(|e|format!("Invalid existing configuration: {e}"))?;
+    update_setting_text(text,"glass","reduce_transparency",toml_edit::value(!config.glass.reduce_transparency))
 }
 
 /// Save atomically in the same directory; an invalid existing file is never
 /// replaced. Preserve existing file permissions and report filesystem errors.
 pub(crate) fn save_position(percent:u32)->Result<(),String>{
+    edit_config(|text|update_position_text(text,percent))
+}
+pub(crate) fn toggle_reduce_transparency()->Result<(),String>{
+    edit_config(toggle_transparency_text)
+}
+fn edit_config(edit:impl FnOnce(&str)->Result<String,String>)->Result<(),String>{
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let path=path().ok_or("Configuration path is unavailable")?;
@@ -182,7 +200,7 @@ pub(crate) fn save_position(percent:u32)->Result<(),String>{
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>String::new(),
         Err(e)=>return Err(e.to_string()),
     };
-    let output=update_position_text(&original,percent)?;
+    let output=edit(&original)?;
     let permissions=std::fs::metadata(&path).ok().map(|m|m.permissions());
     let tmp=parent.join(format!(".config.toml.settings-{}.tmp",std::process::id()));
     let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
@@ -267,6 +285,19 @@ mod tests {
         assert!(super::update_position_text("invalid = [",45).is_err());
         let empty=super::update_position_text("",99).unwrap();
         assert_eq!(toml::from_str::<Config>(&empty).unwrap().position_percent(),60);
+    }
+    #[test]
+    fn transparency_override_toggles_after_preset(){
+        let original="# preserve\n[launcher]\nposition_percent=55\n[glass]\nopacity=0.4\n";
+        let on=super::toggle_transparency_text(original).unwrap();
+        let config:Config=toml::from_str(&on).unwrap();
+        assert!(on.contains("# preserve"));
+        assert!(config.glass.reduce_transparency);
+        assert_eq!(config.glass_params().base_alpha,1.0);
+        assert_eq!(config.position_percent(),55);
+        assert_eq!(config.glass.opacity,0.4);
+        let off=super::toggle_transparency_text(&on).unwrap();
+        assert_eq!(toml::from_str::<Config>(&off).unwrap().glass_params().base_alpha,0.82);
     }
     #[test]
     fn parses_valid_hex() {

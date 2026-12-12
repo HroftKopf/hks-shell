@@ -72,7 +72,7 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
             wl_pointer::Event::Motion{surface_x,surface_y,..} if s.pointer_position.is_some()=>s.hover(Some([surface_x,surface_y])),
             wl_pointer::Event::Leave{surface,..} if surface==s.surface=>s.hover(None),
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Pressed),..}=>{
-                if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){s.closed|=settings.activate(s.size,pos);s.dirty=true;}
+                if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){settings.activate(s.size,pos);s.dirty=true;}
             }
             _=>{}
         }
@@ -83,8 +83,11 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
         if s.keyboard.as_ref()!=Some(k){return;}
         // These are Linux evdev physical keys, not typed characters.
         if let wl_keyboard::Event::Key{key,state:WEnum::Value(wl_keyboard::KeyState::Pressed),..}=event{
-            if key==1{s.closed=true;}
-            else if let Some(settings)=s.settings.as_mut(){if key==103 || key==108 {settings.navigate(key==103);s.dirty=true;}}
+            if let Some(settings)=s.settings.as_mut(){
+                // Only xdg_toplevel.close (the compositor's close command)
+                // dismisses the settings window; Escape is not a close binding.
+                if key==103 || key==108 {settings.navigate(key==103);s.dirty=true;}
+            }else if key==1{s.closed=true;}
         }
     }
 }

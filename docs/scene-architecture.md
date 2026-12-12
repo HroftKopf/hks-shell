@@ -603,3 +603,11 @@ and capped at 680 px; values use Glyphon right alignment. Launcher position
 has a 20–60% stepper in 5-point increments, saved as optional
 `launcher.position_percent` with comment-preserving TOML editing and atomic
 replacement. The default stays 45%, and legacy keys remain ignored.
+
+Settings v4 removes the internal close control and Escape dismissal. The
+xdg-toplevel Close event from Niri is the normal close path. The navigation
+header follows the centered preference groups. Appearance has a real Reduce
+transparency switch: `glass.reduce_transparency` defaults to false and sets
+material alpha to 1 after the theme preset, in both the launcher and settings.
+The existing compositor blur protocol remains unchanged. Settings edits share
+the validated, comment-preserving atomic TOML write path.
