@@ -69,10 +69,10 @@ fn track_rad2(p:f32)->f32 {
 
 pub fn main_width(w:f32,p:f32)->f32 {w-track_width(p)*unit(w)}
 pub fn center(w:f32,p:f32,i:usize)->f32 {
-    w+match i {0=>track_x0(p),1=>track_x1(p),_=>track_x2(p)}*unit(w)
+    w+(match i {0=>track_x0(p),1=>track_x1(p),_=>track_x2(p)})*unit(w)
 }
 pub fn radius(w:f32,p:f32,i:usize)->f32 {
-    match i {0=>26.5,1=>track_rad1(p),_=>track_rad2(p)}*unit(w)
+    (match i {0=>26.5,1=>track_rad1(p),_=>track_rad2(p)})*unit(w)
 }
 fn neck(w:f32,p:f32,i:usize)->f32 {
     let (a,b)=match i {0=>(0.22,0.43),1=>(0.46,0.62),_=>(0.59,0.75)};
