@@ -2154,7 +2154,9 @@ impl Renderer {
         }
         drop(glyphs);
         let encode=crate::perf::span(crate::perf::Stage::Encode);
-        let draw_mode_symbols=self.mode_symbols.prepare(&self.queue,ctx.logical.0 as f32,ctx.logical.1 as f32,sx,self.panel_px.1 as f32/ctx.logical.1 as f32,self.mode_stretch,self.mode_merging,self.mode_pos,self.mode_hover,self.params.palette.symbol,self.presentation.opacity);
+        let symbol_context=self.context;
+        let [symbol_sx,symbol_sy]=symbol_context.raster_scale();
+        let draw_mode_symbols=self.mode_symbols.prepare(&self.queue,symbol_context.logical.0 as f32,symbol_context.logical.1 as f32,symbol_sx,symbol_sy,self.mode_stretch,self.mode_merging,self.mode_pos,self.mode_hover,self.params.palette.symbol,self.presentation.opacity);
 
         let mut encoder = self
             .device
