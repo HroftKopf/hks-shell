@@ -315,3 +315,16 @@ restores the upstream default. FrameGate preserves the first successful
 commit timestamp while the same callback is outstanding, so watchdog
 fallback cannot re-arm itself every frame. Frame callbacks remain opt-in.
 No change to the animation curves or shader. Runtime verification pending.
+
+## 5.5 / 5.7 / 5.8: presentation-only updates and final diagnostics
+
+Scroll, selection lift and fixed-canvas height ticks update presentation without
+rebuilding result strings, hints or icon-name vectors. Target changes still
+publish content immediately; collapse completion and input use full refresh.
+Scrollbar math is shared. Unchanged scroll/lift setters skip icon placement.
+HKS_PROFILE records Visual, PresentInterval and CallbackInterval; the latter
+two are client timings during animation, not actual display presentation.
+Gaps over 100 ms are excluded, so these metrics cannot prove absence of stalls.
+HKS_MEMORY_PROFILE reports file-index estimated allocated payload and storage
+(excludes allocator/hash-table metadata) after the background walk. Compile and
+runtime validation pending; fixed canvas and callback pacing remain opt-in.

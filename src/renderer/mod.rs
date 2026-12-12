@@ -1021,7 +1021,8 @@ impl Renderer {
     /// Set the selection-lift factor (0 = flat, 1 = full grow; may slightly
     /// overshoot). Feeds the tile grow (uniform), icon size, and hint slide.
     pub fn set_sel_grow(&mut self, g: f32) {
-        if self.sel_grow!=g {self.glyphs_dirty=true;}
+        if self.sel_grow==g {return;}
+        self.glyphs_dirty=true;
         self.sel_grow = g;
         self.update_row_glyphs();
         self.write_uniforms();
@@ -1319,7 +1320,8 @@ impl Renderer {
 
     /// Set the smooth-scroll offset (logical px the results are shifted up by).
     pub fn set_scroll_offset(&mut self, px: f32) {
-        if self.scroll_offset!=px {self.glyphs_dirty=true;}
+        if self.scroll_offset==px {return;}
+        self.glyphs_dirty=true;
         self.scroll_offset = px;
         self.update_row_glyphs();
         self.write_uniforms();

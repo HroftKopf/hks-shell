@@ -181,6 +181,8 @@ struct Ui {
     frame_callback: Option<wayland_client::protocol::wl_callback::WlCallback>,
     frame_gate: crate::frame::FrameGate,
     frame_pacing: bool,
+    last_anim_present: Option<Instant>,
+    last_anim_callback: Option<Instant>,
     layer_surface: LayerSurface,
     surface_width: i32,
     surface_height: i32,
@@ -612,6 +614,7 @@ impl App {
             canvas_height,
             frame_callback:None,frame_gate:Default::default(),
             frame_pacing:std::env::var_os("HKS_FRAME_CALLBACKS").is_some(),
+            last_anim_present:None,last_anim_callback:None,
             layer_surface,
             surface_width: width,
             surface_height: open_h,
@@ -874,7 +877,7 @@ impl App {
         let g = cubic_bezier(0.34, 1.2, 0.5, 1.0, p);
         if (g - self.sel_grow).abs() > 0.0005 {
             self.sel_grow = g;
-            self.refresh();
+            self.refresh_visual();
         }
     }
 
@@ -954,7 +957,7 @@ impl App {
             self.scroll_tick_at=None;
             if self.scroll_px != self.scroll_target {
                 self.scroll_px = self.scroll_target;
-                self.refresh();
+                self.refresh_visual();
             }
             return;
         }
@@ -962,7 +965,7 @@ impl App {
         let dt=self.scroll_tick_at.replace(now).map_or(1.0/180.0,|t|now.saturating_duration_since(t).as_secs_f32());
         self.scroll_px += diff * crate::animation::decay_step(0.22,180.0,dt);
         if (self.scroll_target-self.scroll_px).abs()<0.4 {self.scroll_px=self.scroll_target;self.scroll_tick_at=None;}
-        self.refresh();
+        self.refresh_visual();
     }
 
     /// Manual key-repeat (we don't drive sctk's calloop repeat): after an
@@ -1469,7 +1472,7 @@ impl App {
             let changed=ui.surface_height!=h;
             ui.surface_height=h;
             if let Some(r)=ui.renderer.as_mut() {r.resize(ui.surface_width as u32,h.max(1) as u32);r.set_visual_height(self.panel_h);}
-            if changed {self.refresh();} else {self.dirty=true;}
+            if changed {self.refresh_visual();} else {self.dirty=true;}
             return false;
         }
         let (dw, dh) = self.intro_offset();
@@ -1526,6 +1529,7 @@ impl App {
             self.panel_from = self.panel_h;
             self.panel_to = target;
             self.panel_anim = Instant::now();
+            self.refresh(); // publish changed content before presentation-only ticks
             self.tick_panel(); // kick the first frame immediately
         } else {
             self.refresh();
@@ -1692,8 +1696,9 @@ impl App {
 
     /// Present one frame now (vsync-paced by the renderer's Fifo present).
     pub fn flush_render(&mut self, qh: &QueueHandle<Self>) {
-        let _frame=crate::perf::span(crate::perf::Stage::Frame);
+        let animating=self.close_anim.is_some() || self.scrolling() || self.mode_animating() || self.sel_grow_animating() || self.panel_animating() || self.reveal_animating() || self.ui_intro_animating() || self.geometry_animating();
         if let Some(ui) = self.ui.as_mut() && let Some(r) = ui.renderer.as_mut() {
+            let _frame=crate::perf::span(crate::perf::Stage::Frame);
             if let Some(scale)=self.preferred_scale && r.set_render_scale(scale) {
                 ui.blur_key=None;
                 eprintln!("[scale] live raster scale = {scale}");
@@ -1738,10 +1743,41 @@ impl App {
                 // without waiting for a callback that the server cannot send yet.
                 ui.frame_gate.release();
                 self.dirty=true;
-            } else if ui.frame_pacing && ui.frame_callback.is_some() {
-                ui.frame_gate.submitted(Instant::now());
+            } else {
+                let now=Instant::now();
+                crate::perf::frame_interval(crate::perf::Stage::PresentInterval,&mut ui.last_anim_present,now,animating);
+                if ui.frame_pacing && ui.frame_callback.is_some(){ui.frame_gate.submitted(now);}
             }
         }
+    }
+
+    /// Geometry/animation-only update. Content changes still go through refresh().
+    fn refresh_visual(&mut self) {
+        let _visual=crate::perf::span(crate::perf::Stage::Visual);
+        let Some(surface_height)=self.ui.as_ref().map(|ui|ui.surface_height) else {return;};
+        let rows=if self.collapsing {&self.render_rows} else {&self.results};
+        let total=rows.len();
+        let max_scroll=(total.saturating_sub(MAX_ROWS) as f32*ROW_H).max(0.0);
+        self.scroll_px=self.scroll_px.clamp(0.0,max_scroll);
+        self.scroll_target=self.scroll_target.clamp(0.0,max_scroll);
+        let selection=(!rows.is_empty()).then_some(RESULTS_TOP+self.selected as f32*ROW_H-self.scroll_px);
+        let hovered=if self.collapsing {None} else {self.hovered_row.filter(|&i|i!=self.selected && i<total)};
+        let hover_top=hovered.map(|i|RESULTS_TOP+i as f32*ROW_H-self.scroll_px);
+        let calc=rows.first().is_some_and(|r|r.source==ResultSource::Calculator);
+        let track_top=if calc {RESULTS_TOP+ROW_H+12.0} else {RESULTS_TOP};
+        let (sb_top,sb_h)=scrollbar_geometry(total,surface_height,track_top,self.scroll_px,max_scroll);
+        let reveal=self.reveal_t();
+        let caret=caret_alpha(self.caret_clock.elapsed());
+        if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()) {
+            r.apply_reveal(reveal);
+            r.set_sel_grow(self.sel_grow);
+            r.set_scroll_offset(self.scroll_px);
+            r.set_selection(selection);
+            r.set_hover(hover_top);
+            r.set_caret_alpha(caret);
+            r.set_scrollbar(sb_top,sb_h,track_top);
+        }
+        self.dirty=true;
     }
 
     /// Push the current query + results to the renderer and redraw.
@@ -1875,19 +1911,7 @@ impl App {
         };
         // Scrollbar thumb geometry (logical px); hidden when everything fits.
         let total = rows.len();
-        let (sb_top, sb_h) = if total > MAX_ROWS {
-            let track_top = sb_track_top;
-            let track_h = ((surface_height as f32 - 16.0) - track_top).max(1.0);
-            let thumb_h = (MAX_ROWS as f32 / total as f32 * track_h).max(24.0).min(track_h);
-            let frac = if max_scroll > 0.0 {
-                (self.scroll_px / max_scroll).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            (track_top + frac * (track_h - thumb_h), thumb_h)
-        } else {
-            (0.0, 0.0)
-        };
+        let (sb_top,sb_h)=scrollbar_geometry(total,surface_height,sb_track_top,self.scroll_px,max_scroll);
 
         let caret = caret_alpha(self.caret_clock.elapsed());
         let mode_pos = self.mode_pos;
@@ -1932,6 +1956,14 @@ impl App {
     }
 }
 
+fn scrollbar_geometry(total:usize,surface_height:i32,track_top:f32,scroll_px:f32,max_scroll:f32)->(f32,f32) {
+    if total<=MAX_ROWS {return (0.0,0.0);}
+    let track_h=((surface_height as f32-16.0)-track_top).max(1.0);
+    let thumb_h=(MAX_ROWS as f32/total as f32*track_h).max(24.0).min(track_h);
+    let frac=if max_scroll>0.0 {(scroll_px/max_scroll).clamp(0.0,1.0)} else {0.0};
+    (track_top+frac*(track_h-thumb_h),thumb_h)
+}
+
 impl Dispatch<wl_compositor::WlCompositor, ()> for App {
     fn event(
         _state: &mut Self,
@@ -1959,7 +1991,9 @@ impl Dispatch<wl_surface::WlSurface, ()> for App {
 impl Dispatch<wayland_client::protocol::wl_callback::WlCallback,()> for App {
     fn event(state:&mut Self,proxy:&wayland_client::protocol::wl_callback::WlCallback,event:wayland_client::protocol::wl_callback::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
         if let wayland_client::protocol::wl_callback::Event::Done{..}=event {
+            let animating=state.close_anim.is_some() || state.scrolling() || state.mode_animating() || state.sel_grow_animating() || state.panel_animating() || state.reveal_animating() || state.ui_intro_animating() || state.geometry_animating();
             if let Some(ui)=state.ui.as_mut() && ui.frame_callback.as_ref()==Some(proxy) {
+                crate::perf::frame_interval(crate::perf::Stage::CallbackInterval,&mut ui.last_anim_callback,Instant::now(),animating);
                 ui.frame_callback=None;ui.frame_gate.release();
             }
         }

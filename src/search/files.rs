@@ -424,6 +424,13 @@ fn build_index(index: &Arc<Mutex<Index>>) {
         dir_set.insert(home);
     }
 
+    if std::env::var_os("HKS_MEMORY_PROFILE").is_some(){
+        let entry_payload:usize=entries.iter().map(|e|e.name.capacity()+e.name_lower.capacity()+e.ext.capacity()+e.path.capacity()).sum();
+        let directory_payload:usize=dir_set.iter().map(|p|p.capacity()).sum();
+        let entry_storage=entries.capacity()*std::mem::size_of::<FileEntry>();
+        let directory_storage=dir_set.capacity()*std::mem::size_of::<PathBuf>();
+        eprintln!("[memory] file-index files={} dirs={} entry_payload_bytes={} entry_storage_bytes={} dir_payload_bytes={} dir_storage_est_bytes={}",entries.len(),dir_set.len(),entry_payload,entry_storage,directory_payload,directory_storage);
+    }
     let mut guard = index.lock().unwrap();
     guard.entries = entries;
     guard.dir_set = dir_set;
