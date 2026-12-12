@@ -1937,24 +1937,23 @@ impl App {
         let sel_grow = self.sel_grow;
         let reveal_t = self.reveal_t();
         let cursor = self.cursor.min(text.len());
-        let (inline_hint,calculator_hint)=if self.collapsing || self.mode_chooser_active() || placeholder || self.cursor!=self.query.len(){
-            (None,false)
+        // A completion is continuation of the main query, not small hint
+        // text. The action label remains a separate, smaller run.
+        let (completion,inline_hint,calculator_hint)=if self.collapsing || self.mode_chooser_active() || placeholder || self.cursor!=self.query.len(){
+            (String::new(),None,false)
         }else if let Some(answer)=big_answer.as_ref(){
-            (Some(format!("= {answer}")),true)
+            (String::new(),Some(format!("= {answer}")),true)
         }else if !self.ghost_tail.is_empty(){
-            (Some(self.ghost_tail.clone()),false)
+            (self.ghost_tail.clone(),None,false)
         }else if let Some(result)=self.results.get(self.selected){
             let action=match &result.action {
                 Action::Launch{..}|Action::Open{..}=>Some("Open"),
                 Action::Copy{..}=>Some("Copy"),
                 Action::None=>None,
             };
-            let hint=action.map(|label|match self.result_completion(){
-                Some((tail,_))=>format!("{tail} — {label}"),
-                None=>format!("— {label}"),
-            });
-            (hint,false)
-        }else{(None,false)};
+            let tail=self.result_completion().map(|(tail,_)|tail).unwrap_or_default();
+            (tail,action.map(|label|format!("— {label}")),false)
+        }else{(String::new(),None,false)};
         if let Some(ui) = self.ui.as_mut()
             && let Some(renderer) = ui.renderer.as_mut()
         {
@@ -1965,8 +1964,7 @@ impl App {
             renderer.set_chip("",0.0);
             renderer.set_mode_highlight(mode_index, mode_pos);
             renderer.set_text(&text, placeholder, cursor);
-            // The common inline pill replaces the unframed ghost text.
-            renderer.set_ghost("");
+            renderer.set_ghost(&completion);
             renderer.set_hints(&hints, &sel_hints);
             renderer.set_answer(big_answer.as_deref());
             renderer.set_inline_hint(inline_hint.as_deref(),calculator_hint);

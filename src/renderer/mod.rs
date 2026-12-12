@@ -420,7 +420,7 @@ pub struct Renderer {
     text_atlas: TextAtlas,
     text_renderer: TextRenderer,
     text_buffer: Buffer,
-    /// Inline `in:<dir>` completion drawn dim, right after the query text.
+    /// Completion suffix, shaped at the same size and weight as the query.
     ghost_buffer: Buffer,
     /// Logical width of the current query text, so the ghost starts at its end.
     query_line_w: f32,
@@ -1053,6 +1053,7 @@ impl Renderer {
         );
         self.ghost_buffer
             .shape_until_scroll(&mut self.font_system, false);
+        self.write_uniforms();
     }
 
     /// Set the mode chip: `label` (scope name) + its fixed `width` (logical px).
@@ -1134,22 +1135,32 @@ impl Renderer {
         self.glyphs_dirty=true;
         self.write_uniforms();
     }
-    // x, width, header calculator icon visible, reserved.
+    // x, width, header calculator icon visible, action text offset.
     fn inline_hint_layout(&self)->[f32;4]{
-        if self.inline_hint_key.is_none() || self.mode_stretch>0.001 || self.query_line_w<=0.0 {
+        let has_tail=self.ghost_shape_key.as_deref().is_some_and(|s|!s.is_empty());
+        let has_action=self.inline_hint_key.as_deref().is_some_and(|s|!s.is_empty());
+        if (!has_tail && !has_action) || self.mode_stretch>0.001 || self.query_line_w<=0.0 {
             return [0.0;4];
         }
         let end=self.input_left/self.render_scale-self.input_scroll+self.query_line_w;
         let width=self.context.logical.0 as f32;
         let icon=if self.inline_hint_calculator && end<width-58.0 {1.0}else{0.0};
-        let x=end+4.0;
-        let text_w=self.inline_hint_buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max);
-        let pill_w=text_w+10.0;
+        let tail_w=if has_tail {
+            self.ghost_buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max)
+        }else{0.0};
+        let action_w=if has_action {
+            self.inline_hint_buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max)
+        }else{0.0};
+        // The text joins the typed query with zero gap; the white plate
+        // begins 2px before the join, covering only the completion area.
+        let x=if has_tail {end-2.0}else{end+4.0};
+        let action_offset=if has_tail {2.0+tail_w+7.0}else{5.0};
+        let pill_w=if has_action {action_offset+action_w+5.0}else{2.0+tail_w+5.0};
         let right=if icon>0.0 {width-54.0}else{mode_selector::input_right(width,self.mode_stretch)};
-        if x+pill_w>right || x<self.input_left/self.render_scale || text_w<=0.0 {
+        if x+pill_w>right || x<self.input_left/self.render_scale || tail_w+action_w<=0.0 {
             return [0.0,0.0,icon,0.0];
         }
-        [x,pill_w,icon,0.0]
+        [x,pill_w,icon,action_offset]
     }
 
     /// Set the big calculator answer drawn over the first result row (`None`
@@ -1780,6 +1791,7 @@ impl Renderer {
                             default_color: fade(self.text_color),
                         }));
                         // Inline `in:<dir>` completion, dim, right after the query.
+                    if inline_hint[1]>0.0 && self.ghost_shape_key.as_deref().is_some_and(|s|!s.is_empty()) {
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.ghost_buffer,
                             left: q_left + self.query_line_w * self.render_scale,
@@ -1791,16 +1803,17 @@ impl Renderer {
                                 right: input_right,
                                 bottom: self.panel_px.1 as i32,
                             },
-                            default_color: fade(Palette::color(palette.secondary,155)),
+                            default_color: fade(Palette::color(palette.foreground,255)),
                         }));
-                    if inline_hint[1]>0.0 {
+                    }
+                    if inline_hint[1]>0.0 && self.inline_hint_key.is_some() {
                         areas.push(GlyphCommand::Text(TextLayer{
                             buffer:&self.inline_hint_buffer,
-                            left:((inline_hint[0]+5.0)*self.render_scale).round(),
+                            left:((inline_hint[0]+inline_hint[3])*self.render_scale).round(),
                             top:(TEXT_TOP*self.render_scale).round(),
                             scale:self.render_scale,
                             bounds:TextBounds{left:0,top:0,right:input_right,bottom:(BAR_H*self.render_scale) as i32},
-                            default_color:fade(Palette::color(palette.secondary,225)),
+                            default_color:fade(Palette::color(if self.inline_hint_calculator {palette.foreground}else{palette.secondary},if self.inline_hint_calculator {255}else{165})),
                         }));
                     }
                     if let Some(ref glyph)=calc_header_glyph {
