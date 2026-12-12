@@ -596,3 +596,10 @@ compact section groups with inline values, and bounded Back/Forward history.
 The close control lives at the top left. Configuration remains read-only in
 this preview except for opening the existing TOML in an external editor.
 No inert search field or nonfunctional appearance selectors are displayed.
+
+Settings v3 uses a separate 24 logical px outer radius for its panels and
+compositor regions (launcher radius remains 27). Preference groups are centered
+and capped at 680 px; values use Glyphon right alignment. Launcher position
+has a 20–60% stepper in 5-point increments, saved as optional
+`launcher.position_percent` with comment-preserving TOML editing and atomic
+replacement. The default stays 45%, and legacy keys remain ignored.

@@ -89,7 +89,7 @@ mod tests {
 // and optional continuous mask are applied. Unlike visit(), overlap within
 // the group does not get the group alpha applied separately to each child.
 #[derive(Clone,Debug)]
-pub struct Label {pub text:String,pub rect:Rect,pub font_size:f32,pub color:[u8;4]}
+pub struct Label {pub text:String,pub rect:Rect,pub font_size:f32,pub color:[u8;4],pub align_right:bool}
 #[derive(Clone,Debug)]
 pub struct SceneIcon {pub name:String,pub rect:Rect,pub opacity:f32}
 #[derive(Clone,Copy,Debug)]

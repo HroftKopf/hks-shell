@@ -14,8 +14,9 @@
 theme = "macos-style"
 
 [launcher]
-# Fixed in code: width = 540, vertical_anchor = 0.45.
-# Legacy keys are accepted but ignored.
+# Width remains fixed at 540. The default vertical position is 45%.
+# Optional settings override: position_percent = 45 (range 20..60).
+# Legacy width and vertical_anchor keys are accepted but ignored.
 
 [glass]
 # Backdrop tint as #RRGGBB. The client darkens the compositor frost by this

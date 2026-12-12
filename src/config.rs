@@ -31,6 +31,8 @@ pub struct Launcher {
     pub width: i32,
     /// Legacy key, accepted but ignored. See VERTICAL_ANCHOR.
     pub vertical_anchor: f32,
+    /// Explicit settings UI override, independent of the legacy ignored key.
+    pub position_percent: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -73,6 +75,7 @@ impl Default for Launcher {
         Self {
             width: LAUNCHER_WIDTH,
             vertical_anchor: VERTICAL_ANCHOR, // just above centre (Spotlight-style), grows down
+            position_percent:None,
         }
     }
 }
@@ -125,7 +128,8 @@ impl Config {
 
     /// Client-side glass appearance derived from the config.
     pub fn launcher_width(&self)->i32 {LAUNCHER_WIDTH}
-    pub fn vertical_anchor(&self)->f32 {VERTICAL_ANCHOR}
+    pub fn vertical_anchor(&self)->f32 {self.launcher.position_percent.map(|v|v.clamp(20,60) as f32/100.0).unwrap_or(VERTICAL_ANCHOR)}
+    pub fn position_percent(&self)->u32 {(self.vertical_anchor()*100.0).round() as u32}
 
     pub fn glass_params(&self) -> GlassParams {
         self.theme.apply(GlassParams {
@@ -151,6 +155,53 @@ impl Config {
             corner_smoothing_small: self.glass.corner_smoothing_small,
         })
     }
+}
+
+/// Edit one key without rewriting unrelated settings or TOML comments.
+pub(crate) fn update_position_text(text:&str,percent:u32)->Result<String,String>{
+    toml::from_str::<Config>(text).map_err(|e|format!("Invalid existing configuration: {e}"))?;
+    let mut doc=text.parse::<toml_edit::DocumentMut>().map_err(|e|e.to_string())?;
+    if doc.get("launcher").is_none(){doc["launcher"]=toml_edit::Item::Table(toml_edit::Table::new());}
+    let launcher=doc.get_mut("launcher").and_then(|i|i.as_table_like_mut()).ok_or("Invalid launcher table")?;
+    launcher.insert("position_percent",toml_edit::value(i64::from(percent.clamp(20,60))));
+    let output=doc.to_string();
+    toml::from_str::<Config>(&output).map_err(|e|e.to_string())?;
+    Ok(output)
+}
+
+/// Save atomically in the same directory; an invalid existing file is never
+/// replaced. Preserve existing file permissions and report filesystem errors.
+pub(crate) fn save_position(percent:u32)->Result<(),String>{
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path=path().ok_or("Configuration path is unavailable")?;
+    let parent=path.parent().ok_or("Configuration directory is unavailable")?;
+    std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+    let original=match std::fs::read_to_string(&path){
+        Ok(text)=>text,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>String::new(),
+        Err(e)=>return Err(e.to_string()),
+    };
+    let output=update_position_text(&original,percent)?;
+    let permissions=std::fs::metadata(&path).ok().map(|m|m.permissions());
+    let tmp=parent.join(format!(".config.toml.settings-{}.tmp",std::process::id()));
+    let mut file=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
+    let result=(||->std::io::Result<()>{
+        if let Some(permissions)=permissions{file.set_permissions(permissions)?;}
+        file.write_all(output.as_bytes())?;
+        file.sync_all()?;
+        // Do not overwrite a concurrent external edit.
+        let current=match std::fs::read_to_string(&path){
+            Ok(text)=>text,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>String::new(),
+            Err(e)=>return Err(e),
+        };
+        if current!=original{return Err(std::io::Error::other("Configuration changed externally; retry"));}
+        std::fs::rename(&tmp,&path)?;
+        Ok(())
+    })();
+    if result.is_err(){let _=std::fs::remove_file(&tmp);}
+    result.map_err(|e|e.to_string())
 }
 
 /// Path to the user config file (may not exist).
@@ -203,6 +254,19 @@ mod tests {
         assert_eq!(c.launcher_width(),540);
         assert_eq!(c.vertical_anchor(),0.45);
         assert_eq!(p.palette.foreground,[34,48,57]);
+    }
+    #[test]
+    fn settings_position_preserves_legacy_defaults_and_comments(){
+        let input="# keep this comment\n[launcher]\nvertical_anchor = 0.8\n[glass]\nopacity = 0.4\n";
+        let text=super::update_position_text(input,55).unwrap();
+        assert!(text.contains("# keep this comment"));
+        let config:Config=toml::from_str(&text).unwrap();
+        assert_eq!(config.position_percent(),55);
+        assert_eq!(config.launcher.vertical_anchor,0.8);
+        assert_eq!(config.glass.opacity,0.4);
+        assert!(super::update_position_text("invalid = [",45).is_err());
+        let empty=super::update_position_text("",99).unwrap();
+        assert_eq!(toml::from_str::<Config>(&empty).unwrap().position_percent(),60);
     }
     #[test]
     fn parses_valid_hex() {
