@@ -190,6 +190,35 @@ impl Curve {
         (hw-self.span*r+x).clamp(0.0,hw)
     }
 
+    /// Disjoint raster-space bands inside the lower contour. Straight
+    /// interior coalesces into one rectangle; only the corner is stepped.
+    /// The inward rim protects the antialiased outer outline.
+    pub(crate) fn bottom_clip_bands(&self,width:f32,height:f32,radius:f32,
+        sx:f32,sy:f32,rim:f32,bounds:[i32;4])->Vec<[i32;4]>{
+        let [left,top,right,bottom]=bounds;
+        if top>=bottom || left>=right{return Vec::new();}
+        let (hw,hh,r)=self.panel(width,height,radius);
+        let straight=((height-r-rim)*sy).floor() as i32;
+        let mut bands:Vec<[i32;4]>=Vec::new();
+        let start=straight.clamp(top,bottom);
+        if start>top{bands.push([left,top,right,start]);}
+        for y in start..bottom{
+            // Use the entire pixel's lower edge, with inward padding.
+            let yy=((y+1) as f32/sy+rim-hh).max(0.0);
+            let e=self.extent(hw,hh,r,yy);
+            let l=left.max(((width*0.5-e+rim)*sx).ceil() as i32);
+            let rr=right.min(((width*0.5+e-rim)*sx).floor() as i32);
+            if l>=rr{continue;}
+            if let Some(last)=bands.last_mut(){
+                if last[0]==l && last[2]==rr && last[3]==y{
+                    last[3]=y+1;continue;
+                }
+            }
+            bands.push([l,y,rr,y+1]);
+        }
+        bands
+    }
+
     /// Surface-local integer rectangles, conservatively INSIDE the outline.
     /// Adjacent equal-width scanlines are coalesced. The viewport and intro
     /// transform are accounted for before rasterization.
@@ -411,6 +440,21 @@ mod tests {
         let c=Curve::for_height(0.64,27.0,100.0);
         assert!(c.corner_extent>33.0);
         assert!((c.span-1.0).abs()<1e-5);
+    }
+
+    #[test]
+    fn result_clip_reaches_bottom_and_respects_corners(){
+        let c=Curve::for_height(1.0,27.0,580.0);
+        for scale in [1.0_f32,1.2,1.5,2.0]{
+            let bottom=((580.0-1.05)*scale).floor() as i32;
+            let bands=c.bottom_clip_bands(540.0,580.0,27.0,scale,scale,1.05,
+                [(12.0*scale).ceil() as i32, (60.0*scale).ceil() as i32,
+                 (528.0*scale).floor() as i32,bottom]);
+            assert_eq!(bands.last().unwrap()[3],bottom);
+            assert!(bands.last().unwrap()[0]>bands[0][0]);
+            assert!(bands.windows(2).all(|p|p[0][3]==p[1][1]));
+            assert!(bands.iter().all(|b|b[0]<b[2]&&b[1]<b[3]));
+        }
     }
 
     #[test]

@@ -330,10 +330,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if res.y<=54.01 {rgb=u.tint; a=clamp(u.base_alpha,0.0,1.0);}
     let edge_rgb = rgb;
     let edge_alpha = a;
-    // The result viewport ends 9 logical px above the panel bottom.
-    // A one-pixel transition keeps moving plates from producing a hard seam.
-    let result_clip = smootherstep(59.0,60.0,p.y)
-        * (1.0-smootherstep(res.y-10.0,res.y-9.0,p.y));
+    // Clip only at the search divider here. The final inner silhouette
+    // coverage already masks controls at the exact rounded bottom edge.
+    let result_clip = smootherstep(59.0,60.0,p.y);
 
     // Magnifier icon on the left (centered at x=28, row center y=27.0).
     let icon_center = vec2<f32>(28.0, 26.0);

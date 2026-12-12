@@ -23,6 +23,28 @@ impl<'a> GlyphBatch<'a> {
         });
     }
     pub fn into_areas(self) -> Vec<TextArea<'a>> { self.areas }
+
+    /// Clip result glyphs to disjoint rectangles following the lower
+    /// continuous contour. Header and calculator layers keep their
+    /// own bounds. No offscreen texture, stencil or additional GPU pass.
+    pub fn into_areas_with_result_clip(self,result_top:i32,bands:&[[i32;4]])->Vec<TextArea<'a>>{
+        let mut out=Vec::with_capacity(self.areas.len());
+        for area in self.areas {
+            if area.bounds.top<result_top {out.push(area);continue;}
+            for &[l,t,r,b] in bands {
+                let bounds=glyphon::TextBounds{
+                    left:area.bounds.left.max(l),top:area.bounds.top.max(t),
+                    right:area.bounds.right.min(r),bottom:area.bounds.bottom.min(b),
+                };
+                if bounds.left>=bounds.right || bounds.top>=bounds.bottom{continue;}
+                out.push(TextArea{
+                    buffer:area.buffer,left:area.left,top:area.top,scale:area.scale,
+                    bounds,default_color:area.default_color,custom_glyphs:area.custom_glyphs,
+                });
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

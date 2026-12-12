@@ -64,7 +64,7 @@ const CHIP_FONT: f32 = 12.0;
 const CHIP_TOP: f32 = 17.5; // baseline nudge to center in the row
 const HINT_FONT: f32 = 12.0; // right-aligned row hint
 // Detached mode buttons: All is the implicit default, not a button.
-const MODE_ICON:f32=24.0;
+const MODE_ICON:f32=27.6; // +15%; SVG strokes compensated to preserve logical thickness
 const MODE_ICONS:[&str;3]=["filetype:mode-apps","filetype:mode-files",icons::COPY_ICON];
 
 /// Logical px -> physical (buffer) px at the given output scale. The buffer is
@@ -840,7 +840,7 @@ impl Renderer {
         if self.mode_pos>=1.0 {
             let index=(self.mode_pos.round() as usize).saturating_sub(1).min(2);
             if let Some(base)=self.icon_id(MODE_ICONS[index]) {
-                let size=22.0;
+                let size=25.3;
                 self.mode_glyphs.push(CustomGlyph{
                     id:IconCache::compose(base,self.presentation.opacity),
                     left:28.0-size*0.5,top:26.0-size*0.5,width:size,height:size,
@@ -1215,6 +1215,7 @@ impl Renderer {
         let height=height.max(BAR_H).min(self.canvas_height.unwrap() as f32);
         if self.visual_height==Some(height){return;}
         self.visual_height=Some(height);
+        self.glyphs_dirty=true; // the rounded content clip follows the visible height
         self.rebuild_panel_curve();self.write_uniforms();
     }
     pub fn set_render_scale(&mut self, scale: f32) -> bool {
@@ -1636,7 +1637,7 @@ impl Renderer {
         // center; keep the button background, hover and hit testing unchanged.
         let copy_glyph = if self.has_answer && self.hide_bar_divider > 0.5 {
             self.icon_id(icons::COPY_ICON).map(|base| {
-                let size = 19.5;
+                let size = 22.425;
                 CustomGlyph {
                     id: IconCache::compose(base, self.presentation.opacity),
                     left: self.context.logical.0 as f32 - 34.0 - size * 0.5,
@@ -1647,8 +1648,8 @@ impl Renderer {
             })
         } else { None };
         let icon_cache = self.icon_cache.borrow();
-        // Results use the same inset viewport as the shader. Keep the final
-        // nine logical pixels free of glyphs, icons and scrolled row highlights.
+        // Results reach the lower outline. Only the curved corner portion
+        // needs additional raster clip bands; the rest is one rectangle.
         // These particular legacy text anchors were tuned in physical pixels
         // at scale 1.2. Preserve that approved layout, then scale proportionally.
         // Use nominal scale, not the height-dependent rounded raster ratio:
@@ -1656,10 +1657,16 @@ impl Renderer {
         let ctx=self.context;
         let reference_px=|v:f32| LogicalPx::from_reference_raster(v).raster(ctx);
         let scroll_shift = self.scroll_offset * self.render_scale;
-        let clip_bottom = (self.panel_px.1 as f32 - 9.0*self.render_scale).floor().max(0.0) as i32;
+        let visible_h=self.visual_height.unwrap_or(ctx.logical.1 as f32);
+        let sx=self.panel_px.0 as f32/ctx.logical.0 as f32;
+        let sy=if self.visual_height.is_some(){self.render_scale}else{self.panel_px.1 as f32/ctx.logical.1 as f32};
+        let rim=self.params.outline_width.max(0.0)+0.25;
+        let clip_bottom=((visible_h-rim)*sy).floor().max(0.0).min(self.panel_px.1 as f32) as i32;
         let clip_top = (((RESULTS_TOP-1.0)*self.render_scale).ceil() as i32).min(clip_bottom);
         let clip_left = (12.0*self.render_scale).ceil() as i32;
         let clip_right = (self.panel_px.0 as i32-clip_left).max(clip_left);
+        let clip_bands=self.curve.bottom_clip_bands(ctx.logical.0 as f32,visible_h,self.params.radius,
+            sx,sy,rim,[clip_left,clip_top,clip_right,clip_bottom]);
         self.text_renderer
             .prepare_with_custom(
                 &self.device,
@@ -1906,7 +1913,7 @@ impl Renderer {
                             default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.secondary},(185.0*a) as u8),
                         }));
                     }
-                    areas.into_areas()
+                    areas.into_areas_with_result_clip(clip_top,&clip_bands)
                 },
                 &mut self.swash_cache,
                 |req| icon_cache.rasterize(req),
