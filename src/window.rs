@@ -145,13 +145,16 @@ impl Dispatch<xdg_toplevel::XdgToplevel,()> for Preview {
 impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1,()> for Preview {
     fn event(s:&mut Self,_:&wp_fractional_scale_v1::WpFractionalScaleV1,e:wp_fractional_scale_v1::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
         if let wp_fractional_scale_v1::Event::PreferredScale{scale}=e {
-            if scale>0 {s.scale=scale as f32/120.0;s.dirty=true;}
+            if scale>0 {
+                s.scale=scale as f32/120.0;s.dirty=true;
+                if s.settings.is_some(){eprintln!("[settings-scale] preferred_scale raw={scale}, output_scale={:.3}",s.scale);}
+            }
         }
     }
 }
 
 fn panel(rect:[f32;4],fill:[f32;4])->Panel {
-    Panel{rect,radius:27.0,transition:1.0,fill,outline:[1.0,1.0,1.0,0.22],outline_width:0.9,opacity:1.0}
+    Panel{rect,radius:27.0,transition:1.0,fill,outline:[1.0,1.0,1.0,0.22],outline_width:0.9,opacity:1.0,shadow_softness:0.0}
 }
 fn preview_scene(size:[u32;2])->LayerNode {
     let [w,h]=size.map(|n|n as f32);
@@ -200,6 +203,7 @@ fn run_window(settings:bool) {
     let surface=compositor.create_surface(&qh,());
     let viewport=viewporter.get_viewport(&surface,&qh,());
     let fractional=fs_manager.as_ref().map(|m|m.get_fractional_scale(&surface,&qh,()));
+    if settings && fractional.is_none(){eprintln!("[settings-scale] fractional scale protocol unavailable; initial scale 1.0");}
     let xdg=wm.get_xdg_surface(&surface,&qh,());
     let top=xdg.get_toplevel(&qh,());
     top.set_title(if settings{"hks-shell — Settings"}else{"hks-shell — Scene Preview"}.into());

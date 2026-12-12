@@ -5,7 +5,7 @@ struct Panel {
     panel: vec4<f32>, // half extents, corner extent, span
     fill: vec4<f32>,
     outline: vec4<f32>,
-    style: vec4<f32>, // outline width, opacity, unused
+    style: vec4<f32>, // outline width, opacity, group flag, shadow softness
     clip: vec4<f32>, // inherited logical clip rectangle
     planes: array<vec4<f32>, 128>,
 };
@@ -47,6 +47,13 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let logical = frag.xy / u.raster.xy;
     let visible = all(logical >= u.clip.xy) && all(logical < u.clip.xy + u.clip.zw);
     if (!visible) { return vec4<f32>(0.0); }
+    // Analytic soft silhouette: continuous falloff in logical coordinates,
+    // with finite support. Used only for the settings sidebar.
+    if (u.style.w > 0.0) {
+        let alpha = (1.0 - smoothstep(0.0, u.style.w, d))
+            * clamp(u.fill.a * u.style.y, 0.0, 1.0);
+        return vec4<f32>(u.fill.rgb * alpha, alpha);
+    }
     let coverage = select(1.0 - smoothstep(-aa, aa, d), 1.0, u.style.z > 0.5);
     let inner = 1.0 - smoothstep(-aa, aa, d + max(u.style.x, 0.0));
     let ring = max(coverage - inner, 0.0);

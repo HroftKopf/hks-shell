@@ -20,7 +20,7 @@ const SIDEBAR_FILL:[f32;4]=[245.0/255.0,245.0/255.0,246.0/255.0,1.0];
 const GROUP_FILL:[f32;4]=[241.0/255.0,241.0/255.0,243.0/255.0,1.0];
 const ROW_H:f32=36.0;
 const HISTORY_MAX:usize=64;
-const CATEGORY_H:f32=28.0;
+const CATEGORY_H:f32=30.0;
 const CATEGORY_GAP:f32=3.0;
 const CATEGORY_GROUP_GAP:f32=10.0;
 pub const INITIAL:[u32;2]=[820,560];
@@ -219,8 +219,8 @@ impl Settings {
             if selected || self.hover==Some(Hit::Category(page)){
                 item.panel=Some(plate(r,8.0,if selected{ACCENT}else{[0.28,0.34,0.39,0.10]}));
             }
-            item.children.push(LayerNode{icon:Some(SceneIcon{name:page.icon().into(),rect:Rect([x+7.0,y+4.0,20.0,20.0]),opacity:1.0}),..Default::default()});
-            item.children.push(label([x+34.0,y+5.0,w-40.0,h-2.0],page.title(),14.0,if selected{[255;4]}else{FG}));
+            item.children.push(LayerNode{icon:Some(SceneIcon{name:page.icon().into(),rect:Rect([x+7.0,y+4.0,22.0,22.0]),opacity:1.0}),..Default::default()});
+            item.children.push(label([x+37.0,y+5.0,w-43.0,h-2.0],page.title(),15.0,if selected{[255;4]}else{FG}));
             categories.children.push(item);
         }
         sidebar.children.push(categories);
@@ -232,7 +232,9 @@ impl Settings {
             sidebar.children.push(LayerNode{panel:Some(plate(Rect([vx+vw+2.0,vy+offset,3.0,thumb]),1.5,[0.28,0.34,0.39,0.30])),..Default::default()});
         }
 
-        let mut content=LayerNode{clip:Some(l.content),panel:Some(plate(l.content,0.0,WINDOW_FILL)),..Default::default()};
+        // The common opaque backing already supplies the content color.
+        // Do not cover the sidebar shadow with another opaque rectangle.
+        let mut content=LayerNode{clip:Some(l.content),..Default::default()};
         let [_,y,_,_]=l.content.0;
         let [group_x,_,group_w,_]=group_rect(l.content,59.0,1).0;
         let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
@@ -312,7 +314,7 @@ impl Settings {
         let mut background=plate(Rect([0.0,0.0,size[0] as f32,size[1] as f32]),CORNER_RADIUS,WINDOW_FILL);
         background.transition=0.0;
         let mut root=LayerNode{panel:Some(background),mask_to_panel:true,..Default::default()};
-        root.children.extend(sidebar_shadow(l.sidebar));
+        root.children.push(sidebar_shadow(l.sidebar));
         root.children.extend([content,sidebar]);
         root
     }
@@ -331,8 +333,8 @@ fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&s
         if i>0{
             group.children.push(LayerNode{panel:Some(plate(Rect([gx+12.0,yy,gw-24.0,1.0]),0.5,[0.28,0.34,0.39,0.14])),..Default::default()});
         }
-        group.children.push(label([gx+12.0,yy+9.0,(value_x-gx-22.0).max(1.0),24.0],name,13.0,FG));
-        if !value.is_empty(){group.children.push(right_label([value_x,yy+9.0,(gx+gw-12.0-value_x).max(1.0),24.0],value,13.0,if action{ACCENT_TEXT}else{SECONDARY}));}
+        group.children.push(label([gx+12.0,yy+8.0,(value_x-gx-22.0).max(1.0),24.0],name,14.0,FG));
+        if !value.is_empty(){group.children.push(right_label([value_x,yy+8.0,(gx+gw-12.0-value_x).max(1.0),24.0],value,14.0,if action{ACCENT_TEXT}else{SECONDARY}));}
     }
     group.clip=Some(Rect([gx,gy,gw,gh]));
     root.children.push(group);
@@ -357,7 +359,7 @@ fn right_label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
     LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,align_right:true}),..Default::default()}
 }
 fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
-    Panel{rect:rect.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0}
+    Panel{rect:rect.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0}
 }
 fn sidebar_surface(rect:Rect)->LayerNode{
     let mut p=plate(rect,SIDEBAR_RADIUS,SIDEBAR_FILL);
@@ -365,15 +367,15 @@ fn sidebar_surface(rect:Rect)->LayerNode{
     p.outline_width=1.0;
     LayerNode{panel:Some(p),mask_to_panel:true,..Default::default()}
 }
-// Nested low-alpha contours approximate a soft ambient shadow without
-// a full-window blur texture. Only the left panel receives this shadow.
-fn sidebar_shadow(rect:Rect)->Vec<LayerNode>{
+// One analytic draw. The window mask clips the top, bottom and left
+// falloff at its narrow inset; the right falloff extends into the content.
+const SHADOW_SOFTNESS:f32=22.0;
+const SHADOW_OFFSET_X:f32=5.0;
+fn sidebar_shadow(rect:Rect)->LayerNode{
     let [x,y,w,h]=rect.0;
-    [(9.0,0.012),(7.0,0.018),(5.0,0.024),(3.0,0.032),(1.5,0.035)]
-        .into_iter().map(|(spread,alpha)|{
-            let bounds=Rect([x-spread,y-spread+2.0,w+2.0*spread,h+2.0*spread]);
-            LayerNode{panel:Some(plate(bounds,SIDEBAR_RADIUS+spread,[0.0,0.0,0.0,alpha])),..Default::default()}
-        }).collect()
+    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X,y,w,h]),SIDEBAR_RADIUS,[0.0,0.0,0.0,0.18]);
+    shadow.shadow_softness=SHADOW_SOFTNESS;
+    LayerNode{panel:Some(shadow),..Default::default()}
 }
 #[cfg(test)]
 mod tests{
@@ -395,6 +397,11 @@ mod tests{
         assert_eq!(sidebar.fill,SIDEBAR_FILL);
         assert_eq!(sidebar.outline,[1.0;4]);
         assert_eq!(sidebar.radius,SIDEBAR_RADIUS);
+        let shadow=root.children[0].panel.unwrap();
+        assert_eq!(shadow.shadow_softness,SHADOW_SOFTNESS);
+        assert!(SHADOW_SOFTNESS-SHADOW_OFFSET_X>PADDING);
+        assert!(SHADOW_SOFTNESS+SHADOW_OFFSET_X>=24.0);
+        assert!(root.children[1].panel.is_none());
     }
     #[test]fn hit_targets_follow_layout(){
         let size=MINIMUM;let l=layout(size).unwrap();let [x,y,_,_]=category_rows(l.sidebar,0.0)[1].0.0;

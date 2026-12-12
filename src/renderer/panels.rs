@@ -15,6 +15,8 @@ pub struct Panel {
     pub outline: [f32;4],
     pub outline_width: f32,
     pub opacity: f32,
+    /// Positive values render a soft silhouette instead of a solid plate.
+    pub shadow_softness: f32,
 }
 
 #[repr(C)]
@@ -51,7 +53,7 @@ impl PanelUniform {
         let [sx,sy]=context.raster_scale();
         Some(Self { rect:panel.rect, raster:[sx,sy,0.0,0.0],
             panel:[hw,hh,r,curve.span], fill:panel.fill, outline:panel.outline,
-            style:[panel.outline_width,panel.opacity,0.0,0.0], clip:clip.0, planes:curve.planes })
+            style:[panel.outline_width,panel.opacity,0.0,panel.shadow_softness.max(0.0)], clip:clip.0, planes:curve.planes })
     }
 }
 
@@ -167,7 +169,7 @@ mod tests {
     fn panel()->Panel {
         Panel {rect:[20.0,40.0,220.0,400.0],radius:27.0,transition:1.0,
             fill:[0.02,0.02,0.02,0.3],outline:[1.0,1.0,1.0,0.35],
-            outline_width:0.9,opacity:1.0}
+            outline_width:0.9,opacity:1.0,shadow_softness:0.0}
     }
     #[test]
     fn geometry_is_independent_of_target_scale_and_position() {
@@ -197,7 +199,7 @@ mod tests {
 mod scaled_tests {
     use super::*;
     #[test] fn scaled_compact_keeps_local_contour() {
-        let p=Panel{rect:[0.0,0.0,580.0,54.0],radius:27.0,transition:1.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.9,opacity:1.0};
+        let p=Panel{rect:[0.0,0.0,580.0,54.0],radius:27.0,transition:1.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.9,opacity:1.0,shadow_softness:0.0};
         let c=RenderContext::new(2000,1000,1.2,1.2);
         let clip=Rect([0.0,0.0,2000.0,1000.0]);
         let curve=Curve::for_height(1.0,27.0,54.0);

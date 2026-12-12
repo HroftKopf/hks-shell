@@ -58,6 +58,7 @@ impl LayerNode {
             panel.rect=t.rect(Rect(panel.rect)).0;
             panel.radius*=t.scale;
             panel.outline_width*=t.scale;
+            panel.shadow_softness*=t.scale;
             panel.opacity*=t.opacity.clamp(0.0,1.0);
             emit(panel,clip);
         }
@@ -68,7 +69,7 @@ impl LayerNode {
 mod tests {
     use super::*;
     fn panel()->Panel {Panel{rect:[0.0,0.0,20.0,30.0],radius:5.0,transition:1.0,
-        fill:[1.0;4],outline:[1.0;4],outline_width:1.0,opacity:1.0}}
+        fill:[1.0;4],outline:[1.0;4],outline_width:1.0,opacity:1.0,shadow_softness:0.0}}
     #[test]
     fn child_inherits_transform_opacity_clip_and_order() {
         let root=LayerNode{transform:Transform{origin:[10.0,20.0],scale:2.0,opacity:0.5},
@@ -123,6 +124,7 @@ impl LayerNode {
             p.rect=t.rect(Rect(p.rect)).0;
             p.radius*=t.scale;
             p.outline_width*=t.scale;
+            p.shadow_softness*=t.scale;
             PositionedPanel{panel:p,geometry_scale:t.scale}
         });
         let mask=if self.mask_to_panel {panel} else {None};
@@ -152,7 +154,7 @@ mod composite_tests {
     use super::*;
     fn panel()->Panel {
         Panel {rect:[0.0,0.0,40.0,50.0],radius:10.0,transition:1.0,
-            fill:[1.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0}
+            fill:[1.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0}
     }
     #[test]
     fn opacity_is_applied_to_group_not_to_each_draw() {
@@ -180,7 +182,7 @@ mod transform_contract_tests {
         assert!(r.intersect(Rect([0.0,0.0,-1.0,20.0])).is_none());
     }
     #[test] fn nested_scale_is_preserved_in_panel_command() {
-        let panel=Panel{rect:[0.0,0.0,580.0,54.0],radius:27.0,transition:1.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.9,opacity:1.0};
+        let panel=Panel{rect:[0.0,0.0,580.0,54.0],radius:27.0,transition:1.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.9,opacity:1.0,shadow_softness:0.0};
         let root=LayerNode{transform:Transform{scale:2.0,..Default::default()},children:vec![LayerNode{transform:Transform{scale:1.5,..Default::default()},panel:Some(panel),..Default::default()}],..Default::default()};
         let plan=root.composition(Rect([0.0,0.0,2000.0,1000.0]));
         let CompositeCommand::Draw(p,_)=&plan[0] else {panic!("expected panel")};

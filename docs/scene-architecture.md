@@ -628,3 +628,10 @@ white 1px outline and a soft layered ambient shadow. The content is flush with
 the opaque window backing; no compositor blur is requested for settings.
 The Light theme replaces macos-style (accepted as a legacy TOML alias), while
 the launcher's existing glass appearance and transparency override stay intact.
+
+Settings v7 replaces stacked shadow plates with a single analytic soft contour:
+22 logical px falloff, offset 5 px right, 27 px rightward support. The outer
+window clips the other sides, and the content no longer repaints the shared
+background over the shadow. Sidebar categories use 15px labels and 22px icons;
+preference rows use 14px labels. Native fractional-scale mapping is unchanged;
+settings logs the received scale numerator for verification.
