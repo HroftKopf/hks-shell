@@ -37,7 +37,7 @@ struct Uniforms {
     mode_centers: vec4<f32>,
     shape_rects: array<vec4<f32>,8>,
     shape_planes: array<array<vec4<f32>,32>,8>,
-    palette: array<vec4<f32>,4>,
+    palette: array<vec4<f32>,5>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -449,11 +449,23 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             // Selected row's tile grows with the lift (mode_sel.w = sel_grow).
             let sel_row = round((u.sel_top - 61.0 + u.scroll_offset) / 53.0);
             let is_sel = u.sel_height > 0.5 && abs(row - sel_row) < 0.5;
-            let td = sd_control(p-tile_center,select(4u,5u,is_sel));
-            // Fade the tile in with its row during the stagger-reveal.
-            let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage * result_clip * reveal_a(row);
-            rgb = mix(rgb, vec3<f32>(1.0), tcov * 0.26);
-            a = max(a, tcov * 0.35);
+            let tile_idx=select(4u,5u,is_sel);
+            let td=sd_control(p-tile_center,tile_idx);
+            let tile_cov=1.0-smootherstep(-0.75,0.75,td);
+            let fade=coverage*result_clip*reveal_a(row);
+            // Small exterior shadow, offset down 1.4 logical px. The
+            // shadow uses the same rounded geometry as the icon tile.
+            let shadow_d=sd_control(p-tile_center-vec2<f32>(0.0,1.4),tile_idx);
+            let shadow=(1.0-smootherstep(-0.7,2.4,shadow_d))
+                *(1.0-tile_cov)*fade*u.palette[4].a;
+            // Composite the black shadow and white tile over the current
+            // translucent material in premultiplied space, then return to
+            // the straight-color convention used by subsequent controls.
+            let sa=shadow+a*(1.0-shadow);
+            let srgb=rgb*a*(1.0-shadow);
+            let ta=tile_cov*fade;
+            a=ta+sa*(1.0-ta);
+            rgb=(u.palette[4].rgb*ta+srgb*(1.0-ta))/max(a,0.00001);
         }
     }
 

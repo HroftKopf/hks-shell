@@ -12,7 +12,9 @@ pub const BLUR_LEVELS:u8=6;
 fn smooth(a:f32,b:f32,x:f32)->f32 {
     let t=((x-a)/(b-a)).clamp(0.0,1.0); t*t*(3.0-2.0*t)
 }
-pub fn unit(w:f32)->f32 {(w/580.0).clamp(0.0,1.0)}
+// Reserve the same mode group at the fixed 540px width as at 580px.
+// Only unusually small test surfaces scale the buttons and their offsets.
+pub fn unit(w:f32)->f32 {(w/crate::config::LAUNCHER_WIDTH as f32).clamp(0.0,1.0)}
 // Approved V14 preview: shape-preserving cubic tracks and temporal filter.
 fn raw_width(p:f32)->f32 {
     if p<=0.15 {let q=((p-0.0)/0.15).clamp(0.0,1.0);return 0.0+q*(0.0+q*(26.3492063+q*-6.3492063));}
@@ -329,6 +331,23 @@ mod tests{
             let expected=ry[i].min(ry[i+1])*0.86;
             assert!((chain_field(x,cs,ry,rx,p).sqrt()-expected).abs()<0.01);
         }
+    }
+    #[test] fn fixed_width_only_shortens_search(){
+        let w=crate::config::LAUNCHER_WIDTH as f32;
+        assert_eq!(main_width(w,0.0),540.0);
+        assert_eq!(main_width(w,1.0),354.0);
+        for j in 0..=100{
+            let p=j as f32/100.0;
+            assert!((main_width(580.0,p)-main_width(w,p)-40.0).abs()<0.001);
+            for i in 0..3 {
+                assert!((center(580.0,p,i)-center(w,p,i)-40.0).abs()<0.001);
+                assert_eq!(radius_x(w,p,i),radius_x(580.0,p,i));
+            }
+        }
+        let curve=Curve::for_height(1.0,27.0,HEIGHT);
+        let f=profile(&curve,w,1.0);
+        for x in [358.0,420.0,482.0]{assert!(sample(&f,w,x)<0.0);}
+        for i in 0..3 {assert_eq!(hit(w,1.0,389.0+62.0*i as f32,27.0),Some(i));}
     }
     #[test] fn endpoints_and_height(){
         let w=580.0;

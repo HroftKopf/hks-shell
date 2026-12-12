@@ -9,16 +9,13 @@
 # are configured in  config/niri/hks-shell.kdl  and are NOT read by the client.
 # ============================================================================
 
-# Built-in material/color preset. Geometry below remains configurable.
+# Built-in material/color preset. Outer geometry is fixed in code.
 # Legacy material keys are accepted but the preset overrides them.
 theme = "macos-style"
 
 [launcher]
-# Search-panel width in logical px (height grows with the result count).
-width = 580
-# Vertical placement: 0.0 = top of screen, 0.5 = centered, slightly less to
-# sit just above center (Spotlight-style).
-vertical_anchor = 0.45
+# Fixed in code: width = 540, vertical_anchor = 0.45.
+# Legacy keys are accepted but ignored.
 
 [glass]
 # Backdrop tint as #RRGGBB. The client darkens the compositor frost by this
@@ -26,8 +23,7 @@ vertical_anchor = 0.45
 tint = "#05050A"
 # Base material alpha — how strongly the backdrop is darkened.
 opacity = 0.30
-# Total smoothed corner extent, capped at half the compact height.
-corner_radius = 27.0
+# Fixed in code: corner_radius = 27.0.
 # Edge softness of the silhouette (px).
 edge_feather = 0.75
 # Width of the material fade at the edge (px).
@@ -43,7 +39,7 @@ highlight_strength = 0.0
 # (the inflated/oval Spotlight look) without changing the element's size. Set all
 # to 0 to restore the old plain rounded rectangles. Values are size-independent.
 corner_smoothing = 0.6         # retained for compatibility with old configs
-corner_transition = 1.0       # V3 continuous curvature, outer panel
+# Fixed in code: corner_transition = 1.0.
 # Independent inner stroke, without a glow.
 outline_width = 0.9
 outline_opacity = 0.35

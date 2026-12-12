@@ -19,6 +19,8 @@ pub struct Palette {
     pub accent:[u8;3],
     pub on_accent:[u8;3],
     pub expanded_opacity:f32,
+    pub icon_tile:[u8;3],
+    pub icon_tile_shadow:f32,
 }
 impl Palette {
     pub const MACOS:Self=Self{
@@ -28,12 +30,14 @@ impl Palette {
         accent:[57,111,200],
         on_accent:[255,255,255],
         expanded_opacity:0.50,
+        icon_tile:[255,255,255],
+        icon_tile_shadow:0.14,
     };
     pub fn color(rgb:[u8;3],alpha:u8)->Color{Color::rgba(rgb[0],rgb[1],rgb[2],alpha)}
-    pub fn uniforms(self)->[[f32;4];4]{
+    pub fn uniforms(self)->[[f32;4];5]{
         let pack=|v:[u8;3],a:f32|[v[0] as f32/255.0,v[1] as f32/255.0,v[2] as f32/255.0,a];
         [pack(self.foreground,self.expanded_opacity),pack(self.secondary,1.0),
-         pack(self.symbol,1.0),pack(self.accent,1.0)]
+         pack(self.symbol,1.0),pack(self.accent,1.0),pack(self.icon_tile,self.icon_tile_shadow)]
     }
 }
 impl Theme {

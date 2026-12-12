@@ -388,8 +388,8 @@ impl App {
             first_configure_seen: false,
             icon_cache,
             glass_params: config.glass_params(),
-            surface_width: config.launcher.width.max(120),
-            vertical_anchor: config.launcher.vertical_anchor.clamp(0.0, 1.0),
+            surface_width: config.launcher_width(),
+            vertical_anchor: config.vertical_anchor(),
             config_path: config_path.clone(),
             config_mtime: config_path.and_then(file_mtime),
             pointer: None,
@@ -495,8 +495,8 @@ impl App {
 
         let config = Config::load();
         self.glass_params = config.glass_params();
-        self.surface_width = config.launcher.width.max(120);
-        self.vertical_anchor = config.launcher.vertical_anchor.clamp(0.0, 1.0);
+        self.surface_width = config.launcher_width();
+        self.vertical_anchor = config.vertical_anchor();
 
         let glass_params = self.glass_params;
         if let Some(ui) = self.ui.as_mut()

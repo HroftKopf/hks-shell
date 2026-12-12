@@ -144,7 +144,7 @@ impl Default for GlassParams {
         // Glass Launcher spec material.
         Self {
             palette: Palette::MACOS,
-            radius: 27.0,
+            radius: crate::config::CORNER_RADIUS,
             edge_feather: 2.5,
             material_fade_width: 16.0,
             edge_alpha_scale: 1.0,
@@ -155,7 +155,7 @@ impl Default for GlassParams {
             // Continuous (squircle) corners: moderate on the panel so it stays
             // rectangular, softer/oval on the selected row and calculator card.
             corner_smoothing_panel: 0.6,
-            corner_transition: 1.0,
+            corner_transition: crate::config::CORNER_TRANSITION,
             outline_width: 0.9,
             outline_opacity: 0.35,
             outline_rgb: [1.0;3],
@@ -213,7 +213,7 @@ struct Uniforms {
     mode_centers: [f32;4],
     shape_rects: [[f32;4];8],
     shape_planes: [[[f32;4];32];8],
-    palette: [[f32;4];4],
+    palette: [[f32;4];5],
 }
 
 // Portable minimum uniform binding limit (16 KiB).

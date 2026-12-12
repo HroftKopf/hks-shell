@@ -514,3 +514,14 @@ shadow layers. Selected rows use a blue plate and white text. Native app
 icon colors are preserved. Other theme variants and settings UI are not yet
 implemented. The separate scene preview window retains its sample palette.
 Native visual validation, shader compilation and GPU timing are pending.
+
+### Fixed launcher geometry and icon tiles
+
+The launcher uses 540 logical px, vertical anchor 0.45, radius 27 and
+transition 1.0 regardless of old configuration values. The previous
+186px mode group reservation is retained at the new width: the search
+bar is 354px with modes open, rather than 394px. Button positions relative
+to the right edge, radii, icon sizes, motion tracks and timing are unchanged.
+The theme supplies opaque white result-icon tiles and a subtle 14% shadow
+with 1.4px downward offset, using the existing tile contour and render pass.
+The old config keys remain parseable but cannot override fixed geometry.

@@ -10,6 +10,12 @@ use serde::Deserialize;
 
 use crate::renderer::{GlassParams,theme::{Theme,Palette}};
 
+// Fixed launcher geometry; old config keys remain accepted for compatibility.
+pub const LAUNCHER_WIDTH:i32=540;
+pub const VERTICAL_ANCHOR:f32=0.45;
+pub const CORNER_RADIUS:f32=27.0;
+pub const CORNER_TRANSITION:f32=1.0;
+
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -21,9 +27,9 @@ pub struct Config {
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Launcher {
-    /// Search-panel width in logical px (height grows with results).
+    /// Legacy key, accepted but ignored. See LAUNCHER_WIDTH.
     pub width: i32,
-    /// Vertical placement of the panel: 0.0 = top, 0.5 = centered.
+    /// Legacy key, accepted but ignored. See VERTICAL_ANCHOR.
     pub vertical_anchor: f32,
 }
 
@@ -35,7 +41,7 @@ pub struct Glass {
     /// Base material alpha (how strongly the backdrop is darkened).
     #[serde(alias="base_alpha")]
     pub opacity: f32,
-    /// Requested circular arc radius; bounded by compact height and smoothing.
+    /// Legacy key, accepted but ignored. See CORNER_RADIUS.
     pub corner_radius: f32,
     pub edge_feather: f32,
     pub material_fade_width: f32,
@@ -51,7 +57,7 @@ pub struct Glass {
     /// Continuous-corner smoothing per element (0 = plain circular arc, ~0.6–0.8
     /// = soft oval "squircle" corners like macOS Spotlight). Size-independent.
     pub corner_smoothing: f32,
-    /// V3 curvature-ramp smoothing for the outer contour (independent of legacy squircles).
+    /// Legacy key, accepted but ignored. See CORNER_TRANSITION.
     pub corner_transition: f32,
     pub corner_smoothing_row: f32,
     pub corner_smoothing_card: f32,
@@ -65,8 +71,8 @@ pub struct Glass {
 impl Default for Launcher {
     fn default() -> Self {
         Self {
-            width: 580,
-            vertical_anchor: 0.45, // just above centre (Spotlight-style), grows down
+            width: LAUNCHER_WIDTH,
+            vertical_anchor: VERTICAL_ANCHOR, // just above centre (Spotlight-style), grows down
         }
     }
 }
@@ -76,14 +82,14 @@ impl Default for Glass {
         Self {
             tint: "#05050A".to_string(),
             opacity: 0.30,
-            corner_radius: 27.0, // total smoothed corner extent
+            corner_radius: CORNER_RADIUS, // total smoothed corner extent
             edge_feather: 0.75,
             material_fade_width: 20.0,
             edge_alpha_scale: 1.0, // keep material uniform up to the edge
             border_width: 10.0,
             highlight_strength: 0.0, // no directional glow by default
             corner_smoothing: 0.6,
-            corner_transition: 1.0,
+            corner_transition: CORNER_TRANSITION,
             outline_width: 0.9,
             outline_opacity: 0.35,
             outline_color: "#FFFFFF".to_string(),
@@ -118,10 +124,13 @@ impl Config {
     }
 
     /// Client-side glass appearance derived from the config.
+    pub fn launcher_width(&self)->i32 {LAUNCHER_WIDTH}
+    pub fn vertical_anchor(&self)->f32 {VERTICAL_ANCHOR}
+
     pub fn glass_params(&self) -> GlassParams {
         self.theme.apply(GlassParams {
             palette: Palette::MACOS,
-            radius: self.glass.corner_radius,
+            radius: CORNER_RADIUS,
             edge_feather: self.glass.edge_feather,
             material_fade_width: self.glass.material_fade_width,
             edge_alpha_scale: self.glass.edge_alpha_scale,
@@ -130,7 +139,7 @@ impl Config {
             highlight_strength: self.glass.highlight_strength,
             tint_rgb: parse_hex(&self.glass.tint).unwrap_or([0.02, 0.02, 0.04]),
             corner_smoothing_panel: self.glass.corner_smoothing,
-            corner_transition: self.glass.corner_transition,
+            corner_transition: CORNER_TRANSITION,
             outline_width: self.glass.outline_width.clamp(0.0, 3.0),
             outline_opacity: self.glass.outline_opacity.clamp(0.0, 1.0),
             outline_rgb: parse_hex(&self.glass.outline_color).unwrap_or([1.0; 3]),
@@ -185,11 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn preset_overrides_legacy_material_and_keeps_geometry(){
-        let c:Config=toml::from_str("theme = \"macos-style\"\n[glass]\nbase_alpha = 0.1\ntint = \"#000000\"\ncorner_transition = 0.5").unwrap();
+    fn preset_and_fixed_geometry_override_legacy_keys(){
+        let c:Config=toml::from_str("theme = \"macos-style\"\n[launcher]\nwidth=800\nvertical_anchor=0.8\n[glass]\nbase_alpha = 0.1\ntint = \"#000000\"\ncorner_radius=10.0\ncorner_transition = 0.5").unwrap();
         let p=c.glass_params();
         assert_eq!(p.base_alpha,0.82);
-        assert_eq!(p.corner_transition,0.5);
+        assert_eq!(p.corner_transition,1.0);
+        assert_eq!(p.radius,27.0);
+        assert_eq!(c.launcher_width(),540);
+        assert_eq!(c.vertical_anchor(),0.45);
         assert_eq!(p.palette.foreground,[34,48,57]);
     }
     #[test]
