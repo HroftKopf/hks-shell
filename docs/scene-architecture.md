@@ -328,3 +328,22 @@ Gaps over 100 ms are excluded, so these metrics cannot prove absence of stalls.
 HKS_MEMORY_PROFILE reports file-index estimated allocated payload and storage
 (excludes allocator/hash-table metadata) after the background walk. Compile and
 runtime validation pending; fixed canvas and callback pacing remain opt-in.
+
+## Stage 5 final validation: pacing and housekeeping diagnostics
+
+Reported 180 Hz, 3440x1440, scale 1.2: Visual 0.001–0.002 ms,
+steady Refresh about 0.59–0.63 ms, typical callback intervals around 5.55 ms.
+The user reported no visible regressions or noticeable freezes after 0e70613.
+Observed maxima of 82.458 ms (present) and 99.864 ms (callback) do not by
+themselves identify a rendering stall. The index counters total about 37.12 MiB
+for 100,000 files and 9,046 directories, excluding allocator/hash metadata.
+
+HKS_PROFILE now reports >100 ms gaps separately as PresentGap and CallbackGap;
+these can include idle time between independent animation bursts, not only
+stalls. SlowDispatch, SlowIpc, SlowConfig, SlowUsage and SlowClipboard record
+wall-clock operations taking at least 2 ms. They may overlap other spans and
+are not additive. Samples remain bounded per stage. No clipboard payloads,
+paths or IPC data are logged. This is diagnostic only: no scheduler, defaults,
+render geometry, effects or animation curve changes. Fixed canvas, prewarm and
+callback pacing remain opt-in pending final matched measurements. Build and
+runtime validation of this increment remain pending.

@@ -123,9 +123,12 @@ fn main() {
 
     while app.running() {
         let _ = connection.flush();
-        event_queue
-            .dispatch_pending(&mut app)
-            .expect("Wayland event dispatch error");
+        {
+            let _span=crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
+            event_queue
+                .dispatch_pending(&mut app)
+                .expect("Wayland event dispatch error");
+        }
         if !app.running() {
             break;
         }
@@ -161,9 +164,12 @@ fn main() {
         } else {
             drop(read_guard);
         }
-        event_queue
-            .dispatch_pending(&mut app)
-            .expect("Wayland event dispatch error");
+        {
+            let _span=crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
+            event_queue
+                .dispatch_pending(&mut app)
+                .expect("Wayland event dispatch error");
+        }
 
         app.tick_animations();
 
@@ -175,6 +181,7 @@ fn main() {
         // timeout bounds any client that connects and holds without writing, so
         // the UI can never be frozen indefinitely (the reason we don't block).
         if sock_ready {
+            let _span=crate::perf::slow_span(crate::perf::Stage::SlowIpc);
             while let Ok((mut stream, _)) = listener.accept() {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
                 let mut buf = [0u8; 16];
@@ -187,9 +194,18 @@ fn main() {
         if last_frame.elapsed() >= frame {
             crate::perf::report_if_idle();
             last_frame = Instant::now();
-            app.reload_config_if_changed();
-            app.flush_usage();
-            app.tick_clipboard();
+            {
+                let _span=crate::perf::slow_span(crate::perf::Stage::SlowConfig);
+                app.reload_config_if_changed();
+            }
+            {
+                let _span=crate::perf::slow_span(crate::perf::Stage::SlowUsage);
+                app.flush_usage();
+            }
+            {
+                let _span=crate::perf::slow_span(crate::perf::Stage::SlowClipboard);
+                app.tick_clipboard();
+            }
             app.update_caret();
         }
 
