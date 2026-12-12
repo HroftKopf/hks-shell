@@ -29,6 +29,7 @@ mod scene_text;
 pub(crate) mod hierarchy;
 mod resources;
 pub(crate) mod layout;
+pub(crate) mod mode_selector;
 use resources::CurveCache;
 mod gpu_profile;
 use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES, begin_color_pass};
@@ -60,20 +61,9 @@ const CHIP_GAP: f32 = 11.0; // gap chip -> input
 const CHIP_FONT: f32 = 12.0;
 const CHIP_TOP: f32 = 17.5; // baseline nudge to center in the row
 const HINT_FONT: f32 = 10.0; // right-aligned row hint
-// Mode buttons on the right (3 circular buttons, 42 stride).
-const MODE_SEG_W: f32 = 42.0; // per-button stride
-const MODE_COUNT: usize = 4; // All / Apps / Files / Clipboard
-const MODE_MARGIN: f32 = 11.0; // gap from the row's right edge
-const MODE_ICON: f32 = 19.5; // mode icon size
-const MODE_CY: f32 = BAR_H * 0.5; // vertical center (search-row center)
-/// Bundled icon name per mode index (order must match `search::Mode::index`).
-/// The shader draws `MODE_COUNT` segments (`assets/shaders/glass.wgsl` count).
-const MODE_ICONS: [&str; MODE_COUNT] = [
-    "filetype:mode-all",
-    "filetype:mode-apps",
-    "filetype:mode-files",
-    icons::COPY_ICON,
-];
+// Detached mode buttons: All is the implicit default, not a button.
+const MODE_ICON:f32=24.0;
+const MODE_ICONS:[&str;3]=["filetype:mode-apps","filetype:mode-files",icons::COPY_ICON];
 
 /// Logical px -> physical (buffer) px at the given output scale. The buffer is
 /// rendered at `scale`× the logical size (physical resolution) and a wp_viewport
@@ -610,7 +600,7 @@ impl Renderer {
                     caret_alpha: 1.0,
                     mode_pos: 0.0,
                     mode_stretch: 0.0,
-                    chip_width: RESULTS_TOP,
+                    chip_width: 0.0,
                 },
                 results: ResultsPaint {
                     scrollbar_top: 0.0,
@@ -768,9 +758,9 @@ impl Renderer {
             calc_expr_buffer,
             has_calc_expr: false,
             chip_buffer,
-            chip_width: 62.0,
+            chip_width: 0.0,
             chip_text_left: CHIP_LEFT * render_scale,
-            input_left: (CHIP_LEFT + 62.0 + CHIP_GAP) * render_scale,
+            input_left: CHIP_LEFT * render_scale,
             hint_buffer,
             sel_hint_buffer,
 
@@ -781,29 +771,22 @@ impl Renderer {
         renderer
     }
 
-    /// Build the mode-selector icon glyphs at their fixed positions on the right
-    /// of the search bar (depends on the surface width).
+    /// Retained icon batch; fade the icons in only as the necks narrow.
     fn rebuild_mode_glyphs(&mut self) {
-        let bar_w = self.context.logical.0 as f32; // logical
-        let control_left = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W;
+        let w=self.context.logical.0 as f32;
+        let p=self.mode_stretch;
+        let size=MODE_ICON*mode_selector::unit(w);
+        let alpha=mode_selector::icon_alpha(p)*self.presentation.opacity;
         self.mode_glyphs.clear();
-        for (i, &icon) in MODE_ICONS.iter().enumerate().take(MODE_COUNT) {
-            let Some(base) = self.icon_id(icon) else {
-                continue;
-            };
-            // Faded by the spawn opacity (1.0 = solid); the colored icon's alpha
-            // is baked into the composed glyph (default_color can't fade it).
-            let id = IconCache::compose(base, self.presentation.opacity);
-            let cx = control_left + (i as f32 + 0.5) * MODE_SEG_W;
+        for (i,&icon) in MODE_ICONS.iter().enumerate() {
+            let Some(base)=self.icon_id(icon) else {continue;};
+            if alpha<=0.0 {continue;}
+            let cx=mode_selector::center(w,p,i);
             self.mode_glyphs.push(CustomGlyph {
-                id,
-                left: cx - MODE_ICON * 0.5,
-                top: MODE_CY - MODE_ICON * 0.5,
-                width: MODE_ICON,
-                height: MODE_ICON,
-                color: None,
-                snap_to_physical_pixel: true,
-                metadata: 0,
+                id:IconCache::compose(base,alpha),
+                left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
+                width:size,height:size,color:None,
+                snap_to_physical_pixel:true,metadata:0,
             });
         }
     }
@@ -960,7 +943,7 @@ impl Renderer {
         // Horizontal scroll: when the caret would run under the mode buttons on
         // the right, shift the whole input left so the caret/tail stays visible.
         let bar_w = self.context.logical.0 as f32;
-        let avail_right = bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 8.0;
+        let avail_right = mode_selector::input_right(bar_w,self.mode_stretch);
         self.input_scroll = (raw_caret - avail_right).max(0.0);
         // Caret offset is measured unshifted (so set_chip can re-derive it as the
         // chip animates); the scroll is applied on top.
@@ -1011,7 +994,7 @@ impl Renderer {
         // glyphon TextArea.left is physical; the shader pill is logical — so
         // positions here are `logical * self.render_scale`.
         self.chip_text_left = (CHIP_LEFT + (width - text_w) * 0.5) * self.render_scale;
-        self.input_left = (CHIP_LEFT + width + CHIP_GAP) * self.render_scale;
+        self.input_left = (CHIP_LEFT + if width>0.0 {width+CHIP_GAP} else {0.0}) * self.render_scale;
         // Keep the caret glued to the (moving) input left edge, minus any scroll.
         self.caret_base_x =
             self.input_left / self.render_scale + self.caret_offset - self.input_scroll;
@@ -1121,9 +1104,17 @@ impl Renderer {
 
     /// Set the mode highlight: `pos` is the fractional segment index (animated),
     /// `stretch` is the horizontal stretch in px (0 = circle).
-    pub fn set_mode_highlight(&mut self, pos: f32, stretch: f32) {
-        self.mode_pos = pos;
-        self.mode_stretch = stretch;
+    pub fn set_mode_highlight(&mut self, pos:f32, progress:f32) {
+        let p=progress.clamp(0.0,1.0);
+        if self.mode_pos==pos && self.mode_stretch==p {return;}
+        self.mode_pos=pos;
+        if self.mode_stretch!=p {
+            self.mode_stretch=p;self.glyphs_dirty=true;
+            self.rebuild_mode_glyphs();
+            let raw=self.input_left/self.render_scale+self.caret_offset;
+            self.input_scroll=(raw-mode_selector::input_right(self.context.logical.0 as f32,p)).max(0.0);
+            self.caret_base_x=raw-self.input_scroll;
+        }
         self.write_uniforms();
     }
 
@@ -1398,15 +1389,34 @@ impl Renderer {
     }
 
     /// Skip rebuilding the region during caret, scrolling and text-only redraws.
-    pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;9] {
+    pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;10] {
         [self.context.logical.0, self.visual_height.map(f32::to_bits).unwrap_or(self.context.logical.1), destination.0 as u32, destination.1 as u32,
          self.render_scale.to_bits(), self.transition_pose[0].to_bits(), self.transition_pose[1].to_bits(),
-         self.params.radius.to_bits(), self.params.corner_transition.to_bits()]
+         self.params.radius.to_bits(), self.params.corner_transition.to_bits(), self.mode_stretch.to_bits()]
     }
 
     /// Region is computed from the actual buffer geometry and viewport, not a
     /// second approximation of the requested design dimensions.
     pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
+        let w=self.context.logical.0 as f32;
+        let h=self.visual_height.unwrap_or(self.context.logical.1 as f32);
+        if self.mode_stretch>0.0 && h<=BAR_H+0.01 && self.continuous {
+            let (dw,dh)=destination;
+            if dw<=0||dh<=0 {return Vec::new();}
+            let (sx,sy,cy)=if self.visual_height.is_some() {
+                let vx=dw as f32/self.config.width as f32;
+                let vy=dh as f32/self.config.height as f32;
+                (self.context.raster_scale()[0]*vx*self.transition_pose[0],
+                 self.render_scale*vy*self.transition_pose[1],
+                 self.pad_px as f32*vy+h*self.render_scale*vy*0.5)
+            } else {
+                let pad=self.context.logical_padding(self.pad_px);
+                let vx=dw as f32/(w+2.0*pad[0]);let vy=dh as f32/(h+2.0*pad[1]);
+                (vx*self.transition_pose[0],vy*self.transition_pose[1],
+                 pad[1]*vy+h*0.5*vy*self.transition_pose[1])
+            };
+            return mode_selector::region(&self.curve,w,self.mode_stretch,destination,(sx,sy),[dw as f32*0.5,cy]);
+        }
         if let Some(h)=self.visual_height {
             let w=self.context.logical.0 as f32;
             let vx=destination.0 as f32/self.config.width as f32;let vy=destination.1 as f32/self.config.height as f32;
@@ -1489,8 +1499,9 @@ impl Renderer {
         self.ghost_buffer.set_size(Some(width as f32),Some(height as f32));
         self.icon_anchor.set_size(Some(width as f32),Some(height as f32));
         self.chip_buffer.set_size(Some(width as f32),Some(height as f32));
-        self.chip_width=62.0;
-        self.chip_text_left=CHIP_LEFT*scale;self.input_left=(CHIP_LEFT+62.0+CHIP_GAP)*scale;
+        self.chip_width=0.0;
+        self.mode_pos=0.0;self.mode_stretch=0.0;
+        self.chip_text_left=CHIP_LEFT*scale;self.input_left=CHIP_LEFT*scale;
         self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-2.0;
         self.copy_hover=0.0;self.hover_top=0.0;
         self.rebuild_panel_curve();self.rebuild_mode_glyphs();self.write_uniforms();
@@ -1582,8 +1593,7 @@ impl Renderer {
                     let q_left = self.input_left - self.input_scroll * self.render_scale;
                     let q_bounds_left = self.input_left as i32;
                     let bar_w = self.panel_px.0 as f32 / self.render_scale;
-                    let input_right = ((bar_w - MODE_MARGIN - MODE_COUNT as f32 * MODE_SEG_W - 6.0)
-                        * self.render_scale) as i32;
+                    let input_right = (mode_selector::input_right(bar_w,self.mode_stretch)*self.render_scale) as i32;
                     // Calculator answer/expression clip: stop before the copy
                     // button on the card's right so big numbers don't overlap it,
                     // and at the card's bottom edge so a low-sitting answer can't

@@ -391,3 +391,23 @@ Vulkan and MemoryUsage remain defaults. Do not claim a full generic scene
 migration or exact compositor presentation timing. No runtime source changes
 in this checkpoint. Stage 6 can build on the existing xdg-shell scene preview,
 shared layout and composition primitives while preserving the launcher path.
+
+## Experimental liquid mode selector
+
+The default search bar is clean: implicit All scope, no chip or inline mode
+buttons. Tab opens a 320 ms compact chooser, then Tab/Shift+Tab cycle scopes;
+click or Enter confirms, Escape cancels to All. Editing the query confirms
+the scope and restores results after closing the chooser. Existing expanded
+results temporarily collapse before the morph and are restored on completion;
+this avoids changing the approved full-width results layout. The selected scope
+is shown in the empty-input placeholder after confirmation.
+
+The compact 580x54 logical silhouette blends the approved continuous panel
+into a smooth union of a shrinking left panel and three circular droplets.
+The necks separate as smoothing decreases; icons fade in late. The final
+panel is 394 px wide with three 54 px nominal buttons and 8 px gaps. The same
+distance law drives the client blur/input mask on compatible Niri, using
+conservative integer scanlines (no extra surface or GPU pass). The legacy
+compositor fallback may not match the detached blur outline. Geometry tests
+cover final gaps and fractional scales. Build, visual timing, legacy behavior
+and region-generation cost have not yet been validated on hardware.

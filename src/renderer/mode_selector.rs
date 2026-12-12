@@ -1,0 +1,100 @@
+//! Shared liquid mode-selector geometry in logical pixels.
+//! Keep the constants and distance law in glass.wgsl in sync.
+use crate::geometry::Curve;
+pub const HEIGHT: f32 = 54.0;
+pub const DURATION: f32 = 0.320;
+
+fn smooth(a:f32,b:f32,x:f32)->f32 {
+    let t=((x-a)/(b-a)).clamp(0.0,1.0); t*t*(3.0-2.0*t)
+}
+pub fn unit(w:f32)->f32 {(w/580.0).clamp(0.0,1.0)}
+fn stride(w:f32,p:f32)->f32 {(42.0+20.0*p)*unit(w)}
+pub fn main_width(w:f32,p:f32)->f32 {w-3.0*stride(w,p)}
+pub fn center(w:f32,p:f32,i:usize)->f32 {w-27.0*unit(w)-(2-i) as f32*stride(w,p)}
+pub fn icon_alpha(p:f32)->f32 {smooth(0.58,0.98,p)}
+pub fn input_right(w:f32,p:f32)->f32 {w-10.0-(w-main_width(w,p))*smooth(0.0,0.44,p)}
+pub fn hit(w:f32,p:f32,x:f32,y:f32)->Option<usize> {
+    if p<0.82 {return None;}
+    (0..3).find(|&i| (x-center(w,p,i)).hypot(y-HEIGHT*0.5)<=26.5*unit(w))
+}
+fn union(a:f32,b:f32,k:f32)->f32 {
+    if k<=0.0001 {return a.min(b);}
+    let h=(k-(a-b).abs()).max(0.0)/k;
+    a.min(b)-h*h*k*0.25
+}
+// Same support-plane distance as the continuous-panel shader.
+fn panel_distance(curve:&Curve,w:f32,h:f32,x:f32,y:f32)->f32 {
+    let (hw,hh,r)=curve.panel(w,h,0.0);
+    let px=(x-w*0.5).abs();let py=(y-h*0.5).abs();
+    let qx=px-hw+curve.span*r;let qy=py-hh+r;
+    let mut d=(px-hw).max(py-hh);
+    if qx>0.0&&qy>0.0 {
+        for &[nx,ny,b,_] in &curve.planes {d=d.max(nx*qx+ny*qy-b*r);}
+    }
+    d
+}
+pub fn distance(curve:&Curve,w:f32,x:f32,y:f32,p:f32)->f32 {
+    let old=panel_distance(curve,w,HEIGHT,x,y);
+    if p<=0.0 {return old;}
+    let mut d=panel_distance(curve,main_width(w,p),HEIGHT,x,y);
+    let k=20.0*unit(w)*(1.0-smooth(0.72,0.98,p));
+    for i in 0..3 {d=union(d,(x-center(w,p,i)).hypot(y-HEIGHT*0.5)-26.5*unit(w),k);}
+    let mix=smooth(0.0,0.42,p);
+    old+(d-old)*mix
+}
+/// Conservative surface-local pixel mask; run-length rows permit multiple
+/// disjoint intervals as the necks break. No transparent gap is clickable.
+pub fn region(curve:&Curve,w:f32,p:f32,dest:(i32,i32),scale:(f32,f32),center_xy:[f32;2])->Vec<[i32;4]> {
+    let (dw,dh)=dest;let (sx,sy)=scale;let [cx,cy]=center_xy;
+    if dw<=0||dh<=0||w<=0.0||sx<=0.0||sy<=0.0 {return Vec::new();}
+    let pad=8.0;
+    let left=(cx-(w*0.5+pad)*sx).floor().max(0.0) as i32;
+    let right=(cx+(w*0.5+pad)*sx).ceil().min(dw as f32) as i32;
+    let top=(cy-(HEIGHT*0.5+pad)*sy).floor().max(0.0) as i32;
+    let bottom=(cy+(HEIGHT*0.5+pad)*sy).ceil().min(dh as f32) as i32;
+    // The distance is 1-Lipschitz (plane maximum, circles, smooth union,
+    // convex blend); this inset conservatively includes only covered pixels.
+    let inset=0.5*(1.0/sx+1.0/sy);
+    let mut out:Vec<[i32;4]>=Vec::new();
+    for row in top..bottom {
+        let y=(row as f32+0.5-cy)/sy+HEIGHT*0.5;
+        let mut start=None;
+        for col in left..right {
+            let x=(col as f32+0.5-cx)/sx+w*0.5;
+            if distance(curve,w,x,y,p)<=-inset {
+                if start.is_none(){start=Some(col);}
+            } else if let Some(a)=start.take(){out.push([a,row,col-a,1]);}
+        }
+        if let Some(a)=start {out.push([a,row,right-a,1]);}
+    }
+    out
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn endpoints_and_gaps() {
+        let c=Curve::for_height(1.0,27.0,HEIGHT);
+        let w=580.0;
+        assert_eq!(main_width(w,1.0),394.0);
+        for i in 0..3 {
+            let x=center(w,1.0,i);
+            assert!(distance(&c,w,x,27.0,1.0)<0.0);
+            assert_eq!(hit(w,1.0,x,27.0),Some(i));
+            assert!(distance(&c,w,x-31.0,27.0,1.0)>0.0);
+            assert!(distance(&c,w,x-31.0,27.0,0.0)<0.0);
+        }
+        assert_eq!(hit(w,0.0,553.0,27.0),None);
+    }
+    #[test] fn mask_excludes_detached_gaps_at_fractional_scale() {
+        let c=Curve::for_height(1.0,27.0,HEIGHT);
+        for s in [1.0,1.2,1.5,2.0] {
+            let d=((580.0*s).ceil() as i32,(54.0*s).ceil() as i32);
+            let cx=d.0 as f32*0.5;let cy=d.1 as f32*0.5;
+            let rects=region(&c,580.0,1.0,d,(s,s),[cx,cy]);
+            let has=|x:i32,y:i32|rects.iter().any(|r|x>=r[0]&&x<r[0]+r[2]&&y>=r[1]&&y<r[1]+r[3]);
+            let x=|v:f32|(cx+(v-290.0)*s).floor() as i32;
+            assert!(has(x(553.0),cy as i32));
+            assert!(!has(x(522.0),cy as i32));
+        }
+    }
+}

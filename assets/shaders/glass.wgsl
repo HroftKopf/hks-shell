@@ -103,9 +103,7 @@ fn sd_squircle(p: vec2<f32>, half: vec2<f32>, r: f32, smoothing: f32) -> f32 {
 
 // V3 convex outline: same support half-planes as geometry.rs. Straight edges
 // cost only a few ALU ops; the table is evaluated only in the corner boxes.
-fn sd_continuous_panel(p: vec2<f32>) -> f32 {
-    let half = u.panel.xy;
-    let r = u.panel.z;
+fn sd_continuous_shape(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
     let span = r * u.panel.w;
     let pos = abs(p);
     let q = pos - half + vec2<f32>(span, r);
@@ -117,6 +115,41 @@ fn sd_continuous_panel(p: vec2<f32>) -> f32 {
         }
     }
     return d;
+}
+
+fn sd_continuous_panel(p:vec2<f32>)->f32 {
+    return sd_continuous_shape(p,u.panel.xy,u.panel.z);
+}
+fn liquid_union(a:f32,b:f32,k:f32)->f32 {
+    if k<=0.0001 {return min(a,b);}
+    let h=max(k-abs(a-b),0.0)/k;
+    return min(a,b)-h*h*k*0.25;
+}
+// Same logical geometry as renderer/mode_selector.rs.
+fn launcher_distance(p:vec2<f32>)->f32 {
+    let res=u.resolution;
+    let half=res*0.5;
+    let rr=clamp(u.radius,1.0,min(half.x,half.y)-0.5);
+    var old=sd_squircle(p-half,half,rr,0.0);
+    if u.panel.w>0.0 {old=sd_continuous_panel(p-half);}
+    let t=clamp(u.mode_sel.y,0.0,1.0);
+    if t<=0.0 || res.y>54.01 {return old;}
+    let unit=clamp(res.x/580.0,0.0,1.0);
+    let stride=(42.0+20.0*t)*unit;
+    let width=res.x-3.0*stride;
+    let mid=vec2<f32>(width*0.5,27.0);
+    var d=sd_squircle(p-mid,mid, min(rr,min(mid.x,mid.y)-0.5),0.0);
+    if u.panel.w>0.0 {
+        let hw=max(mid.x-0.5,0.5);
+        let radius=min(u.panel.z,hw/u.panel.w);
+        d=sd_continuous_shape(p-mid,vec2<f32>(hw,27.0),radius);
+    }
+    let k=20.0*unit*(1.0-smoothstep(0.72,0.98,t));
+    for(var i=0u;i<3u;i+=1u) {
+        let cx=res.x-27.0*unit-f32(2u-i)*stride;
+        d=liquid_union(d,length(p-vec2<f32>(cx,27.0))-26.5*unit,k);
+    }
+    return mix(old,d,smoothstep(0.0,0.42,t));
 }
 
 // Gaussian-smoothed step: the exact convolution of a straight silhouette edge
@@ -157,16 +190,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let cx = res.x * 0.5;
     let local = (frag.xy-u.margin.xy)/raster_scale;
     let p = vec2<f32>(cx + (local.x-cx)/csx, local.y/csy);
-    let half = res * 0.5;
-    let r = clamp(u.radius, 1.0, min(half.x, half.y) - 0.5);
-
-    // One outer silhouette for every mode, every result count and every frame.
-    // The CPU supplies fixed symmetric Spotlight curvature-ramp planes,
-    // fitted once to the compact bar and reused at every panel height. The legacy fallback uses a circular radius.
-    var dist = sd_squircle(p - half, half, r, 0.0);
-    if (u.panel.w > 0.0) {
-        dist = sd_continuous_panel(p-half);
-    }
+    // One shared silhouette, including the emerging mode droplets.
+    let dist=launcher_distance(p);
     // Isotropic AA: Euclidean gradient length, rather than fwidth's L1 norm
     // which widens the feather at diagonal edges. Derivatives must be taken
     // before per-fragment branches. Convert the gradient to a design-space
@@ -190,7 +215,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             + 0.58*smootherstep(0.0,1.0,max(ny,0.0))
             - 0.24*smootherstep(0.0,1.0,max(-ny,0.0));
         if (dist > 0.0 && dist < 3.25*sigma+abs(u.effects.w)) {
-            let shadow_d = sd_continuous_panel(p-half-vec2<f32>(0.0,u.effects.w));
+            let shadow_d = launcher_distance(p-vec2<f32>(0.0,u.effects.w));
             let z = shadow_d/sigma;
             let falloff = gaussian_shadow_edge(z);
             let tail = 1.0-smootherstep(2.75,3.25,z);
@@ -228,7 +253,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         * (1.0-smootherstep(res.y-10.0,res.y-9.0,p.y));
 
     // Magnifier icon on the left (centered at x=28, row center y=27.0).
-    let icon_center = vec2<f32>(28.0, 27.0);
+    let icon_center = vec2<f32>(28.0, 26.0);
     let ip = p - icon_center;
     let ring = abs(length(ip) - 6.5) - 1.3;
     let handle = sd_segment(ip, vec2<f32>(4.6, 4.6), vec2<f32>(9.3, 9.3)) - 1.3;
@@ -237,44 +262,17 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     rgb = mix(rgb, vec3<f32>(0.9, 0.9, 0.93), icon_cov);
     a = max(a, icon_cov * 0.85);
 
-    // Mode chip pill before the input (width = mode_sel.z, left = 48).
-    {
-        let chip_left = 48.0;
-        let chip_w = u.mode_sel.z;
-        let cc = vec2<f32>(chip_left + chip_w * 0.5, 27.0);
-        let ch = vec2<f32>(chip_w * 0.5, 14.5); // 29 tall
-        let cd = sd_squircle(p - cc, ch, 10.0, u.corners.w);
-        // Fill.
-        let fill = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), fill * 0.40);
-        a = max(a, fill * 0.40);
-        // 1px border.
-        let border = (1.0 - smootherstep(0.0, 1.0, abs(cd + 0.5))) * coverage;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), border * 0.42);
-        a = max(a, border * 0.42);
-    }
-
-    // Mode buttons on the right: a sliding indicator circle behind the active
-    // one. Geometry matches renderer MODE_* (stride 42, margin 11, cy 27.0).
-    {
-        let seg_w = 42.0;
-        let count = 4.0;
-        let margin = 11.0;
-        let cont_left = res.x - margin - count * seg_w;
-        let cy = 27.0;
-        let seg_cx = cont_left + (u.mode_sel.x + 0.5) * seg_w;
-        // Ellipse: horizontally stretched by mode_sel.y during the move.
-        let rx = 19.5 + u.mode_sel.y;
-        let ry = 19.5;
-        let q = p - vec2<f32>(seg_cx, cy);
-        let seg_d = (length(q / vec2<f32>(rx, ry)) - 1.0) * min(rx, ry);
-        let seg_cov = (1.0 - smootherstep(-0.75, 0.75, seg_d)) * coverage;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), seg_cov * 0.40); // match the chip plate
-        a = max(a, seg_cov * 0.40);
-        // Small border (like the chip).
-        let seg_border = (1.0 - smootherstep(0.0, 1.0, abs(seg_d + 0.5))) * coverage;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), seg_border * 0.42);
-        a = max(a, seg_border * 0.42);
+    // The mode buttons are part of the outer liquid silhouette, not painted
+    // over a rectangular plate. Tint only the selected detached button.
+    let t=clamp(u.mode_sel.y,0.0,1.0);
+    if t>0.0 && res.y<=54.01 && u.mode_sel.x>=1.0 {
+        let unit=clamp(res.x/580.0,0.0,1.0);
+        let stride=(42.0+20.0*t)*unit;
+        let cx=res.x-27.0*unit-(3.0-u.mode_sel.x)*stride;
+        let d=length(p-vec2<f32>(cx,27.0))-26.5*unit;
+        let selected=(1.0-smoothstep(-0.75,0.75,d))*coverage*smoothstep(0.82,1.0,t);
+        rgb=mix(rgb,vec3<f32>(1.0),selected*0.20);
+        a=max(a,selected*0.20);
     }
 
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.

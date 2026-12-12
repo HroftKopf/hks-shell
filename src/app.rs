@@ -174,7 +174,7 @@ struct Ui {
     fractional_scale: Option<WpFractionalScaleV1>,
     background_effect: Option<ExtBackgroundEffectSurfaceV1>,
     blur_rects: Vec<[i32;4]>,
-    blur_key: Option<[u32;9]>,
+    blur_key: Option<[u32;10]>,
     destination: (i32,i32),
     padding: i32,
     canvas_height: Option<i32>,
@@ -340,10 +340,8 @@ pub struct App {
     mode_from: f32,
     mode_to: f32,
     mode_anim: Instant,
-    /// Animated mode-chip width (tweens with the mode switch).
-    chip_pos: f32,
-    chip_from: f32,
-    chip_to: f32,
+    /// Restore the previous browse/query after dismissing the mode chooser.
+    chooser_resume: bool,
 
     running: bool,
 }
@@ -444,9 +442,7 @@ impl App {
             mode_from: 0.0,
             mode_to: 0.0,
             mode_anim: Instant::now(),
-            chip_pos: Mode::All.chip_width(),
-            chip_from: Mode::All.chip_width(),
-            chip_to: Mode::All.chip_width(),
+            chooser_resume: false,
             running: true,
         }
     }
@@ -524,12 +520,10 @@ impl App {
         self.sel_grow=1.0;self.sel_anim=Instant::now()-Duration::from_secs(1);
         self.last_caret_alpha=-1.0;
         self.mode = Mode::All;
-        self.mode_pos = Mode::All.index() as f32;
-        self.mode_from = self.mode_pos;
-        self.mode_to = self.mode_pos;
-        self.chip_pos = Mode::All.chip_width();
-        self.chip_from = self.chip_pos;
-        self.chip_to = self.chip_pos;
+        self.mode_pos = 0.0;
+        self.mode_from = 0.0;
+        self.mode_to = 0.0;
+        self.chooser_resume = false;
         self.results.clear();
         self.render_rows.clear();
         self.collapsing = false;
@@ -708,9 +702,12 @@ impl App {
         if self.close_anim.is_some() { return; }
         match event.keysym {
             Keysym::Escape => {
-                self.hide();
+                if self.mode_chooser_active() {self.close_mode_chooser(true,false);}
+                else if self.mode!=Mode::All {self.mode=Mode::All;self.on_query_changed();}
+                else {self.hide();}
             }
             Keysym::Return | Keysym::KP_Enter => {
+                if self.mode_chooser_active() {self.close_mode_chooser(false,true);return;}
                 if let Some(result) = self.results.get(self.selected).cloned() {
                     // Match the pointer path: never activate (or dismiss on) a
                     // non-selectable row — "Indexing…", "No results",
@@ -752,8 +749,8 @@ impl App {
             Keysym::End => self.set_cursor(self.query.len()),
             // Cycle the search scope, Spotlight style; keep the typed query.
             // Tab forward through the four scopes, Shift+Tab backward.
-            Keysym::Tab => self.switch_to_mode(self.mode.next()),
-            Keysym::ISO_Left_Tab => self.switch_to_mode(self.mode.prev()),
+            Keysym::Tab => self.cycle_mode_chooser(false),
+            Keysym::ISO_Left_Tab => self.cycle_mode_chooser(true),
             Keysym::BackSpace => self.delete_back(),
             Keysym::Delete => self.delete_forward(),
             _ => {
@@ -997,41 +994,65 @@ impl App {
         }
     }
 
-    /// Whether the mode highlight is mid-animation.
-    pub fn mode_animating(&self) -> bool {
-        self.mode_anim.elapsed() < Duration::from_millis(190)
+    fn mode_chooser_active(&self)->bool { self.mode_to>0.0 || self.mode_pos>0.0 }
+
+    pub fn mode_animating(&self)->bool {(self.mode_pos-self.mode_to).abs()>0.00001}
+
+    pub fn tick_mode(&mut self) {
+        if self.ui.is_none() || !self.mode_animating() {return;}
+        // Compact chooser keeps the existing result layout unchanged.
+        if self.mode_to>0.0 && self.panel_h>BAR_H+0.01 {
+            self.mode_anim=Instant::now();return;
+        }
+        let duration=crate::renderer::mode_selector::DURATION
+            *(self.mode_to-self.mode_from).abs().max(0.05);
+        let t=progress(self.mode_anim.elapsed().as_secs_f32(),duration);
+        self.mode_pos=self.mode_from+(self.mode_to-self.mode_from)*t;
+        if t>=1.0 || (self.mode_pos-self.mode_to).abs()<=0.00001 {
+            self.mode_pos=self.mode_to;
+        }
+        if let Some(renderer)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()) {
+            renderer.set_mode_highlight(self.mode.index() as f32,self.mode_pos);
+        }
+        self.dirty=true;
+        if self.mode_pos==0.0 && self.mode_to==0.0 {self.finish_mode_chooser();}
     }
 
-    /// Advance the liquid mode-highlight tween: ease the position and stretch it
-    /// horizontally (peaking mid-move) so the circle flows between segments.
-    pub fn tick_mode(&mut self) {
-        if self.ui.is_none() {
+    fn cycle_mode_chooser(&mut self,backward:bool) {
+        if self.mode_to==0.0 {
+            self.end_intro();
+            self.chooser_resume |= !self.results.is_empty() || self.collapsing;
+            if !self.results.is_empty() {
+                self.render_rows=std::mem::take(&mut self.results);
+                self.collapsing=true;
+            }
+            self.revealing=false;self.hovered_row=None;self.copy_hover=false;
+            self.mode_from=self.mode_pos;self.mode_to=1.0;self.mode_anim=Instant::now();
+            self.set_panel_target(BAR_H);
             return;
         }
-        let dur = 0.17_f32; // snappier mode switch
-        let t = self.mode_anim.elapsed().as_secs_f32();
-        if t >= dur && (self.mode_pos - self.mode_to).abs() < 0.001 {
-            return; // settled
-        }
-        let p = progress(t,dur);
-        // Indicator: springy overshoot (spec cubic-bezier(0.34, 1.3, 0.5, 1)),
-        // pure translate — no stretch. Chip width: plain ease (no overshoot).
-        let ease_pos = cubic_bezier(0.34, 1.3, 0.5, 1.0, p);
-        let ease_chip = smoothstep(0.0, 1.0, p);
-        self.mode_pos = self.mode_from + (self.mode_to - self.mode_from) * ease_pos;
-        self.chip_pos = self.chip_from + (self.chip_to - self.chip_from) * ease_chip;
-        let stretch = 0.0; // translate only
+        self.mode=if backward {self.mode.prev()} else {self.mode.next()};
+        self.refresh();
+    }
 
-        let pos = self.mode_pos;
-        let chip_w = self.chip_pos;
-        let label = self.mode.label();
-        if let Some(ui) = self.ui.as_mut()
-            && let Some(renderer) = ui.renderer.as_mut()
-        {
-            renderer.set_mode_highlight(pos, stretch);
-            renderer.set_chip(label, chip_w);
-        }
-        self.dirty = true;
+    fn close_mode_chooser(&mut self,reset:bool,resume:bool) {
+        if reset {self.mode=Mode::All;}
+        self.chooser_resume |= resume;
+        self.mode_from=self.mode_pos;self.mode_to=0.0;self.mode_anim=Instant::now();
+        if self.mode_pos==0.0 {self.finish_mode_chooser();}
+        else {self.refresh();}
+    }
+
+    fn finish_mode_chooser(&mut self) {
+        let resume=std::mem::take(&mut self.chooser_resume);
+        if resume || self.mode!=Mode::All || !self.query.is_empty() {self.on_query_changed();}
+        else {self.refresh();}
+    }
+
+    fn mode_button_at(&self,x:f32,y:f32)->Option<Mode> {
+        if self.mode_to==0.0 {return None;}
+        crate::renderer::mode_selector::hit(self.surface_width as f32,self.mode_pos,x,y)
+            .map(|i|crate::search::MODES[i+1])
     }
 
     /// Poll the system clipboard (throttled) and prepend new text to the
@@ -1059,44 +1080,21 @@ impl App {
         self.clipboard_history.insert(0, text);
         self.clipboard_history.truncate(50);
 
-        if self.mode == Mode::Clipboard && self.ui.is_some() {
+        if self.mode == Mode::Clipboard && self.ui.is_some() && !self.mode_chooser_active() {
             self.on_query_changed();
         }
-    }
-
-    /// Switch to `mode` (from a click or Tab), starting the highlight + chip
-    /// tween and re-running the query.
-    fn switch_to_mode(&mut self, mode: Mode) {
-        if mode == self.mode {
-            return;
-        }
-        self.mode = mode;
-        self.mode_from = self.mode_pos;
-        self.mode_to = mode.index() as f32;
-        self.chip_from = self.chip_pos;
-        self.chip_to = mode.chip_width();
-        self.mode_anim = Instant::now();
-        self.on_query_changed();
     }
 
     /// Handle a left click at design-space coords: a mode button switches the
     /// scope; a result row selects + launches it.
     fn handle_click(&mut self, dx: f32, dy: f32) {
-        // Search row: mode buttons (must match the shader/MODE_* geometry).
         if dy < BAR_H {
-            let seg_w = 42.0;
-            let margin = 11.0;
-            let modes = crate::search::MODES;
-            let cont_left = self.surface_width as f32 - margin - modes.len() as f32 * seg_w;
-            for (k, &mode) in modes.iter().enumerate() {
-                let cx = cont_left + (k as f32 + 0.5) * seg_w;
-                if ((dx - cx).powi(2) + (dy - BAR_H * 0.5).powi(2)).sqrt() <= 19.5 {
-                    self.switch_to_mode(mode);
-                    return;
-                }
+            if let Some(mode)=self.mode_button_at(dx,dy) {
+                self.mode=mode;self.close_mode_chooser(false,true);
             }
             return;
         }
+        if self.mode_chooser_active() {return;}
         // Result rows.
         let row = ((dy - RESULTS_TOP + self.scroll_px) / ROW_H).floor();
         if row < 0.0 {
@@ -1207,17 +1205,8 @@ impl App {
     /// Whether design-space point `(dx, dy)` is over something clickable (a mode
     /// button or a selectable result row) — mirrors `handle_click`'s hit-testing.
     fn point_is_clickable(&self, dx: f32, dy: f32) -> bool {
-        if dy < BAR_H {
-            // Mode buttons (must match the shader/MODE_* geometry).
-            let seg_w = 42.0;
-            let margin = 11.0;
-            let modes = crate::search::MODES;
-            let cont_left = self.surface_width as f32 - margin - modes.len() as f32 * seg_w;
-            return (0..modes.len()).any(|k| {
-                let cx = cont_left + (k as f32 + 0.5) * seg_w;
-                ((dx - cx).powi(2) + (dy - BAR_H * 0.5).powi(2)).sqrt() <= 19.5
-            });
-        }
+        if dy < BAR_H {return self.mode_button_at(dx,dy).is_some();}
+        if self.mode_chooser_active(){return false;}
         let row = ((dy - RESULTS_TOP + self.scroll_px) / ROW_H).floor();
         if row < 0.0 {
             return false;
@@ -1311,6 +1300,7 @@ impl App {
 
     /// Re-run the search after the query changed, resize the panel and redraw.
     fn on_query_changed(&mut self) {
+        if self.mode_chooser_active() {self.close_mode_chooser(false,true);return;}
         // The open stretch is an entrance flourish; once the user starts editing
         // (which grows/collapses the list), snap it to rest so the two don't
         // fight — otherwise the list stretches horizontally as it expands.
@@ -1788,7 +1778,12 @@ impl App {
         };
 
         let (text, placeholder) = if self.query.is_empty() {
-            (self.mode.placeholder().to_string(), true)
+            (match self.mode {
+                Mode::All=>"Search",
+                Mode::Apps=>"Search Apps",
+                Mode::Files=>"Search Files",
+                Mode::Clipboard=>"Search Clipboard",
+            }.to_string(), true)
         } else {
             (self.query.clone(), false)
         };
@@ -1915,8 +1910,7 @@ impl App {
 
         let caret = caret_alpha(self.caret_clock.elapsed());
         let mode_pos = self.mode_pos;
-        let mode_chip_label = self.mode.label();
-        let mode_chip_width = self.chip_pos;
+        let mode_index = self.mode.index() as f32;
         let sel_grow = self.sel_grow;
         let reveal_t = self.reveal_t();
         let cursor = self.cursor.min(text.len());
@@ -1928,10 +1922,10 @@ impl App {
             // the right opacity and render() fades the row text to match.
             renderer.apply_reveal(reveal_t);
             renderer.set_sel_grow(sel_grow);
+            renderer.set_chip("",0.0);
+            renderer.set_mode_highlight(mode_index, mode_pos);
             renderer.set_text(&text, placeholder, cursor);
             renderer.set_ghost(&ghost_tail);
-            renderer.set_mode_highlight(mode_pos, 0.0);
-            renderer.set_chip(mode_chip_label, mode_chip_width);
             renderer.set_hints(&hints, &sel_hints);
             renderer.set_answer(big_answer.as_deref());
             renderer.set_calc_expr(calc_expr.as_deref());
