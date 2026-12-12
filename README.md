@@ -1,122 +1,150 @@
 # hks-shell
 
-A Spotlight-style launcher for [niri](https://github.com/YaLTeR/niri) / Wayland,
-rendered as frosted glass (via stock niri's `background-effect` blur). Runs as a
-persistent daemon and toggles on a hotkey (`Mod+R`).
+A native, GPU-rendered Spotlight-style launcher for Linux and Wayland, written in Rust.
+Designed around [Niri](https://github.com/YaLTeR/niri), with a translucent glass
+interface, continuous-corner geometry, and a resident daemon for quick access.
 
 <p align="center">
-  <img src="docs/launcher-idle.png" width="760" alt="hks-shell launcher — frosted-glass search bar over the desktop">
+  <img src="docs/launcher-idle.png" width="760" alt="hks-shell launcher over a Wayland desktop">
 </p>
 
 ## Features
 
-- **App launcher** — fuzzy search over `.desktop` entries with per-type icons.
-- **Files mode** — search files instead of apps; scope a search to a directory
-  with `in:` (e.g. `in:~/.config/`).
-- **Clipboard history** — recent clipboard entries (`wlr-data-control`).
-- **Inline calculator** — type an expression (e.g. `2-2`) to get the result,
-  `Enter` copies it.
-- **Personal ranking** — frequently used results float to the top.
-- **Mode selector** — the segmented control switches scope: everything, apps,
-  files, or clipboard.
-- **GPU-rendered glass UI** — wgpu/Vulkan, smooth open/scroll animations.
+- Fuzzy application search over freedesktop desktop entries.
+- Local file-name search with directory and extension filters; background index
+  capped at 100,000 files.
+- Unified search across apps, files and clipboard history, with local personal
+  ranking and recent items.
+- Clipboard history and an inline calculator; copy a result with Enter.
+- Four searchable scopes: All, Apps, Files and Clipboard.
+- GPU-rendered glass, contour-matched blur on compatible Niri, independent
+  outline and shadow, smooth opening, closing and scrolling.
+- Native Wayland fractional-scale support, retained glyph preparation, bounded
+  icon bitmap caches and optional persistent GPU resources.
+- TOML configuration; no graphical settings editor yet.
 
 ## Screenshots
 
-**Unified results** — apps and files together, ranked by relevance and personal
-usage; `↵` opens the selection:
+The existing screenshots show earlier launcher builds and illustrate the
+interface and search modes; they are not pixel-exact captures of the current
+rendering checkpoint.
 
 <p align="center">
-  <img src="docs/launcher-results.png" width="760" alt="hks-shell — mixed app and file results with type labels">
+  <img src="docs/launcher-results.png" width="760" alt="Unified app and file results">
+  <img src="docs/calculator.png" width="760" alt="Inline calculator">
+  <img src="docs/files-scope.png" width="760" alt="Directory-scoped file search">
 </p>
 
-**Inline calculator** — type an expression and press `Enter` to copy the answer:
+## Installation
 
-<p align="center">
-  <img src="docs/calculator.png" width="760" alt="hks-shell — inline calculator showing 2-2 = 0">
-</p>
+Linux with a Wayland compositor supporting layer-shell and viewporter, a recent
+Rust toolchain and a working Vulkan driver is required. Niri 26.04 was used
+for graphical development. Other compositors may have different blur, scaling
+and clipboard support. X11 is not supported.
 
-**Scoped file search** — narrow a query to a directory with `in:` (replace the path as needed):
-
-<p align="center">
-  <img src="docs/files-scope.png" width="760" alt="hks-shell — file search scoped to ~/.config/ with in:">
-</p>
-
-## Install from Git
-
-The installer targets Arch Linux, Debian/Ubuntu, Fedora and NixOS. Other Linux
-systems can build with a recent Rust toolchain and the required native libraries.
-A compatible Wayland compositor and working graphics driver are required.
-Install the prerequisites listed in [INSTALL.md](INSTALL.md) first.
+Install the platform-specific prerequisites in [INSTALL.md](INSTALL.md), then:
 
 ```bash
 git clone https://github.com/HroftKopf/hks-shell.git
 cd hks-shell
-./install.sh
+bash install.sh
 ```
 
-The installer builds with Cargo using the checked-in lockfile, installs the launcher
-into `~/.local/bin`, preserves existing user configuration, and does not modify
-compositor configuration. On NixOS it uses `shell.nix` and an installed runtime wrapper.
+The installer builds from the checked-in Cargo lockfile, installs into
+`~/.local/bin`, preserves existing configuration and never edits compositor
+settings or invokes sudo. Arch Linux, Debian/Ubuntu, Fedora and NixOS installation
+paths are provided; only Arch has been exercised in the reported development
+environment. See [INSTALL.md](INSTALL.md) for Niri integration and limitations.
 
-**Validation:** Release build and installation verified on Arch Linux. Graphical
-launch verification remains pending due to a local NVIDIA driver/library version
-mismatch. Other distribution paths, updates and removal are not yet runtime-tested.
-
-## Run
+## Usage
 
 ```bash
-hks-shell --daemon
+~/.local/bin/hks-shell --daemon
 ```
 
-Run `hks-shell` again to show or hide the launcher. If the command is not found,
-use `~/.local/bin/hks-shell` or add that directory to your graphical session's PATH.
-For startup, keybind and blur configuration in Niri, follow [INSTALL.md](INSTALL.md).
-The frosted-glass effect requires a compatible Niri version (previously validated
-against 26.04); other compositors may not offer equivalent effects.
+Run `~/.local/bin/hks-shell` again to toggle the launcher. Bind this command
+to a compositor shortcut (for example Mod+R). If the daemon is not already
+running, a bare invocation starts it and opens the launcher.
 
-## Update
+| Input | Action |
+| --- | --- |
+| Up / Down | Navigate results |
+| Enter | Open selected item or copy a clipboard/calculator result |
+| Escape | Close launcher |
+| Tab / Shift+Tab | Cycle search modes |
+| `in:~/.config/` | Restrict file search to a directory |
+| `/all` | Browse available items in the active scope |
+| `/recent` | Browse recent items |
+| `2+2` | Evaluate a calculator expression in All mode |
+
+## Configuration
+
+Edit `~/.config/hks-shell/config.toml` (or
+`$XDG_CONFIG_HOME/hks-shell/config.toml`). The reference configuration is
+[config/default.toml](config/default.toml). Existing configurations are not
+overwritten on update. Supported appearance settings are reloaded by the daemon;
+compositor blur settings are managed separately in Niri.
+
+See [INSTALL.md](INSTALL.md) for the current contour settings, compositor
+fragment and experimental runtime options.
+
+## Rendering and performance
+
+The launcher uses wgpu with Vulkan by default, Glyphon for text and icons,
+a specialized analytic glass material, and reusable GPU composition resources.
+A separate experimental scene preview exercises a more general rendering
+architecture; it is not a finished settings window.
+
+Stage 5 is a measured development checkpoint. On Arch Linux / Niri, RTX 3060,
+Ryzen 5 5600X, 3440×1440 at 180 Hz, scale 1.2, with fixed canvas, frame callbacks
+and GPU prewarming enabled:
+
+| Metric | Observed value |
+| --- | ---: |
+| Mean frame submission interval (1,038 samples) | 5.525 ms |
+| Mean Wayland callback interval (1,027 samples) | 5.658 ms |
+| Maximum visual-state update | 0.002 ms |
+| Hidden process RAM (PSS) | 124.56 MiB |
+| Hidden GPU process memory | 16 MiB |
+
+These are local workload measurements, not guaranteed FPS or memory limits.
+The longest recorded submission interval was 32.482 ms; physical presentation
+timing and compatibility across compositors have not been independently verified.
+Fixed canvas, frame callbacks and GPU prewarming remain opt-in.
+
+See [scene architecture and performance notes](docs/scene-architecture.md)
+for implementation details, diagnostics and known limitations.
+
+## Update and uninstall
 
 ```bash
 git pull --ff-only
-./install.sh
+bash install.sh
 ```
 
-Restart the existing daemon to use the new binary (see [INSTALL.md](INSTALL.md)).
-
-## Uninstall
-
-Remove the launcher references from your compositor configuration first, then run:
-
-```bash
-./uninstall.sh
-```
-
-User configuration and history are retained. The installer does not remove build dependencies.
+Restart the old daemon after updating. To uninstall, remove the launcher
+references from your compositor configuration, stop the daemon and run
+`bash uninstall.sh`. User configuration and history are retained.
 
 ## Development
 
 ```bash
+cargo test --locked
 cargo build --release --locked
 ```
 
-On NixOS, use `nix-shell --run 'cargo build --release --locked'` instead.
-The compatibility `run.sh` wrapper runs the installed application.
+On NixOS, run these commands inside the included `nix-shell`.
 
-## Continuous corners (preview)
+```bash
+./target/release/hks-shell --scene-preview
+```
 
-The outer shape uses the approved curvature-ramp geometry (0.56 by default),
-shared with the Niri 26.04+ client blur region. See [INSTALL.md](INSTALL.md)
-for configuration, adjustable outline/shadow and fallback behaviour.
+The scene preview is experimental. It requires a working Wayland session and GPU.
 
-The collapsed and expanded launcher use the same V3 geometry, outline and
-exterior shadow. Expanding preserves corner extents while smoothly
-easing the curve into the growing vertical sides. Shadow softness, opacity
-and offset follow the current displayed area, not the result mode.
+## Project status
 
-The latest Spotlight geometry uses a true 25px circular arc radius by default,
-with symmetric curvature ramps on expanded panels and fitted ramps in the
-compact panel. Earlier fixed-extents V3 geometry is superseded.
+The launcher and rendering/performance foundation are the current focus.
+The Stage 5 checkpoint is complete for the tested development workload.
+Cross-compositor testing, controlled memory comparisons and full test-suite
+verification remain follow-up work. Settings UI development is deferred.
 
-Current corner geometry is fixed across all panel heights; the symmetric
-Spotlight ramps are fitted once to the compact bar, with no resize morph.
