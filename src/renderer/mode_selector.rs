@@ -2,14 +2,14 @@
 //! Keep the constants and distance law in glass.wgsl in sync.
 use crate::geometry::Curve;
 pub const HEIGHT: f32 = 54.0;
-pub const DURATION: f32 = 0.717;
+pub const DURATION: f32 = 0.550;
 pub const BLUR_LEVELS:u8=6;
 
 fn smooth(a:f32,b:f32,x:f32)->f32 {
     let t=((x-a)/(b-a)).clamp(0.0,1.0); t*t*(3.0-2.0*t)
 }
 pub fn unit(w:f32)->f32 {(w/580.0).clamp(0.0,1.0)}
-// Reference-derived tracks, normalized to the 717 ms target. The original
+// Reference-derived tracks, normalized to the 550 ms target. The original
 // recording contains repeated frames and camera motion; these are fitted
 // approximations, not exact measurements. The three lobes move independently.
 // Monotone cubic Hermite tracks with shared tangents: no stops at interior knots.
