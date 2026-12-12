@@ -9,26 +9,87 @@ fn smooth(a:f32,b:f32,x:f32)->f32 {
     let t=((x-a)/(b-a)).clamp(0.0,1.0); t*t*(3.0-2.0*t)
 }
 pub fn unit(w:f32)->f32 {(w/580.0).clamp(0.0,1.0)}
-fn stride(w:f32,p:f32)->f32 {(42.0+20.0*smooth(0.0,0.68,p))*unit(w)}
-pub fn main_width(w:f32,p:f32)->f32 {w-3.0*stride(w,p)}
-/// Advance independently of the search panel: overshoot by 6 logical px,
-/// then return smoothly. The last circle uses the existing shadow margin.
-pub fn bounce(p:f32)->f32 {
-    -16.0*(1.0-smooth(0.0,0.60,p))
-        +6.0*smooth(0.60,0.78,p)*(1.0-smooth(0.78,1.0,p))
+// Reference-derived tracks, normalized to the 215 ms target. The original
+// recording contains repeated frames and camera motion; these are fitted
+// approximations, not exact measurements. The three lobes move independently.
+fn track_width(p:f32)->f32 {
+    if p<=0.15 {return 0.0+(20.0)*smooth(0.0,0.15,p);}
+    if p<=0.3 {return 20.0+(106.0)*smooth(0.15,0.3,p);}
+    if p<=0.43 {return 126.0+(76.0)*smooth(0.3,0.43,p);}
+    if p<=0.55 {return 202.0+(2.0)*smooth(0.43,0.55,p);}
+    if p<=0.74 {return 204.0+(-18.0)*smooth(0.55,0.74,p);}
+    if p<=1.0 {return 186.0+(0.0)*smooth(0.74,1.0,p);}
+    186.0
 }
+fn track_x0(p:f32)->f32 {
+    if p<=0.15 {return -107.0+(-3.0)*smooth(0.0,0.15,p);}
+    if p<=0.3 {return -110.0+(-29.0)*smooth(0.15,0.3,p);}
+    if p<=0.43 {return -139.0+(-16.0)*smooth(0.3,0.43,p);}
+    if p<=0.55 {return -155.0+(1.0)*smooth(0.43,0.55,p);}
+    if p<=0.68 {return -154.0+(4.0)*smooth(0.55,0.68,p);}
+    if p<=0.83 {return -150.0+(-2.0)*smooth(0.68,0.83,p);}
+    if p<=1.0 {return -152.0+(1.0)*smooth(0.83,1.0,p);}
+    -151.0
+}
+fn track_x1(p:f32)->f32 {
+    if p<=0.15 {return -65.0+(-3.0)*smooth(0.0,0.15,p);}
+    if p<=0.3 {return -68.0+(-29.0)*smooth(0.15,0.3,p);}
+    if p<=0.43 {return -97.0+(-6.0)*smooth(0.3,0.43,p);}
+    if p<=0.55 {return -103.0+(8.0)*smooth(0.43,0.55,p);}
+    if p<=0.66 {return -95.0+(14.0)*smooth(0.55,0.66,p);}
+    if p<=0.76 {return -81.0+(-4.0)*smooth(0.66,0.76,p);}
+    if p<=0.89 {return -85.0+(-6.0)*smooth(0.76,0.89,p);}
+    if p<=1.0 {return -91.0+(2.0)*smooth(0.89,1.0,p);}
+    -89.0
+}
+fn track_x2(p:f32)->f32 {
+    if p<=0.15 {return -27.0+(-3.0)*smooth(0.0,0.15,p);}
+    if p<=0.3 {return -30.0+(-20.0)*smooth(0.15,0.3,p);}
+    if p<=0.43 {return -50.0+(-1.0)*smooth(0.3,0.43,p);}
+    if p<=0.55 {return -51.0+(9.0)*smooth(0.43,0.55,p);}
+    if p<=0.7 {return -42.0+(24.0)*smooth(0.55,0.7,p);}
+    if p<=0.81 {return -18.0+(-3.0)*smooth(0.7,0.81,p);}
+    if p<=0.92 {return -21.0+(-8.0)*smooth(0.81,0.92,p);}
+    if p<=1.0 {return -29.0+(2.0)*smooth(0.92,1.0,p);}
+    -27.0
+}
+fn track_rad1(p:f32)->f32 {
+    if p<=0.38 {return 20.0+(1.0)*smooth(0.0,0.38,p);}
+    if p<=0.58 {return 21.0+(5.5)*smooth(0.38,0.58,p);}
+    if p<=1.0 {return 26.5+(0.0)*smooth(0.58,1.0,p);}
+    26.5
+}
+fn track_rad2(p:f32)->f32 {
+    if p<=0.38 {return 17.0+(1.0)*smooth(0.0,0.38,p);}
+    if p<=0.58 {return 18.0+(5.0)*smooth(0.38,0.58,p);}
+    if p<=0.72 {return 23.0+(3.5)*smooth(0.58,0.72,p);}
+    if p<=1.0 {return 26.5+(0.0)*smooth(0.72,1.0,p);}
+    26.5
+}
+
+pub fn main_width(w:f32,p:f32)->f32 {w-track_width(p)*unit(w)}
 pub fn center(w:f32,p:f32,i:usize)->f32 {
-    w-27.0*unit(w)-(2-i) as f32*stride(w,p)+bounce(p)*unit(w)
+    w+match i {0=>track_x0(p),1=>track_x1(p),_=>track_x2(p)}*unit(w)
 }
-pub fn icon_alpha(p:f32)->f32 {smooth(0.20,0.60,p)}
-/// Quantized Gaussian sigma (maximum 3 logical px); stable raster cache keys.
-pub fn icon_blur_level(p:f32)->u8 {
-    ((1.0-smooth(0.34,0.88,p))*BLUR_LEVELS as f32).round() as u8
+pub fn radius(w:f32,p:f32,i:usize)->f32 {
+    match i {0=>26.5,1=>track_rad1(p),_=>track_rad2(p)}*unit(w)
 }
-pub fn input_right(w:f32,p:f32)->f32 {w-10.0-(w-main_width(w,p))*smooth(0.0,0.44,p)}
+fn neck(w:f32,p:f32,i:usize)->f32 {
+    let (a,b)=match i {0=>(0.22,0.43),1=>(0.46,0.62),_=>(0.59,0.75)};
+    28.0*unit(w)*(1.0-smooth(a,b,p))
+}
+pub fn icon_alpha(p:f32,i:usize)->f32 {
+    let lag=i as f32*0.035;
+    smooth(0.39+lag,0.72+lag,p)
+}
+pub fn icon_blur_level(p:f32,i:usize)->u8 {
+    let lag=i as f32*0.035;
+    ((1.0-smooth(0.53+lag,0.86+lag,p))*BLUR_LEVELS as f32).round() as u8
+}
+pub fn input_right(w:f32,p:f32)->f32 {main_width(w,p)-10.0}
 pub fn hit(w:f32,p:f32,x:f32,y:f32)->Option<usize> {
     if p<0.82 {return None;}
-    (0..3).find(|&i| (x-center(w,p,i)).hypot(y-HEIGHT*0.5)<=26.5*unit(w))
+    (0..3).find(|&i| (x-center(w,p,i)).hypot(y-HEIGHT*0.5)<=radius(w,p,i))
 }
 fn union(a:f32,b:f32,k:f32)->f32 {
     if k<=0.0001 {return a.min(b);}
@@ -50,9 +111,8 @@ pub fn distance(curve:&Curve,w:f32,x:f32,y:f32,p:f32)->f32 {
     let old=panel_distance(curve,w,HEIGHT,x,y);
     if p<=0.0 {return old;}
     let mut d=panel_distance(curve,main_width(w,p),HEIGHT,x,y);
-    let k=20.0*unit(w)*(1.0-smooth(0.72,0.98,p));
-    for i in 0..3 {d=union(d,(x-center(w,p,i)).hypot(y-HEIGHT*0.5)-26.5*unit(w),k);}
-    let mix=smooth(0.0,0.42,p);
+    for i in 0..3 {d=union(d,(x-center(w,p,i)).hypot(y-HEIGHT*0.5)-radius(w,p,i),neck(w,p,i));}
+    let mix=smooth(0.0,0.22,p);
     old+(d-old)*mix
 }
 /// Conservative surface-local pixel mask; run-length rows permit multiple
@@ -60,7 +120,7 @@ pub fn distance(curve:&Curve,w:f32,x:f32,y:f32,p:f32)->f32 {
 pub fn region(curve:&Curve,w:f32,p:f32,dest:(i32,i32),scale:(f32,f32),center_xy:[f32;2])->Vec<[i32;4]> {
     let (dw,dh)=dest;let (sx,sy)=scale;let [cx,cy]=center_xy;
     if dw<=0||dh<=0||w<=0.0||sx<=0.0||sy<=0.0 {return Vec::new();}
-    let pad=8.0;
+    let pad=20.0;
     let left=(cx-(w*0.5+pad)*sx).floor().max(0.0) as i32;
     let right=(cx+(w*0.5+pad)*sx).ceil().min(dw as f32) as i32;
     let top=(cy-(HEIGHT*0.5+pad)*sy).floor().max(0.0) as i32;
@@ -104,20 +164,38 @@ mod tests {
         }
         assert_eq!(hit(w,0.0,553.0,27.0),None);
     }
-    #[test] fn bounce_and_icon_focus_have_exact_endpoints() {
-        assert_eq!(main_width(580.0,0.78),394.0);
-        assert_eq!(bounce(0.78),6.0);
-        assert_eq!(bounce(1.0),0.0);
-        assert!(center(580.0,0.78,2)>center(580.0,1.0,2));
-        assert_eq!(icon_alpha(0.0),0.0);
-        assert_eq!(icon_alpha(1.0),1.0);
-        assert_eq!(icon_blur_level(0.25),BLUR_LEVELS);
-        assert_eq!(icon_blur_level(0.88),0);
-        assert_eq!(icon_blur_level(1.0),0);
+    #[test] fn independent_bounce_and_icon_focus() {
+        let w=580.0;
+        assert_eq!(main_width(w,1.0),394.0);
+        assert!(main_width(w,0.55)<394.0);
+        assert!(center(w,0.66,1)>center(w,1.0,1));
+        assert!(center(w,0.70,2)>center(w,1.0,2));
+        assert!(center(w,0.92,2)<center(w,1.0,2));
+        for i in 0..3 {
+            assert_eq!(radius(w,1.0,i),26.5);
+            assert_eq!(icon_alpha(0.0,i),0.0);
+            assert_eq!(icon_alpha(1.0,i),1.0);
+            assert_eq!(icon_blur_level(0.48,i),BLUR_LEVELS);
+            assert_eq!(icon_blur_level(1.0,i),0);
+        }
+    }
+    #[test] fn necks_separate_from_left_to_right() {
+        let c=Curve::for_height(1.0,27.0,HEIGHT);
+        let w=580.0;
+        let between=|p:f32,i:usize| (center(w,p,i)+center(w,p,i+1))*0.5;
+        let p=0.48;
+        let gap=(main_width(w,p)+center(w,p,0)-radius(w,p,0))*0.5;
+        assert!(distance(&c,w,gap,27.0,p)>0.0);
+        assert!(distance(&c,w,between(p,0),27.0,p)<0.0);
+        let p=0.62;
+        assert!(distance(&c,w,between(p,0),27.0,p)>0.0);
+        assert!(distance(&c,w,between(p,1),27.0,p)<0.0);
+        let p=0.76;
+        assert!(distance(&c,w,between(p,1),27.0,p)>0.0);
     }
     #[test] fn optimized_mask_matches_exhaustive_samples() {
         let c=Curve::for_height(1.0,27.0,HEIGHT);
-        for p in [0.1,0.42,0.65,0.78,0.82,1.0] {
+        for p in [0.1,0.30,0.43,0.48,0.62,0.70,0.76,1.0] {
             let (w,h)=(580,74);
             let scale=1.0;
             let center=[290.0,37.0];

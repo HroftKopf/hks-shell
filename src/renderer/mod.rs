@@ -776,10 +776,10 @@ impl Renderer {
         let w=self.context.logical.0 as f32;
         let p=self.mode_stretch;
         let sharp_size=MODE_ICON*mode_selector::unit(w);
-        let alpha=mode_selector::icon_alpha(p)*self.presentation.opacity;
-        let level=mode_selector::icon_blur_level(p);
         self.mode_glyphs.clear();
         for (i,&icon) in MODE_ICONS.iter().enumerate() {
+            let alpha=mode_selector::icon_alpha(p,i)*self.presentation.opacity;
+            let level=mode_selector::icon_blur_level(p,i);
             let Some(base)=self.icon_id(icon) else {continue;};
             if alpha<=0.0 {continue;}
             let blurred=if level>0 {
@@ -791,7 +791,7 @@ impl Renderer {
                 id:IconCache::compose(blurred.unwrap_or(base),alpha),
                 left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
                 width:size,height:size,color:None,
-                snap_to_physical_pixel:true,metadata:0,
+                snap_to_physical_pixel:p>=1.0,metadata:0,
             });
         }
     }

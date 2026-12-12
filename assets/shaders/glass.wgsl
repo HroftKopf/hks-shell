@@ -126,12 +126,78 @@ fn liquid_union(a:f32,b:f32,k:f32)->f32 {
     return min(a,b)-h*h*k*0.25;
 }
 // Same logical geometry as renderer/mode_selector.rs.
-fn mode_stride(unit:f32,t:f32)->f32 {
-    return (42.0+20.0*smoothstep(0.0,0.68,t))*unit;
+fn track_width(t:f32)->f32 {
+    if t<=0.15 {return mix(0.0,20.0,smoothstep(0.0,0.15,t));}
+    if t<=0.3 {return mix(20.0,126.0,smoothstep(0.15,0.3,t));}
+    if t<=0.43 {return mix(126.0,202.0,smoothstep(0.3,0.43,t));}
+    if t<=0.55 {return mix(202.0,204.0,smoothstep(0.43,0.55,t));}
+    if t<=0.74 {return mix(204.0,186.0,smoothstep(0.55,0.74,t));}
+    if t<=1.0 {return mix(186.0,186.0,smoothstep(0.74,1.0,t));}
+    return 186.0;
 }
-fn mode_bounce(t:f32)->f32 {
-    return -16.0*(1.0-smoothstep(0.0,0.60,t))
-        +6.0*smoothstep(0.60,0.78,t)*(1.0-smoothstep(0.78,1.0,t));
+fn track_x0(t:f32)->f32 {
+    if t<=0.15 {return mix(-107.0,-110.0,smoothstep(0.0,0.15,t));}
+    if t<=0.3 {return mix(-110.0,-139.0,smoothstep(0.15,0.3,t));}
+    if t<=0.43 {return mix(-139.0,-155.0,smoothstep(0.3,0.43,t));}
+    if t<=0.55 {return mix(-155.0,-154.0,smoothstep(0.43,0.55,t));}
+    if t<=0.68 {return mix(-154.0,-150.0,smoothstep(0.55,0.68,t));}
+    if t<=0.83 {return mix(-150.0,-152.0,smoothstep(0.68,0.83,t));}
+    if t<=1.0 {return mix(-152.0,-151.0,smoothstep(0.83,1.0,t));}
+    return -151.0;
+}
+fn track_x1(t:f32)->f32 {
+    if t<=0.15 {return mix(-65.0,-68.0,smoothstep(0.0,0.15,t));}
+    if t<=0.3 {return mix(-68.0,-97.0,smoothstep(0.15,0.3,t));}
+    if t<=0.43 {return mix(-97.0,-103.0,smoothstep(0.3,0.43,t));}
+    if t<=0.55 {return mix(-103.0,-95.0,smoothstep(0.43,0.55,t));}
+    if t<=0.66 {return mix(-95.0,-81.0,smoothstep(0.55,0.66,t));}
+    if t<=0.76 {return mix(-81.0,-85.0,smoothstep(0.66,0.76,t));}
+    if t<=0.89 {return mix(-85.0,-91.0,smoothstep(0.76,0.89,t));}
+    if t<=1.0 {return mix(-91.0,-89.0,smoothstep(0.89,1.0,t));}
+    return -89.0;
+}
+fn track_x2(t:f32)->f32 {
+    if t<=0.15 {return mix(-27.0,-30.0,smoothstep(0.0,0.15,t));}
+    if t<=0.3 {return mix(-30.0,-50.0,smoothstep(0.15,0.3,t));}
+    if t<=0.43 {return mix(-50.0,-51.0,smoothstep(0.3,0.43,t));}
+    if t<=0.55 {return mix(-51.0,-42.0,smoothstep(0.43,0.55,t));}
+    if t<=0.7 {return mix(-42.0,-18.0,smoothstep(0.55,0.7,t));}
+    if t<=0.81 {return mix(-18.0,-21.0,smoothstep(0.7,0.81,t));}
+    if t<=0.92 {return mix(-21.0,-29.0,smoothstep(0.81,0.92,t));}
+    if t<=1.0 {return mix(-29.0,-27.0,smoothstep(0.92,1.0,t));}
+    return -27.0;
+}
+fn track_rad1(t:f32)->f32 {
+    if t<=0.38 {return mix(20.0,21.0,smoothstep(0.0,0.38,t));}
+    if t<=0.58 {return mix(21.0,26.5,smoothstep(0.38,0.58,t));}
+    if t<=1.0 {return mix(26.5,26.5,smoothstep(0.58,1.0,t));}
+    return 26.5;
+}
+fn track_rad2(t:f32)->f32 {
+    if t<=0.38 {return mix(17.0,18.0,smoothstep(0.0,0.38,t));}
+    if t<=0.58 {return mix(18.0,23.0,smoothstep(0.38,0.58,t));}
+    if t<=0.72 {return mix(23.0,26.5,smoothstep(0.58,0.72,t));}
+    if t<=1.0 {return mix(26.5,26.5,smoothstep(0.72,1.0,t));}
+    return 26.5;
+}
+
+fn mode_center(w:f32,t:f32,i:u32)->f32 {
+    var offset=track_x2(t);
+    if i==0u {offset=track_x0(t);}
+    if i==1u {offset=track_x1(t);}
+    return w+offset*clamp(w/580.0,0.0,1.0);
+}
+fn mode_radius(unit:f32,t:f32,i:u32)->f32 {
+    var r=track_rad2(t);
+    if i==0u {r=26.5;}
+    if i==1u {r=track_rad1(t);}
+    return r*unit;
+}
+fn mode_neck(unit:f32,t:f32,i:u32)->f32 {
+    var range=vec2<f32>(0.59,0.75);
+    if i==0u {range=vec2<f32>(0.22,0.43);}
+    if i==1u {range=vec2<f32>(0.46,0.62);}
+    return 28.0*unit*(1.0-smoothstep(range.x,range.y,t));
 }
 fn launcher_distance(p:vec2<f32>)->f32 {
     let res=u.resolution;
@@ -142,8 +208,7 @@ fn launcher_distance(p:vec2<f32>)->f32 {
     let t=clamp(u.mode_sel.y,0.0,1.0);
     if t<=0.0 || res.y>54.01 {return old;}
     let unit=clamp(res.x/580.0,0.0,1.0);
-    let stride=mode_stride(unit,t);
-    let width=res.x-3.0*stride;
+    let width=res.x-track_width(t)*unit;
     let mid=vec2<f32>(width*0.5,27.0);
     var d=sd_squircle(p-mid,mid, min(rr,min(mid.x,mid.y)-0.5),0.0);
     if u.panel.w>0.0 {
@@ -151,12 +216,11 @@ fn launcher_distance(p:vec2<f32>)->f32 {
         let radius=min(u.panel.z,hw/u.panel.w);
         d=sd_continuous_shape(p-mid,vec2<f32>(hw,27.0),radius);
     }
-    let k=20.0*unit*(1.0-smoothstep(0.72,0.98,t));
     for(var i=0u;i<3u;i+=1u) {
-        let cx=res.x-27.0*unit-f32(2u-i)*stride+mode_bounce(t)*unit;
-        d=liquid_union(d,length(p-vec2<f32>(cx,27.0))-26.5*unit,k);
+        let cx=mode_center(res.x,t,i);
+        d=liquid_union(d,length(p-vec2<f32>(cx,27.0))-mode_radius(unit,t,i),mode_neck(unit,t,i));
     }
-    return mix(old,d,smoothstep(0.0,0.42,t));
+    return mix(old,d,smoothstep(0.0,0.22,t));
 }
 
 // Gaussian-smoothed step: the exact convolution of a straight silhouette edge
@@ -274,9 +338,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let t=clamp(u.mode_sel.y,0.0,1.0);
     if t>0.0 && res.y<=54.01 && u.mode_sel.x>=1.0 {
         let unit=clamp(res.x/580.0,0.0,1.0);
-        let stride=mode_stride(unit,t);
-        let cx=res.x-27.0*unit-(3.0-u.mode_sel.x)*stride+mode_bounce(t)*unit;
-        let d=length(p-vec2<f32>(cx,27.0))-26.5*unit;
+        let i=u32(clamp(u.mode_sel.x-1.0,0.0,2.0));
+        let cx=mode_center(res.x,t,i);
+        let d=length(p-vec2<f32>(cx,27.0))-mode_radius(unit,t,i);
         let selected=(1.0-smoothstep(-0.75,0.75,d))*coverage*smoothstep(0.82,1.0,t);
         rgb=mix(rgb,vec3<f32>(1.0),selected*0.20);
         a=max(a,selected*0.20);

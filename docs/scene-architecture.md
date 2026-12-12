@@ -415,3 +415,19 @@ conservative integer scanlines (no extra surface or GPU pass). The legacy
 compositor fallback may not match the detached blur outline. Geometry tests
 cover final gaps and fractional scales. Build, visual timing, legacy behavior
 and region-generation cost have not yet been validated on hardware.
+
+### Video-matched selector timing refinement
+
+Inspected the original 60 fps reference frame-by-frame: the compact field
+retracts, a connected chain of unequal lobes forms, the leftmost separates
+first, the remaining lobes separate in succession, and icons become legible
+while the last neck is still present. The outer lobes overshoot and settle at
+different times. The recorded clip has duplicate frames and camera movement;
+keyframes are visually fitted and adapted from four buttons to three, rather
+than an exact measurement of the original motion. Keep the requested 215 ms
+runtime, original icon set, and stationary left edge. Track the search field's
+right edge separately (slight inward overshoot, then recovery), independently
+animate each droplet's center and radius, and use three staggered neck releases.
+The icon alpha and Gaussian blur levels follow the individual droplet tracks.
+No extra surfaces or GPU passes. The CPU mask, hit-test and WGSL use matching
+track values. Runtime visual and performance verification remain pending.
