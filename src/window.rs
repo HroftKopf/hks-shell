@@ -71,6 +71,12 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
             wl_pointer::Event::Enter{serial,surface,surface_x,surface_y} if surface==s.surface=>{s.pointer_serial=serial;s.hover(Some([surface_x,surface_y]));}
             wl_pointer::Event::Motion{surface_x,surface_y,..} if s.pointer_position.is_some()=>s.hover(Some([surface_x,surface_y])),
             wl_pointer::Event::Leave{surface,..} if surface==s.surface=>s.hover(None),
+            wl_pointer::Event::Axis{axis:WEnum::Value(wl_pointer::Axis::VerticalScroll),value,..}=>{
+                if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){
+                    if settings.scroll_sidebar(s.size,pos,value as f32){s.dirty=true;}
+                }
+                s.hover(s.pointer_position);
+            }
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Pressed),..}=>{
                 if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){settings.activate(s.size,pos);s.dirty=true;}
             }
@@ -86,7 +92,7 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
             if let Some(settings)=s.settings.as_mut(){
                 // Only xdg_toplevel.close (the compositor's close command)
                 // dismisses the settings window; Escape is not a close binding.
-                if key==103 || key==108 {settings.navigate(key==103);s.dirty=true;}
+                if key==103 || key==108 {settings.navigate(key==103,s.size);s.dirty=true;}
             }else if key==1{s.closed=true;}
         }
     }

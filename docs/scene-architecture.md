@@ -611,3 +611,9 @@ transparency switch: `glass.reduce_transparency` defaults to false and sets
 material alpha to 1 after the theme preset, in both the launcher and settings.
 The existing compositor blur protocol remains unchanged. Settings edits share
 the validated, comment-preserving atomic TOML write path.
+
+Settings v5 expands the sidebar to the reference category order (excluding AI/Siri),
+retains Language and About, and uses clipped, wheel-scrollable rows with
+selection reveal on keyboard/history navigation. Spotlight contains the existing
+launcher controls. New system categories are explicit placeholders, not simulated
+system controls. The launcher Settings icon is a simple six-tooth vector gear.
