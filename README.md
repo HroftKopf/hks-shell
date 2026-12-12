@@ -90,7 +90,7 @@ running, a bare invocation starts it and opens the launcher.
 | Down (empty search bar) | Browse recent items followed by other available results |
 | Up / Down (result list) | Navigate results |
 | Enter (result list) | Open selected item or copy a clipboard/calculator result |
-| Escape | Dismiss the mode selector or close the launcher |
+| Escape | Close the launcher from any search mode or the mode selector |
 | `in:~/.config/ niri` | Search for matching files in a directory (All or Files mode) |
 | `.rs renderer` | Filter file search by extension and name (All or Files mode) |
 | `2+2` | Evaluate a calculator expression in All mode |

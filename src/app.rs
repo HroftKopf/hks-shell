@@ -770,11 +770,7 @@ impl App {
     fn handle_key(&mut self, event: &KeyEvent) {
         if self.close_anim.is_some() || self.tab_input_locked { return; }
         match event.keysym {
-            Keysym::Escape => {
-                if self.mode_merging {self.hide();}
-                else if self.mode_chooser_active() {self.close_mode_chooser(true,false);}
-                else {self.hide();}
-            }
+            Keysym::Escape => self.hide(),
             Keysym::Return | Keysym::KP_Enter => {
                 if self.mode_chooser_active() {self.close_mode_chooser(false,true);return;}
                 if let Some(result) = self.results.get(self.selected).cloned() {
