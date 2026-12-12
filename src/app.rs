@@ -88,6 +88,7 @@ fn file_mtime(path: PathBuf) -> Option<SystemTime> {
 /// (1.035 / opacity-0) state, so there's no flash of the resting size.
 const INTRO_DUR: f32 = 0.230;
 const CLOSE_DUR: f32 = 0.100;
+const CLOSE_BLUR_DELAY: Duration = Duration::from_millis(60);
 
 fn opening_pose(t: f32) -> [f32; 4] {
     let p = (t / INTRO_DUR).clamp(0.0, 1.0);
@@ -1639,7 +1640,19 @@ impl App {
                 eprintln!("[scale] live raster scale = {scale}");
             }
             r.set_surface_destination(ui.destination);
-            if let Some(effect) = &ui.background_effect {
+            // Compositor blur has no opacity control. Clear its region on the
+            // first rendered frame at or after 60 ms into dismissal, retaining
+            // the existing GPU fade and pointer region.
+            let disable_blur=self.close_anim.as_ref().is_some_and(|(start,_)|start.elapsed()>=CLOSE_BLUR_DELAY);
+            if let Some(effect) = &ui.background_effect && disable_blur {
+                if !ui.blur_rects.is_empty() || ui.blur_key.is_some() {
+                    let empty=self.compositor.create_region(qh,());
+                    effect.set_blur_region(Some(&empty));
+                    empty.destroy();
+                    ui.blur_rects.clear();
+                    ui.blur_key=None;
+                }
+            } else if let Some(effect) = &ui.background_effect {
                 let key = r.blur_geometry_key(ui.destination);
                 if ui.blur_key != Some(key) {
                     let _blur=crate::perf::span(crate::perf::Stage::Blur);
