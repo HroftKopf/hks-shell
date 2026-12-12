@@ -93,23 +93,6 @@ pub fn radius_x(w:f32,p:f32,i:usize)->f32 {
     };
     v*unit(w)
 }
-fn deformation(p:f32,i:usize)->f32 {
-    let delay=i as f32*0.055;
-    smooth(0.13+delay,0.34+delay,p)*(1.0-smooth(0.52+delay,0.86+delay,p))
-}
-// The horizontal mapping is strictly monotone: no fold or sharp join at the
-// centre. Negative q faces the preceding element; positive q faces the next.
-// A broad shoulder and a slightly pointed, rounded leading cap emerge from
-// the cubic/quartic warp, rather than a pair of different half-ellipses.
-fn lobe_field(x:f32,c:f32,rx:f32,ry:f32,amount:f32)->f32 {
-    let q=(x-c)/rx;
-    let u=q.clamp(-2.0,2.0);
-    // Odd component changes the cap curvature; even component shifts the
-    // left/right extent. Outside the useful interval continue monotonically.
-    let warp=|v:f32| v+amount*(0.14*v*v+0.12*v*v*v);
-    let z=warp(u)+(q-u)*(1.0+amount*(0.28*u+0.36*u*u));
-    ry*ry*(1.0-z*z)
-}
 pub fn icon_alpha(p:f32,i:usize)->f32 {
     let lag=i as f32*0.035;
     smooth(0.50+lag,0.83+lag,p)
@@ -122,8 +105,11 @@ pub fn input_right(w:f32,p:f32)->f32 {main_width(w,p)-10.0}
 
 pub fn hit(w:f32,p:f32,x:f32,y:f32)->Option<usize> {
     if p<0.82 || w<=0.0 {return None;}
-    (0..3).find(|&i| (y-HEIGHT*0.5).powi(2)<=lobe_field(
-        x,center(w,p,i),radius_x(w,p,i).max(0.01),radius_y(p,i),deformation(p,i)))
+    let cs=[0,1,2].map(|i|center(w,p,i));
+    let ry=[0,1,2].map(|i|radius_y(p,i));
+    let rx=[0,1,2].map(|i|radius_x(w,p,i));
+    if (y-HEIGHT*0.5).powi(2)>chain_field(x,cs,ry,rx,p){return None;}
+    (0..3).min_by(|&a,&b|(x-cs[a]).abs().total_cmp(&(x-cs[b]).abs()))
 }
 
 // A packed one-dimensional squared-height field, shared by GPU and Wayland.
@@ -138,34 +124,62 @@ pub type PackedProfile=[[f32;4];PROFILE_VECS];
 fn capsule(x:f32,w:f32)->f32 {
     729.0-(27.0-x).max(x-(w-27.0)).max(0.0).powi(2)
 }
-// Shape the connected chain explicitly, rather than relying on ellipse
-// overlap. Each half of a bridge is a quintic curve with horizontal
-// tangent and zero second derivative at the shoulder and the valley.
-// Blend back to the independent caps during the actual pinch-off.
-fn quintic(t:f32)->f32 {
-    let t=t.clamp(0.0,1.0);
-    t*t*t*(10.0+t*(-15.0+6.0*t))
+// Explicit cubic Bezier contour, parameterized by x. The two cap
+// segments have vertical tangents at the tip and horizontal tangents
+// at the shoulder. Interior shoulders and valleys share tangents.
+// Monotone x permits a bounded inversion without a mesh or new GPU pass.
+fn cubic(a:f32,b:f32,c:f32,d:f32,t:f32)->f32{
+    let u=1.0-t;
+    u*u*u*a+3.0*u*u*t*b+3.0*u*t*t*c+t*t*t*d
 }
-fn bridge_height(t:f32,left:f32,right:f32,valley:f32)->f32 {
-    if t<0.5 {
-        left+(valley-left)*quintic(t*2.0)
-    } else {
-        valley+(right-valley)*quintic((t-0.5)*2.0)
+fn bezier_height(x:f32, xs:[f32;4], ys:[f32;4])->f32{
+    let mut lo=0.0;
+    let mut hi=1.0;
+    for _ in 0..15{
+        let t=(lo+hi)*0.5;
+        if cubic(xs[0],xs[1],xs[2],xs[3],t)<x {lo=t;} else {hi=t;}
     }
+    cubic(ys[0],ys[1],ys[2],ys[3],(lo+hi)*0.5)
 }
-fn shape_bridge(h:f32,x:f32,a:f32,b:f32,ra:f32,rb:f32,hold:f32)->f32 {
-    if b<=a || x<=a || x>=b || hold<=0.0 {return h;}
-    let t=(x-a)/(b-a);
-    let valley=ra.min(rb)*0.68;
-    let target=bridge_height(t,ra,rb,valley).powi(2);
-    // C2 spatial window near both centers preserves the existing cap
-    // tangent; the positive lift cannot cut into an existing shoulder.
-    let window=quintic(t/0.18)*quintic((1.0-t)/0.18);
-    let delta=target-h;
-    let lift=if delta<=0.0 {0.0} else if delta<36.0 {
-        delta*quintic(delta/36.0)
-    } else {delta};
-    h+lift*hold*window
+// A complete outer cap, not an ellipse with a distorted horizontal radius.
+// The tip is softly rounded but more pointed than a semicircle.
+fn cap_field(x:f32,c:f32,extent:f32,r:f32,left:bool)->f32{
+    let q=if left {c-x}else{x-c};
+    if q<0.0{return r*r;}
+    if q>=extent{return -2.0*r*(q-extent);}
+    let y=bezier_height(q,[0.0,extent*0.52,extent,extent],
+        [r,r,r*0.24,0.0]);
+    y*y
+}
+fn shoulder(x:f32,a:f32,b:f32,ra:f32,rb:f32,valley:f32)->f32{
+    let mid=a+(b-a)*0.47;
+    let (l,r,y0,y1)=if x<=mid {(a,mid,ra,valley)}else{(mid,b,valley,rb)};
+    let dx=r-l;
+    bezier_height(x,[l,l+dx*0.46,r-dx*0.46,r],[y0,y0,y1,y1])
+}
+// A connected group has its own silhouette from tip to tip. Only
+// after its separation phase does it interpolate back to free lobes.
+fn chain_field(x:f32,cs:[f32;3],ry:[f32;3],rx:[f32;3],p:f32)->f32{
+    let mut v=-1.0e6_f32;
+    let join=[1.0-smooth(0.54,0.69,p),1.0-smooth(0.65,0.81,p)];
+    for i in 0..3{
+        let r=ry[i];
+        let q=(x-cs[i]).abs();
+        let extent=rx[i].max(0.01);
+        let free=r*r*(1.0-(q/extent).powi(2));
+        let morph=smooth(0.12,0.32,p)*(1.0-smooth(0.69,0.94,p));
+        let tip=cap_field(x,cs[i],extent*(1.0+0.20*morph),r,x<cs[i]);
+        v=v.max(free+(tip-free)*morph);
+    }
+    for i in 0..2{
+        if x>=cs[i] && x<=cs[i+1] && cs[i+1]>cs[i]{
+            let valley=ry[i].min(ry[i+1])*0.86;
+            let y=shoulder(x,cs[i],cs[i+1],ry[i],ry[i+1],valley);
+            // Full replacement while attached: no overlay of ellipse peaks.
+            v=v+(y*y-v)*join[i];
+        }
+    }
+    v
 }
 fn smax(a:f32,b:f32,k:f32)->f32 {
     if k<0.00001{return a.max(b);}
@@ -179,30 +193,13 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
     let cs=[center(w,p,0),center(w,p,1),center(w,p,2)];
     let ry=[radius_y(p,0),radius_y(p,1),radius_y(p,2)];
     let rx=[0,1,2].map(|i|radius_x(w,p,i).max(0.01));
-    let shape=[0,1,2].map(|i|deformation(p,i));
-    // Keep the chain broad while the leading cap pulls away. The pairwise
-    // necks then thin in sequence, instead of inheriting a narrow ellipse
-    // intersection for the entire movement.
-    let ranges=[(0.20,0.43),(0.46,0.68),(0.59,0.80)];
-    let ks=ranges.map(|(a,b)|760.0*(1.0-smooth(a,b,p)));
     let m=smooth(0.0,0.22,p);
-    // Explicit necks remain visible when the small trailing lobes move
-    // apart faster than their radii grow. Release left to right.
-    let hold=[
-        1.0-smooth(0.52,0.66,p),
-        1.0-smooth(0.63,0.80,p),
-    ];
+    let link=760.0*(1.0-smooth(0.20,0.43,p));
     let mut raw=[0.0_f32;N];
     for (j,v) in raw.iter_mut().enumerate(){
         let x=j as f32*step-PAD;
-        let mut h=capsule(x,width);
-        for i in 0..3{
-            let lobe=lobe_field(x,cs[i],rx[i],ry[i],shape[i]);
-            h=smax(h,lobe,ks[i]);
-        }
-        for i in 0..2 {
-            h=shape_bridge(h,x,cs[i],cs[i+1],ry[i],ry[i+1],hold[i]);
-        }
+        let chain=chain_field(x,cs,ry,rx,p);
+        let mut h=smax(capsule(x,width),chain,link);
         // Smooth upper saturation, identical to V14. No hard Y intersection.
         if h>675.0 {
             let q=((h-675.0)/54.0).clamp(0.0,1.0);
@@ -280,24 +277,16 @@ mod tests{
         let f=profile(w,1.0);
         for x in [460.0,522.0] {assert!(sample(&f,w,x)<0.0);}
     }
-    #[test] fn lobe_deforms_and_recovers(){
+    #[test] fn bezier_chain_has_shallow_valleys(){
         let w=580.0;
-        let p=0.40;
-        let c=center(w,p,0);
-        let rx=radius_x(w,p,0);
-        let ry=radius_y(p,0);
-        let a=deformation(p,0);
-        assert!(a>0.5);
-        let left=lobe_field(c-rx*0.7,c,rx,ry,a);
-        let right=lobe_field(c+rx*0.7,c,rx,ry,a);
-        assert!((left-right).abs()>10.0);
-        assert_eq!(deformation(1.0,0),0.0);
-        for i in 0..3{
-            let c=center(w,1.0,i);
-            let rx=radius_x(w,1.0,i);
-            let ry=radius_y(1.0,i);
-            assert!((lobe_field(c-rx,c,rx,ry,0.0)).abs()<0.01);
-            assert!((lobe_field(c+rx,c,rx,ry,0.0)).abs()<0.01);
+        let p=0.45;
+        let cs=[0,1,2].map(|i|center(w,p,i));
+        let ry=[0,1,2].map(|i|radius_y(p,i));
+        let rx=[0,1,2].map(|i|radius_x(w,p,i));
+        for i in 0..2{
+            let x=cs[i]+(cs[i+1]-cs[i])*0.47;
+            let expected=ry[i].min(ry[i+1])*0.86;
+            assert!((chain_field(x,cs,ry,rx,p).sqrt()-expected).abs()<0.01);
         }
     }
     #[test] fn endpoints_and_height(){
