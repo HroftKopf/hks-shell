@@ -187,3 +187,15 @@ frames avoid full refresh when the integer visual height is unchanged.
 Neither callback pacing nor fixed canvas is enabled by default. Compile,
 GPU timing and visual validation pending; launcher still has specialized
 analytic/glyph composition rather than full generic Scene Graph migration.
+
+## Seventeenth increment: retained launcher glyph preparation
+
+Track glyph invalidation independently of analytic shader uniforms. Caret,
+hover and other shader-only redraws reuse prepared Glyphon vertices and atlas
+entries. Query/placement, reveal, row selection, scroll, resize and scale
+invalidate the glyph batch when they change. Ghost and calculator shaping
+retain exact content keys. Row icon sources are resolved only when the list
+changes, while presentation updates their existing glyph positions. Atlas
+trim occurs before rebuilding the batch, not during reuse. Specialized
+launcher analytic layer remains distinct from generic group rendering; full
+migration is not claimed. Build and visual checks pending.

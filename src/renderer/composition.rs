@@ -64,3 +64,7 @@ mod tests {
             RasterPlacement{origin:[0,0],size:[580,54]});
     }
 }
+
+// The launcher uses a specialized analytic layer for its glass, shadow and
+// internal controls, followed by ordered text/icon commands. Generic windows
+// lower LayerNode commands through GroupRenderer; both preserve paint order.

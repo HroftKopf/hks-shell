@@ -275,6 +275,11 @@ pub struct Renderer {
     hint_shape_key: Option<(u32,Vec<String>,Vec<String>)>,
     input_shape_key: Option<String>,
     chip_shape_key: Option<String>,
+    ghost_shape_key: Option<String>,
+    answer_shape_key: Option<(u32,Option<String>)>,
+    expr_shape_key: Option<(u32,Option<String>)>,
+    glyphs_dirty: bool,
+    icon_names_key: Option<(bool,Vec<Option<String>>)>,
     bind_group: wgpu::BindGroup,
     params: GlassParams,
     curve: crate::geometry::Curve,
@@ -667,6 +672,7 @@ impl Renderer {
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(false),
             row_shape_key:None,hint_shape_key:None,input_shape_key:None,chip_shape_key:None,
+            ghost_shape_key:None,answer_shape_key:None,expr_shape_key:None,glyphs_dirty:true,icon_names_key:None,
             bind_group,
             params,
             curve,
@@ -789,6 +795,7 @@ impl Renderer {
         let changed=!self.row_shape_key.as_ref().is_some_and(|(w,c,e,t,s)|
             *w==width && *c==compact && *e==emphasize && t.as_slice()==titles && s.as_slice()==subtitles);
         if changed {
+            self.glyphs_dirty=true;
             self.results_buffer.set_size(Some(lw), Some(bh));
             self.subs_buffer.set_size(Some(lw), Some(bh));
             self.results_buffer.set_metrics(Metrics::new(font, ROW_H));
@@ -811,7 +818,11 @@ impl Renderer {
         self.results_left = if emphasize { 26.0 } else { RESULT_LEFT };
         self.row_count = if emphasize { 0.0 } else { titles.len() as f32 };
         self.n_rows = titles.len();
+        if self.selected!=selected {self.glyphs_dirty=true;}
         self.selected = selected;
+        if !self.icon_names_key.as_ref().is_some_and(|(e,n)|*e==emphasize && n.as_slice()==icons) {
+        self.icon_names_key=Some((emphasize,icons.to_vec()));
+        self.glyphs_dirty=true;
         self.icon_glyphs.clear();
         self.icon_bases.clear();
         self.icon_rows.clear();
@@ -820,30 +831,24 @@ impl Renderer {
             let Some(base) = self.icon_id(name) else {
                 continue;
             };
-            // The selected row's icon grows with the lift (matches the tile).
-            // Quantize to whole px so the animation reuses a small set of raster
-            // sizes instead of bloating the glyph cache with every eased value.
-            let size = if i == selected {
-                (ICON_INNER * (1.0 + (ICON_SEL_GROW - 1.0) * self.sel_grow)).round()
-            } else {
-                ICON_INNER
-            };
-            let center_x = ICON_LEFT + ICON_SIZE * 0.5;
-            let center_y = RESULTS_TOP + i as f32 * ROW_H + ROW_H * 0.5 - self.scroll_offset;
-            // Fade the icon in with its row (opacity baked into the glyph id).
-            let id = IconCache::compose(base, reveal_alpha(self.reveal_t, i));
             self.icon_bases.push(base);
             self.icon_rows.push(i);
-            self.icon_glyphs.push(CustomGlyph {
-                id,
-                left: center_x - size * 0.5,
-                top: center_y - size * 0.5,
-                width: size,
-                height: size,
-                color: None,
-                snap_to_physical_pixel: true,
-                metadata: 0,
-            });
+            self.icon_glyphs.push(CustomGlyph{id:0,left:0.0,top:0.0,width:0.0,height:0.0,color:None,snap_to_physical_pixel:true,metadata:0});
+        }
+        }
+        self.update_row_glyphs();
+    }
+    fn update_row_glyphs(&mut self) {
+        for k in 0..self.icon_glyphs.len() {
+            let i=self.icon_rows[k];
+            let size=if i==self.selected {(ICON_INNER*(1.0+(ICON_SEL_GROW-1.0)*self.sel_grow)).round()}else{ICON_INNER};
+            let left=ICON_LEFT+ICON_SIZE*0.5-size*0.5;
+            let top=RESULTS_TOP+i as f32*ROW_H+ROW_H*0.5-self.scroll_offset-size*0.5;
+            let id=IconCache::compose(self.icon_bases[k],reveal_alpha(self.reveal_t,i));
+            let glyph=&mut self.icon_glyphs[k];
+            if glyph.id!=id || glyph.left!=left || glyph.top!=top || glyph.width!=size || glyph.height!=size {
+                glyph.id=id;glyph.left=left;glyph.top=top;glyph.width=size;glyph.height=size;self.glyphs_dirty=true;
+            }
         }
     }
 
@@ -852,6 +857,8 @@ impl Renderer {
     /// faded glyph id and push the reveal time to the shader (tiles + selection).
     /// Text row alphas are applied at render time. Caller renders afterwards.
     pub fn apply_reveal(&mut self, t: f32) {
+        if self.reveal_t==t{return;}
+        self.glyphs_dirty=true;
         self.reveal_t = t;
         for k in 0..self.icon_glyphs.len() {
             let a = reveal_alpha(t, self.icon_rows[k]);
@@ -869,6 +876,8 @@ impl Renderer {
     /// Set the search-bar text (the query, or a dimmer placeholder when empty)
     /// and the caret byte offset (`cursor`) within it.
     pub fn set_text(&mut self, text: &str, placeholder: bool, cursor: usize) {
+        // Cursor/placeholder affect placement, even when the shape is unchanged.
+        let previous=(self.text_color,self.input_scroll,self.query_line_w);
         // White content over the darkened backdrop.
         self.text_color = if placeholder {
             TextColor::rgba(255, 255, 255, 180)
@@ -876,6 +885,7 @@ impl Renderer {
             TextColor::rgba(255, 255, 255, 255)
         };
         if self.input_shape_key.as_deref()!=Some(text) {
+            self.glyphs_dirty=true;
             self.text_buffer.set_text(
                 text,
                 &Attrs::new().family(Family::Name("Inter")),
@@ -922,11 +932,14 @@ impl Renderer {
         self.caret_base_x = raw_caret - self.input_scroll;
         // Where the inline ghost completion begins (end of the query text).
         self.query_line_w = if placeholder { 0.0 } else { line_w() };
+        if previous!=(self.text_color,self.input_scroll,self.query_line_w){self.glyphs_dirty=true;}
     }
 
     /// Set the inline `in:<dir>` completion shown dim after the query (empty
     /// string clears it). Positioned in `render` at the end of the query text.
     pub fn set_ghost(&mut self, tail: &str) {
+        if self.ghost_shape_key.as_deref()==Some(tail){return;}
+        self.ghost_shape_key=Some(tail.to_owned());self.glyphs_dirty=true;
         self.ghost_buffer.set_text(
             tail,
             &Attrs::new().family(Family::Name("Inter")),
@@ -940,7 +953,9 @@ impl Renderer {
     /// Set the mode chip: `label` (scope name) + its fixed `width` (logical px).
     /// Derives the centered chip-text position and the input's left edge.
     pub fn set_chip(&mut self, label: &str, width: f32) {
+        if self.chip_width!=width {self.glyphs_dirty=true;}
         if self.chip_shape_key.as_deref()!=Some(label) {
+            self.glyphs_dirty=true;
             self.chip_buffer.set_text(
                 label,
                 &Attrs::new().family(Family::Name("Inter")),
@@ -970,7 +985,9 @@ impl Renderer {
     /// Set the selection-lift factor (0 = flat, 1 = full grow; may slightly
     /// overshoot). Feeds the tile grow (uniform), icon size, and hint slide.
     pub fn set_sel_grow(&mut self, g: f32) {
+        if self.sel_grow!=g {self.glyphs_dirty=true;}
         self.sel_grow = g;
+        self.update_row_glyphs();
         self.write_uniforms();
     }
 
@@ -986,6 +1003,7 @@ impl Renderer {
         let bh = (hints.len() as f32 + 1.0) * ROW_H;
         let width=self.context.logical.0;
         if self.hint_shape_key.as_ref().is_some_and(|(w,h,s)|*w==width && h.as_slice()==hints && s.as_slice()==sel_hints) {return;}
+        self.glyphs_dirty=true;
         self.hint_buffer.set_size(Some(lw), Some(bh));
         self.sel_hint_buffer.set_size(Some(lw), Some(bh));
         self.hint_buffer
@@ -1002,6 +1020,9 @@ impl Renderer {
     /// Set the big calculator answer drawn over the first result row (`None`
     /// clears it, restoring the normal row title).
     pub fn set_answer(&mut self, text: Option<&str>) {
+        let width=self.context.logical.0;
+        if self.answer_shape_key.as_ref().is_some_and(|(w,s)|*w==width && s.as_deref()==text){return;}
+        self.answer_shape_key=Some((width,text.map(str::to_owned)));self.glyphs_dirty=true;
         self.has_answer = text.is_some();
         // Wrap a very long number so the card grows downward instead of clipping
         // it. Wrap width = the answer area (left pad → before the copy button),
@@ -1041,6 +1062,9 @@ impl Renderer {
     /// Set the small "expr =" line drawn above the big calculator answer
     /// (`None` clears it).
     pub fn set_calc_expr(&mut self, text: Option<&str>) {
+        let width=self.context.logical.0;
+        if self.expr_shape_key.as_ref().is_some_and(|(w,s)|*w==width && s.as_deref()==text){return;}
+        self.expr_shape_key=Some((width,text.map(str::to_owned)));self.glyphs_dirty=true;
         self.has_calc_expr = text.is_some();
         // Wrap at the same width as the answer (left pad → before the copy
         // button) so a long expression flows onto more lines instead of clipping.
@@ -1104,6 +1128,7 @@ impl Renderer {
         let ratio=scale/self.render_scale;
         self.chip_text_left*=ratio;
         self.input_left*=ratio;
+        self.glyphs_dirty=true;
         self.render_scale=scale;
         self.context=next;
         self.panel_px=next.buffer;
@@ -1130,6 +1155,7 @@ impl Renderer {
         }
         let height_changed = self.context.logical.1 != height;
         let width_changed = self.context.logical.0 != width;
+        self.glyphs_dirty=true;
         self.context=next;
         self.panel_px = (pw,ph);
         if height_changed && self.continuous && self.params.corner_transition > 0.0 {
@@ -1247,6 +1273,7 @@ impl Renderer {
         // Colored mode icons bake their alpha into the composed glyph, so refade
         // them when the opacity changes (cheap — composes are cached by bucket).
         if fade_changed {
+            self.glyphs_dirty=true;
             self.rebuild_mode_glyphs();
         }
         self.write_uniforms();
@@ -1254,7 +1281,9 @@ impl Renderer {
 
     /// Set the smooth-scroll offset (logical px the results are shifted up by).
     pub fn set_scroll_offset(&mut self, px: f32) {
+        if self.scroll_offset!=px {self.glyphs_dirty=true;}
         self.scroll_offset = px;
+        self.update_row_glyphs();
         self.write_uniforms();
     }
 
@@ -1398,6 +1427,8 @@ impl Renderer {
 
         let glyphs=crate::perf::span(crate::perf::Stage::Glyphs);
         // Prepare text for this frame.
+        if self.glyphs_dirty {
+        self.text_atlas.trim();
         self.viewport.update(
             &self.queue,
             Resolution {
@@ -1651,6 +1682,8 @@ impl Renderer {
                 |req| icon_cache.rasterize(req),
             )
             .expect("text prepare failed");
+        self.glyphs_dirty=false;
+        }
         drop(glyphs);
         let encode=crate::perf::span(crate::perf::Stage::Encode);
 
@@ -1701,7 +1734,6 @@ impl Renderer {
         drop(encode);
         {let _submit=crate::perf::span(crate::perf::Stage::Submit);self.queue.submit(Some(commands));}
         {let _present=crate::perf::span(crate::perf::Stage::Present);self.queue.present(frame);}
-        self.text_atlas.trim();
         true
     }
 }
