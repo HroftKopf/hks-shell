@@ -19,6 +19,8 @@ use glyphon::{
 };
 
 mod icons;
+pub(crate) mod theme;
+use theme::Palette;
 pub(crate) mod scale;
 mod scene;
 mod layers;
@@ -110,6 +112,7 @@ fn reveal_alpha(t: f32, row: usize) -> f32 {
 /// Tunable glass appearance — the former `GlassStyle`, now feeding a GPU uniform.
 #[derive(Clone, Copy)]
 pub struct GlassParams {
+    pub palette: Palette,
     pub radius: f32,
     pub edge_feather: f32,
     pub material_fade_width: f32,
@@ -140,6 +143,7 @@ impl Default for GlassParams {
     fn default() -> Self {
         // Glass Launcher spec material.
         Self {
+            palette: Palette::MACOS,
             radius: 27.0,
             edge_feather: 2.5,
             material_fade_width: 16.0,
@@ -209,6 +213,7 @@ struct Uniforms {
     mode_centers: [f32;4],
     shape_rects: [[f32;4];8],
     shape_planes: [[[f32;4];32];8],
+    palette: [[f32;4];4],
 }
 
 // Portable minimum uniform binding limit (16 KiB).
@@ -305,6 +310,7 @@ impl Uniforms {
             mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw,1.0,0)],
             shape_rects,
             shape_planes,
+            palette: params.palette.uniforms(),
         }
     }
 }
@@ -620,7 +626,7 @@ impl Renderer {
         sel_hint_buffer.set_size(Some(width as f32), Some(height as f32));
         sel_hint_buffer.shape_until_scroll(&mut font_system, false);
         answer_buffer.shape_until_scroll(&mut font_system, false);
-        let text_color = TextColor::rgb(55, 55, 65);
+        let text_color = Palette::color(params.palette.symbol,255);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glass shader"),
@@ -840,7 +846,7 @@ impl Renderer {
             self.mode_glyphs.push(CustomGlyph {
                 id:IconCache::compose(blurred.unwrap_or(base),alpha),
                 left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
-                width:size,height:size,color:Some(TextColor::rgba(235,235,237,255)),
+                width:size,height:size,color:Some(Palette::color(self.params.palette.symbol,255)),
                 snap_to_physical_pixel:p>=1.0,metadata:0,
             });
         }
@@ -952,12 +958,8 @@ impl Renderer {
     pub fn set_text(&mut self, text: &str, placeholder: bool, cursor: usize) {
         // Cursor/placeholder affect placement, even when the shape is unchanged.
         let previous=(self.text_color,self.input_scroll,self.query_line_w);
-        // White content over the darkened backdrop.
-        self.text_color = if placeholder {
-            TextColor::rgba(255, 255, 255, 215)
-        } else {
-            TextColor::rgba(255, 255, 255, 255)
-        };
+        self.text_color = Palette::color(
+            if placeholder {self.params.palette.symbol} else {self.params.palette.foreground},255);
         if self.input_shape_key.as_deref()!=Some(text) {
             self.glyphs_dirty=true;
             self.text_buffer.set_text(
@@ -1401,7 +1403,11 @@ impl Renderer {
     pub fn set_glass_params(&mut self, params: GlassParams) {
         let from = [self.params.corner_transition,self.params.radius];
         let target = [params.corner_transition,params.radius];
+        let placeholder=self.text_color==Palette::color(self.params.palette.symbol,255);
         self.params = params;
+        self.text_color=Palette::color(if placeholder {params.palette.symbol}else{params.palette.foreground},255);
+        self.glyphs_dirty=true;
+        self.rebuild_mode_glyphs();
         if self.continuous && from != target && target.iter().all(|v|v.is_finite()) && from.iter().all(|v|v.is_finite()) {
             self.params.corner_transition = from[0];
             self.params.radius = from[1];
@@ -1616,7 +1622,7 @@ impl Renderer {
                     id: IconCache::compose(base, self.presentation.opacity),
                     left: self.context.logical.0 as f32 - 34.0 - size * 0.5,
                     top: RESULTS_TOP + 28.5 - self.scroll_offset - size * 0.5,
-                    width: size, height: size, color: Some(TextColor::rgba(235,235,237,255)),
+                    width: size, height: size, color: Some(Palette::color(self.params.palette.symbol,255)),
                     snap_to_physical_pixel: true, metadata: 0,
                 }
             })
@@ -1671,6 +1677,7 @@ impl Renderer {
                     let fade = |c: TextColor| {
                         TextColor::rgba(c.r(), c.g(), c.b(), (c.a() as f32 * cf) as u8)
                     };
+                    let palette=self.params.palette;
                     let mut areas = GlyphBatch::new();
                         // Single clean search glyph layer.
                     areas.push(GlyphCommand::Text(TextLayer {
@@ -1698,7 +1705,7 @@ impl Renderer {
                                 right: input_right,
                                 bottom: self.panel_px.1 as i32,
                             },
-                            default_color: fade(TextColor::rgba(255, 255, 255, 90)),
+                            default_color: fade(Palette::color(palette.secondary,155)),
                         }));
                         // Mode chip label (centered). Rendered twice with a small
                         // horizontal offset to fake a heavier weight (only Inter-Bold
@@ -1714,7 +1721,7 @@ impl Renderer {
                                 right: self.panel_px.0 as i32,
                                 bottom: self.panel_px.1 as i32,
                             },
-                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            default_color: fade(Palette::color(palette.foreground,255)),
                         }));
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.chip_buffer,
@@ -1727,7 +1734,7 @@ impl Renderer {
                                 right: self.panel_px.0 as i32,
                                 bottom: self.panel_px.1 as i32,
                             },
-                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            default_color: fade(Palette::color(palette.foreground,255)),
                         }));
                         // Selected row's "↵ open": brightens (140→225) and slides up
                         // to 2px right as the selection lift ramps in.
@@ -1742,10 +1749,8 @@ impl Renderer {
                                 right: clip_right,
                                 bottom: clip_bottom,
                             },
-                            default_color: TextColor::rgba(
-                                255,
-                                255,
-                                255,
+                            default_color: Palette::color(
+                                palette.on_accent,
                                 ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
                                     * reveal_alpha(self.reveal_t, self.selected))
                                     as u8,
@@ -1778,7 +1783,7 @@ impl Renderer {
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(TextColor::rgba(255, 255, 255, 225)),
+                            default_color: fade(Palette::color(palette.secondary,225)),
                         }));
                         // Big calculator answer over the first row (empty otherwise).
                     areas.push(GlyphCommand::Text(TextLayer {
@@ -1792,7 +1797,7 @@ impl Renderer {
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            default_color: fade(Palette::color(palette.foreground,255)),
                         }));
                         // Copy glyph is part of the existing glyph batch.
                     if let Some(ref glyph) = copy_glyph {
@@ -1844,7 +1849,7 @@ impl Renderer {
                                 right: title_right.min(clip_right).max(clip_left),
                                 bottom: band_bot,
                             },
-                            default_color: TextColor::rgba(255, 255, 255, (235.0 * a) as u8),
+                            default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.foreground},(255.0*a) as u8),
                         }));
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.hint_buffer,
@@ -1857,7 +1862,7 @@ impl Renderer {
                                 right: clip_right,
                                 bottom: band_bot,
                             },
-                            default_color: TextColor::rgba(255, 255, 255, (140.0 * a) as u8),
+                            default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.secondary},(185.0*a) as u8),
                         }));
                     }
                     areas.into_areas()

@@ -9,6 +9,10 @@
 # are configured in  config/niri/hks-shell.kdl  and are NOT read by the client.
 # ============================================================================
 
+# Built-in material/color preset. Geometry below remains configurable.
+# Legacy material keys are accepted but the preset overrides them.
+theme = "macos-style"
+
 [launcher]
 # Search-panel width in logical px (height grows with the result count).
 width = 580

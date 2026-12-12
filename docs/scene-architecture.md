@@ -501,3 +501,16 @@ the same general rectangle resolver at their own dimensions. Per-element
 smoothing values remain configurable. The approved outer launcher and
 liquid chain are unchanged. SVG icon paths remain separately authored.
 Native compilation, shader validation and performance checks remain pending.
+
+### Built-in macos-style theme
+
+`renderer::theme` owns the preset and foreground/secondary/symbol/accent
+palette. It is the default even for existing configs; legacy material keys
+remain parseable but preset material wins. Geometry stays configurable.
+Compact glass uses a constant 0.82 tint alpha; expanded glass gradually
+reduces to 0.50 to retain backdrop colors. The compact shadow is a Gaussian
+integral of the shared liquid silhouette, with no overlapping per-button
+shadow layers. Selected rows use a blue plate and white text. Native app
+icon colors are preserved. Other theme variants and settings UI are not yet
+implemented. The separate scene preview window retains its sample palette.
+Native visual validation, shader compilation and GPU timing are pending.

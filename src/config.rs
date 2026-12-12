@@ -8,11 +8,12 @@
 
 use serde::Deserialize;
 
-use crate::renderer::GlassParams;
+use crate::renderer::{GlassParams,theme::{Theme,Palette}};
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub theme: Theme,
     pub launcher: Launcher,
     pub glass: Glass,
 }
@@ -32,6 +33,7 @@ pub struct Glass {
     /// Backdrop tint as `#RRGGBB` (darkens the frost for contrast).
     pub tint: String,
     /// Base material alpha (how strongly the backdrop is darkened).
+    #[serde(alias="base_alpha")]
     pub opacity: f32,
     /// Requested circular arc radius; bounded by compact height and smoothing.
     pub corner_radius: f32,
@@ -117,7 +119,8 @@ impl Config {
 
     /// Client-side glass appearance derived from the config.
     pub fn glass_params(&self) -> GlassParams {
-        GlassParams {
+        self.theme.apply(GlassParams {
+            palette: Palette::MACOS,
             radius: self.glass.corner_radius,
             edge_feather: self.glass.edge_feather,
             material_fade_width: self.glass.material_fade_width,
@@ -137,7 +140,7 @@ impl Config {
             corner_smoothing_row: self.glass.corner_smoothing_row,
             corner_smoothing_card: self.glass.corner_smoothing_card,
             corner_smoothing_small: self.glass.corner_smoothing_small,
-        }
+        })
     }
 }
 
@@ -181,6 +184,14 @@ mod tests {
         assert_eq!(shipped, Config::default());
     }
 
+    #[test]
+    fn preset_overrides_legacy_material_and_keeps_geometry(){
+        let c:Config=toml::from_str("theme = \"macos-style\"\n[glass]\nbase_alpha = 0.1\ntint = \"#000000\"\ncorner_transition = 0.5").unwrap();
+        let p=c.glass_params();
+        assert_eq!(p.base_alpha,0.82);
+        assert_eq!(p.corner_transition,0.5);
+        assert_eq!(p.palette.foreground,[34,48,57]);
+    }
     #[test]
     fn parses_valid_hex() {
         assert_eq!(parse_hex("#000000"), Some([0.0, 0.0, 0.0]));

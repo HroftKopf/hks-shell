@@ -37,6 +37,7 @@ struct Uniforms {
     mode_centers: vec4<f32>,
     shape_rects: array<vec4<f32>,8>,
     shape_planes: array<array<vec4<f32>,32>,8>,
+    palette: array<vec4<f32>,4>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -215,6 +216,28 @@ fn gaussian_shadow_edge(z: f32) -> f32 {
     return select(1.0-tail, tail, z >= 0.0);
 }
 
+// Compact shadows integrate the actual liquid profile rather than its
+// local distance (which saturates at 4px). A separable Gaussian integrates
+// y analytically; x uses a bounded symmetric quadrature. This follows
+// moving droplets without stacking independent shadows at the necks.
+fn compact_shadow(p:vec2<f32>,sigma:f32,offset:f32)->f32{
+    let y=p.y-27.0-offset;
+    if abs(y)>27.0+3.25*sigma || p.x< -3.25*sigma || p.x>u.resolution.x+3.25*sigma {return 0.0;}
+    var total=0.0;
+    var weight=0.0;
+    for(var j=-8;j<=8;j+=1){
+        let t=f32(j)*0.375;
+        let k=exp(-0.5*t*t);
+        let h=profile_height(p.x+t*sigma);
+        if h>0.0 {
+            let e=sqrt(h);
+            total+=k*max(gaussian_shadow_edge((y-e)/sigma)-gaussian_shadow_edge((y+e)/sigma),0.0);
+        }
+        weight+=k;
+    }
+    return total/max(weight,0.001);
+}
+
 // Signed distance to a line segment a-b.
 fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let pa = p - a;
@@ -263,6 +286,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         inner_cov=cov.y;
     }
     var shadow_alpha = 0.0;
+    if res.y<=54.01 && u.effects.y>0.0 && coverage<1.0 {
+        shadow_alpha=compact_shadow(p,clamp(u.effects.z,1.0,25.0),u.effects.w)
+            *clamp(u.effects.y,0.0,1.0)*(1.0-coverage);
+    }
     if (res.y>54.01 && u.panel.w > 0.0 && u.effects.y > 0.0) {
         // Dynamic sigma is bounded by geometry::MAX_SHADOW_SIGMA; the
         // transparent margin accommodates the maximum tail and y offset.
@@ -300,13 +327,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var rgb = u.tint;
     rgb = rgb + (vec3<f32>(1.0, 1.0, 1.0) - rgb) * border_highlight;
 
-    var a = clamp(u.base_alpha * edge_material_scale + border_highlight * 0.12, 0.0, 0.65);
+    let glass_alpha=mix(u.base_alpha,u.palette[0].w,smootherstep(54.0,150.0,res.y));
+    var a = clamp(glass_alpha * edge_material_scale + border_highlight * 0.12, 0.0, 1.0);
 
     // Keep an unmodified material sample for the outline ring. Inner controls
     // and row plates must not brighten or thicken the perimeter.
     // V14 compact material: a single tint/alpha, no moving highlight,
     // directional shadow or depth-dependent opacity.
-    if res.y<=54.01 {rgb=u.tint; a=clamp(u.base_alpha,0.0,0.65);}
+    if res.y<=54.01 {rgb=u.tint; a=clamp(u.base_alpha,0.0,1.0);}
     let edge_rgb = rgb;
     let edge_alpha = a;
     // The result viewport ends 9 logical px above the panel bottom.
@@ -321,8 +349,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let handle = sd_segment(ip, vec2<f32>(4.6, 4.6), vec2<f32>(9.3, 9.3)) - 1.5;
     let icon_d = min(ring, handle);
     let icon_cov = (1.0 - smootherstep(-0.75, 0.75, icon_d)) * coverage;
-    rgb = mix(rgb, vec3<f32>(0.9, 0.9, 0.93), icon_cov);
-    a = max(a, icon_cov * 0.85);
+    rgb = mix(rgb, u.palette[2].rgb, icon_cov);
+    a = mix(a,1.0,icon_cov);
 
     // Only the completed chooser shows a selected scope; the V14 morph
     // itself has no moving selection sheen. Preserve keyboard feedback.
@@ -331,7 +359,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let i=u32(clamp(u.mode_sel.x-1.0,0.0,2.0));
         let q=(p-vec2<f32>(u.mode_centers[i],27.0))/vec2<f32>(max(u.mode_centers.w,0.01),27.0);
         let selected=(1.0-smoothstep(0.94,1.0,length(q)))*coverage;
-        rgb=mix(rgb,vec3<f32>(1.0),selected*0.20);
+        rgb=mix(rgb,u.palette[3].rgb,selected*0.16);
         a=max(a,selected*0.20);
     }
 
@@ -339,8 +367,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.caret_x > 0.5) {
         let cd = sd_control(p - vec2<f32>(u.caret_x, 27.0),0u);
         let ccov = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage * u.caret_alpha;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), ccov);
-        a = max(a, ccov);
+        rgb = mix(rgb, u.palette[0].rgb, ccov);
+        a = mix(a,1.0,ccov);
     }
 
     // Mouse-hover highlight: a subtler plate under the row the pointer is over
@@ -352,7 +380,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let hv_d = sd_control(p-hv_center,1u);
         let clip = result_clip;
         let hv_cov = (1.0 - smootherstep(-0.75, 0.75, hv_d)) * coverage * clip;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), hv_cov * 0.22);
+        rgb = mix(rgb, u.palette[3].rgb, hv_cov * 0.10);
         a = max(a, hv_cov * 0.22);
     }
 
@@ -373,8 +401,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Suppress the normal highlight on the calculator field row (it gets its
         // own bordered plate below).
         let sel_ok = select(1.0, 0.0, u.misc.y > 0.5 && sel_row < 0.5);
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), hl_cov * 0.40 * sel_ok);
-        a = max(a, hl_cov * 0.40 * sel_ok);
+        let selected_alpha=hl_cov*sel_ok;
+        rgb = mix(rgb, u.palette[3].rgb, selected_alpha);
+        a = mix(a,0.96,selected_alpha);
     }
 
     // Calculator field: a distinct plate for row 0 (darker fill + 2px border),
@@ -393,7 +422,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         a = max(a, fill * 0.40);
         // 2px border (ring on the plate edge).
         let border = (1.0 - smootherstep(0.5, 1.5, abs(d))) * coverage * clip;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), border * 0.35);
+        rgb = mix(rgb, u.palette[1].rgb, border * 0.22);
         a = max(a, border * 0.35);
 
         // Copy button background on the right (replaces the "↵ open" hint).
@@ -423,8 +452,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let td = sd_control(p-tile_center,select(4u,5u,is_sel));
             // Fade the tile in with its row during the stagger-reveal.
             let tcov = (1.0 - smootherstep(-1.0, 1.0, td)) * coverage * result_clip * reveal_a(row);
-            rgb = mix(rgb, vec3<f32>(0.78, 0.78, 0.81), tcov * 0.85);
-            a = max(a, tcov * 0.85);
+            rgb = mix(rgb, vec3<f32>(1.0), tcov * 0.26);
+            a = max(a, tcov * 0.35);
         }
     }
 
@@ -438,7 +467,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             * smootherstep(0.0, 2.0, (res.x - inset) - p.x);
         if (dy < 0.8) {
             let dcov = (1.0 - smootherstep(0.0, 0.8, dy)) * coverage * x_fade;
-            rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), dcov * 0.64);
+            rgb = mix(rgb, u.palette[1].rgb, dcov * 0.64);
             a = max(a, dcov * 0.48);
         }
     }
@@ -459,7 +488,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 // area (a white line reads brighter there than the same values on
                 // the lit bar glass, so the multipliers are much lower).
                 let dcov = (1.0 - smootherstep(0.0, 1.7, dyl)) * coverage * result_clip * x_fade2;
-                rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), dcov * 0.28);
+                rgb = mix(rgb, u.palette[1].rgb, dcov * 0.28);
                 a = max(a, dcov * 0.22);
             }
         }
@@ -474,13 +503,13 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let track_c = vec2<f32>(sb_x, (track_top + track_bot) * 0.5);
         let track_d = sd_control(p-track_c,6u);
         let track_cov = (1.0 - smootherstep(-0.75, 0.75, track_d)) * coverage;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), track_cov * 0.07);
+        rgb = mix(rgb, u.palette[1].rgb, track_cov * 0.07);
         a = max(a, track_cov * 0.07);
 
         let thumb_c = vec2<f32>(sb_x, u.scrollbar_top + u.scrollbar_height * 0.5);
         let thumb_d = sd_control(p-thumb_c,7u);
         let thumb_cov = (1.0 - smootherstep(-0.75, 0.75, thumb_d)) * coverage * result_clip;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), thumb_cov * 0.5);
+        rgb = mix(rgb, u.palette[1].rgb, thumb_cov * 0.5);
         a = max(a, thumb_cov * 0.5);
     }
 

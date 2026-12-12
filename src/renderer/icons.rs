@@ -346,25 +346,7 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
         }
     };
 
-    // Tone down app icons so their brand colours don't look over-vivid against
-    // the muted glass: first desaturate, then pull down contrast toward mid grey.
-    // Both work on premultiplied RGB — desaturation (mix toward luma) commutes
-    // with the premultiply; contrast toward mid `m` with factor `k` becomes
-    // c' = k*c + m*a*(1-k) once the constant is scaled by per-pixel alpha.
-    let mut data = data;
-    const SAT: f32 = 0.62; // stronger desaturation kills the "vivid" look
-    const CONTRAST: f32 = 0.68; // flatter (lower contrast)
-    const MID: f32 = 280.0; // very high pivot -> much lighter (brights clamp)
-    for px in data.chunks_exact_mut(4) {
-        let a = px[3] as f32 / 255.0;
-        let (r, g, b) = (px[0] as f32, px[1] as f32, px[2] as f32);
-        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        let bias = MID * a * (1.0 - CONTRAST);
-        for (i, c) in [r, g, b].into_iter().enumerate() {
-            let desat = luma + (c - luma) * SAT;
-            px[i] = (desat * CONTRAST + bias).round().clamp(0.0, 255.0) as u8;
-        }
-    }
+    // Keep application icons in their original colors for the light preset.
 
     Some(data)
 }
