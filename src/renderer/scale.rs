@@ -94,3 +94,7 @@ mod tests {
         }
     }
 }
+
+/// Backing canvas capacity is independent of the current visual height.
+pub fn canvas_height(required:i32)->i32 {required.max(720).saturating_add(63)/64*64}
+#[cfg(test)] mod canvas_tests {use super::*;#[test] fn capacity_is_stable_through_normal_growth(){for h in 54..=720 {assert_eq!(canvas_height(h),768);}assert!(canvas_height(900)>=900);}}

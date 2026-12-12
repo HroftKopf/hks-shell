@@ -173,15 +173,23 @@ impl Curve {
         let (w,h) = design;
         let (dw,dh) = dest;
         if dw <= 0 || dh <= 0 || w <= 0.0 || h <= 0.0 { return Vec::new(); }
-        let (hw,hh,r) = self.panel(w,h,radius);
         let viewport_x = dw as f32/(w+2.0*pad[0]);
         let viewport_y = dh as f32/(h+2.0*pad[1]);
         let sx = scale.0 * viewport_x;
         let sy = scale.1 * viewport_y;
         let cx = dw as f32*0.5;
         let cy = pad[1]*viewport_y+h*0.5*sy;
+        self.region_at(design,dest,(sx,sy),radius,[cx,cy])
+    }
+    /// A logical outline placed inside an independently sized surface.
+    pub fn region_at(&self,design:(f32,f32),dest:(i32,i32),scale:(f32,f32),radius:f32,center:[f32;2])->Vec<[i32;4]> {
+        let (w,h)=design;let (dw,dh)=dest;let (sx,sy)=scale;let [cx,cy]=center;
+        if dw<=0 || dh<=0 || ![w,h,sx,sy].into_iter().all(|v|v.is_finite()&&v>0.0) || !center.into_iter().all(f32::is_finite) {return Vec::new();}
+        let (hw,hh,r)=self.panel(w,h,radius);
         let mut out: Vec<[i32;4]> = Vec::new();
-        for row in 0..dh {
+        let start=(cy-hh*sy).floor().max(0.0) as i32;
+        let end=(cy+hh*sy).ceil().min(dh as f32) as i32;
+        for row in start..end {
             let y = ((row as f32-cy).abs().max((row as f32+1.0-cy).abs()))/sy;
             if y > hh { continue; }
             let x = self.extent(hw,hh,r,y)*sx;

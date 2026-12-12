@@ -281,6 +281,8 @@ pub struct Renderer {
     curve_cache: CurveCache,
     continuous: bool,
     panel_px: (u32,u32),
+    canvas_height: Option<u32>,
+    visual_height: Option<f32>,
     context: RenderContext,
     pad_px: u32,
     destination: Option<(i32,i32)>,
@@ -441,7 +443,7 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hks-shell device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_limits: wgpu::Limits {max_texture_dimension_2d:adapter.limits().max_texture_dimension_2d,..wgpu::Limits::downlevel_defaults()},
             experimental_features: wgpu::ExperimentalFeatures::default(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
@@ -671,6 +673,7 @@ impl Renderer {
             curve_cache: CurveCache::default(),
             continuous,
             panel_px,
+            canvas_height:None,visual_height:None,
             context,
             pad_px,
             destination: None,
@@ -1064,6 +1067,28 @@ impl Renderer {
     }
 
     /// Change only raster density; preserve logical layout and animation state.
+    pub fn set_canvas_height(&mut self,height:u32) {
+        self.canvas_height=Some(height.max(self.context.logical.1));
+        self.visual_height=Some(self.context.logical.1 as f32);
+        self.configure_canvas();
+        self.write_uniforms();
+    }
+    fn configure_canvas(&mut self) {
+        let height=self.canvas_height.unwrap_or(self.context.logical.1);
+        let canvas=RenderContext::new(self.context.logical.0,height,self.render_scale,self.render_scale);
+        let (w,h)=(canvas.buffer.0+2*self.pad_px,canvas.buffer.1+2*self.pad_px);
+        if (self.config.width,self.config.height)!=(w,h) {
+            self.config.width=w;self.config.height=h;
+            self.surface.configure(&self.device,&self.config);
+        }
+    }
+    pub fn set_visual_height(&mut self,height:f32) {
+        if self.canvas_height.is_none() || !height.is_finite() {return;}
+        let height=height.max(BAR_H).min(self.canvas_height.unwrap() as f32);
+        if self.visual_height==Some(height){return;}
+        self.visual_height=Some(height);
+        self.rebuild_panel_curve();self.write_uniforms();
+    }
     pub fn set_render_scale(&mut self, scale: f32) -> bool {
         if !scale.is_finite() || scale <= 0.0 || scale == self.render_scale {
             return false;
@@ -1073,7 +1098,8 @@ impl Renderer {
         let pad=if self.continuous {physical(crate::geometry::SHADOW_PAD as u32,scale)} else {0};
         let limit=self.device.limits().max_texture_dimension_2d;
         let Some(width)=next.buffer.0.checked_add(pad.saturating_mul(2)) else {return false;};
-        let Some(height)=next.buffer.1.checked_add(pad.saturating_mul(2)) else {return false;};
+        let canvas=RenderContext::new(w,self.canvas_height.unwrap_or(h),scale,scale);
+        let Some(height)=canvas.buffer.1.checked_add(pad.saturating_mul(2)) else {return false;};
         if width>limit || height>limit {return false;}
         let ratio=scale/self.render_scale;
         self.chip_text_left*=ratio;
@@ -1109,9 +1135,7 @@ impl Renderer {
         if height_changed && self.continuous && self.params.corner_transition > 0.0 {
             self.rebuild_panel_curve();
         }
-        self.config.width = pw + 2*self.pad_px;
-        self.config.height = ph + 2*self.pad_px;
-        self.surface.configure(&self.device, &self.config);
+        self.configure_canvas();
         // Full-row buffers are sized by set_results/set_hints, never by the
         // animated surface height. Re-shape only when their logical width changes.
         if width_changed {
@@ -1166,7 +1190,7 @@ impl Renderer {
 
     fn flush_uniforms(&self) {
         if !self.uniforms_dirty.replace(false) {return;}
-        let uniforms = Uniforms::new(
+        let mut uniforms = Uniforms::new(
             &self.params,
             self.context,
             self.paint_scene(),
@@ -1175,6 +1199,15 @@ impl Renderer {
             self.pad_px,
             self.destination,
         );
+        if let Some(height)=self.visual_height {
+            uniforms.resolution[1]=height;
+            let (hw,hh,rr)=self.curve.panel(self.context.logical.0 as f32,height,self.params.radius);
+            uniforms.panel[0]=hw;uniforms.panel[1]=hh;uniforms.panel[2]=rr;
+            uniforms.extra[3]=self.render_scale;
+            let [opacity,sigma,offset]=crate::geometry::shadow_profile(self.context.logical.0 as f32*self.presentation.scale[0],height,
+                self.params.shadow_opacity,self.params.shadow_softness,self.params.shadow_offset_y);
+            uniforms.effects[1]=opacity;uniforms.effects[2]=sigma;uniforms.effects[3]=offset;
+        }
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
@@ -1229,7 +1262,7 @@ impl Renderer {
         self.curve = self.curve_cache.get(
             self.params.corner_transition,
             self.params.radius,
-            self.context.logical.1 as f32,
+            self.visual_height.unwrap_or(self.context.logical.1 as f32),
         );
     }
 
@@ -1281,6 +1314,12 @@ impl Renderer {
 
     /// Map Wayland surface coordinates back into the unpadded panel space.
     pub fn panel_position(&self, x:f64,y:f64,dest:(i32,i32)) -> (f32,f32) {
+        if self.canvas_height.is_some() {
+            let px=x as f32*self.config.width as f32/dest.0.max(1) as f32-self.pad_px as f32;
+            let py=y as f32*self.config.height as f32/dest.1.max(1) as f32-self.pad_px as f32;
+            let sx=self.context.raster_scale()[0];let center=self.context.logical.0 as f32*0.5;
+            return (center+(px/sx-center)/self.presentation.scale[0].max(0.001),py/self.render_scale);
+        }
         let [x,y]=self.context.surface_to_logical([x as f32,y as f32],dest,self.pad_px,
             [self.presentation.scale[0],self.presentation.scale[1]]);
         (x,y)
@@ -1288,7 +1327,7 @@ impl Renderer {
 
     /// Skip rebuilding the region during caret, scrolling and text-only redraws.
     pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;9] {
-        [self.context.logical.0, self.context.logical.1, destination.0 as u32, destination.1 as u32,
+        [self.context.logical.0, self.visual_height.map(f32::to_bits).unwrap_or(self.context.logical.1), destination.0 as u32, destination.1 as u32,
          self.render_scale.to_bits(), self.presentation.scale[0].to_bits(), self.presentation.scale[1].to_bits(),
          self.params.radius.to_bits(), self.params.corner_transition.to_bits()]
     }
@@ -1296,6 +1335,13 @@ impl Renderer {
     /// Region is computed from the actual buffer geometry and viewport, not a
     /// second approximation of the requested design dimensions.
     pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
+        if let Some(h)=self.visual_height {
+            let w=self.context.logical.0 as f32;
+            let vx=destination.0 as f32/self.config.width as f32;let vy=destination.1 as f32/self.config.height as f32;
+            let sx=self.context.raster_scale()[0]*vx*self.presentation.scale[0];let sy=self.render_scale*vy;
+            let center=[destination.0 as f32*0.5,self.pad_px as f32*vy+h*sy*0.5];
+            return self.curve.region_at((w,h),destination,(sx,sy),self.params.radius,center);
+        }
         self.curve.region_padded_axes(
             (self.context.logical.0 as f32,self.context.logical.1 as f32),
             destination,

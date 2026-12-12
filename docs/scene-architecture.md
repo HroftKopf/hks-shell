@@ -163,3 +163,13 @@ binding slots update only when data changes; retained textures are cleared on
 resize. Preview sidebar uses reusable vertical row layout and a continuous
 mask. This increment does not change the legacy launcher render path. Tests
 added for geometry scale, clipping and layout; build/GPU validation pending.
+
+## Fifteenth increment: experimental fixed launcher canvas
+
+HKS_FIXED_CANVAS=1 opts into a fixed backing surface when client-defined blur
+is supported. Visual height and physical allocation are separate. Intro x
+scale and fractional panel height are sampled without per-frame Wayland size
+requests; text keeps the existing raster placement. Blur and input region use
+explicit canvas mapping. Capacity is reserved at open and grows before a larger
+target. Legacy path remains default. Build and visual validation pending; frame
+callbacks and full launcher Scene Graph migration remain open.

@@ -175,6 +175,7 @@ struct Ui {
     blur_key: Option<[u32;9]>,
     destination: (i32,i32),
     padding: i32,
+    canvas_height: Option<i32>,
     layer_surface: LayerSurface,
     surface_width: i32,
     surface_height: i32,
@@ -546,7 +547,8 @@ impl App {
         // The intro offset stretches this first frame (buffer stays design-size).
         let (dw, dh) = self.intro_offset();
         let on_w = on_screen(width) + dw + 2*padding;
-        let on_h = on_screen(open_h) + dh + 2*padding;
+        let canvas_height=(background_effect.is_some() && std::env::var_os("HKS_FIXED_CANVAS").is_some()).then_some(crate::renderer::scale::canvas_height(open_h));
+        let on_h = on_screen(canvas_height.unwrap_or(open_h)) + dh + 2*padding;
         self.last_commit_wh = (on_w, on_h);
         viewport.set_destination(on_w, on_h);
 
@@ -569,6 +571,7 @@ impl App {
             blur_key: None,
             destination: (on_w,on_h),
             padding,
+            canvas_height,
             layer_surface,
             surface_width: width,
             surface_height: open_h,
@@ -609,7 +612,7 @@ impl App {
         let surface_ptr = ui.layer_surface.wl_surface().id().as_ptr() as *mut c_void;
 
         eprintln!("[2.2.2a] renderer created at render_scale = {render_scale}");
-        ui.renderer = Some(Renderer::new(
+        let mut renderer=Renderer::new(
             display_ptr,
             surface_ptr,
             ui.surface_width as u32,
@@ -618,7 +621,9 @@ impl App {
             glass_params,
             icon_cache,
             ui.background_effect.is_some(),
-        ));
+        );
+        if let Some(capacity)=ui.canvas_height {renderer.set_canvas_height(capacity as u32);}
+        ui.renderer=Some(renderer);
     }
 
     /// Apply a key press to the search query. Shared by press and key-repeat.
@@ -1406,6 +1411,7 @@ impl App {
         let Some((wf, hf)) = self.intro_target() else {
             return (1.0, 1.0);
         };
+        if let Some(ui)=self.ui.as_ref() && ui.canvas_height.is_some() {return (wf/on_screen(ui.surface_width) as f32,1.0);}
         let csx = if wf.ceil() > 0.5 { wf / wf.ceil() } else { 1.0 };
         let csy = if hf.ceil() > 0.5 { hf / hf.ceil() } else { 1.0 };
         (csx.clamp(0.5, 1.0), csy.clamp(0.5, 1.0))
@@ -1426,6 +1432,12 @@ impl App {
     /// renderer + render). Returns `true` if it actually committed a resize
     /// (so the caller knows whether a redraw is already coming).
     fn set_panel_height(&mut self, h: i32) -> bool {
+        if let Some(ui)=self.ui.as_mut() && ui.canvas_height.is_some() {
+            ui.surface_height=h;
+            if let Some(r)=ui.renderer.as_mut() {r.resize(ui.surface_width as u32,h.max(1) as u32);r.set_visual_height(self.panel_h);}
+            self.refresh();
+            return false;
+        }
         let (dw, dh) = self.intro_offset();
         let padding=self.ui.as_ref().unwrap().padding;
         let on_w = on_screen(self.ui.as_ref().unwrap().surface_width) + dw + 2*padding;
@@ -1464,6 +1476,18 @@ impl App {
         if self.ui.is_none() {
             return;
         }
+        if let Some(ui)=self.ui.as_mut() && let Some(capacity)=ui.canvas_height && target.ceil() as i32>capacity {
+            // Grow the allocation once before the tween, not at every step.
+            let capacity=crate::renderer::scale::canvas_height(target.ceil() as i32);
+            ui.canvas_height=Some(capacity);
+            let (w,h)=(on_screen(ui.surface_width)+2*ui.padding,on_screen(capacity)+2*ui.padding);
+            ui.destination=(w,h);
+            ui.layer_surface.set_size(w as u32,h as u32);
+            ui.layer_surface.commit();
+            if let Some(r)=ui.renderer.as_mut(){r.set_canvas_height(capacity as u32);}
+            ui.viewport.set_destination(w,h);
+            ui.blur_key=None;
+        }
         if (target - self.panel_to).abs() > 0.5 {
             self.panel_from = self.panel_h;
             self.panel_to = target;
@@ -1497,7 +1521,7 @@ impl App {
         let p = progress(t,dur);
         let ease = cubic_bezier(0.22, 0.61, 0.36, 1.0, p);
         self.panel_h = self.panel_from + (self.panel_to - self.panel_from) * ease;
-        if p >= 1.0 {
+        if p >= 1.0 || (self.panel_h-self.panel_to).abs()<=0.5 {
             self.panel_h = self.panel_to;
         }
         let h = self.panel_h.round() as i32;
@@ -1899,7 +1923,7 @@ impl LayerShellHandler for App {
                 renderer.resize(w as u32, h as u32);
             }
             // Viewport maps the design-space buffer down to the on-screen size.
-            ui.destination = ((on_screen(w) + dw + 2*ui.padding).max(1), (on_screen(h) + dh + 2*ui.padding).max(1));
+            ui.destination = if let Some(capacity)=ui.canvas_height {((on_screen(w)+2*ui.padding).max(1),(on_screen(capacity)+2*ui.padding).max(1))} else {((on_screen(w) + dw + 2*ui.padding).max(1), (on_screen(h) + dh + 2*ui.padding).max(1))};
             ui.viewport.set_destination(ui.destination.0, ui.destination.1);
         }
         self.refresh(); // sets the dirty flag; one coalesced present per loop
