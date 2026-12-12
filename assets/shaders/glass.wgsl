@@ -270,7 +270,7 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
-// Preserve the original analytic magnifier at rest. Only the 50 ms
+// Preserve the original analytic magnifier at rest. Only the 100 ms
 // header transition samples a compact Gaussian-like 5x5 kernel.
 fn magnifier_mask(ip:vec2<f32>)->f32{
     let ring=abs(length(ip)-6.5)-1.1;

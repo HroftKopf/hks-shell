@@ -11,7 +11,7 @@ pub fn debug_phase()->Option<f32>{
     std::env::var("HKS_MODE_DEBUG_PHASE").ok()?.parse::<f32>().ok().filter(|v|v.is_finite()).map(|v|v.clamp(0.0,1.0))
 }
 pub const BLUR_LEVELS:u8=6;
-pub const SCOPE_ICON_DURATION:f32=0.050;
+pub const SCOPE_ICON_DURATION:f32=0.100;
 
 /// Independent header-symbol blend. Four weights include All (magnifier).
 /// Retarget from the last rendered state instead of restarting an outgoing
@@ -57,10 +57,10 @@ mod scope_icon_blend_tests{
         let mut b=ScopeIconBlend::default();
         b.retarget(1,now);
         assert_eq!(b.weights,[1.0,0.0,0.0,0.0]);
-        assert!(b.tick(now+Duration::from_millis(25)));
+        assert!(b.tick(now+Duration::from_millis(50)));
         assert!(b.weights[0]>0.49 && b.weights[0]<0.51);
         assert!(b.weights[1]>0.49 && b.weights[1]<0.51);
-        b.tick(now+Duration::from_millis(50));
+        b.tick(now+Duration::from_millis(100));
         assert_eq!(b.weights,[0.0,1.0,0.0,0.0]);
         assert!(!b.animating());
     }
@@ -68,16 +68,16 @@ mod scope_icon_blend_tests{
         let now=Instant::now();
         let mut b=ScopeIconBlend::default();
         b.retarget(1,now);
-        let mid=now+Duration::from_millis(20);
+        let mid=now+Duration::from_millis(40);
         b.tick(mid);
         let before=b.weights;
         b.retarget(3,mid);
         assert_eq!(before,b.weights);
         b.tick(mid);
         assert_eq!(before,b.weights);
-        b.tick(mid+Duration::from_millis(25));
-        assert!((b.weights.iter().sum::<f32>()-1.0).abs()<0.00001);
         b.tick(mid+Duration::from_millis(50));
+        assert!((b.weights.iter().sum::<f32>()-1.0).abs()<0.00001);
+        b.tick(mid+Duration::from_millis(100));
         assert_eq!(b.weights,[0.0,0.0,0.0,1.0]);
         assert!(!b.animating());
     }
