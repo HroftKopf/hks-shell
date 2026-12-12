@@ -40,6 +40,7 @@ struct Uniforms {
     palette: array<vec4<f32>,5>,
     inline_hint: vec4<f32>,
     merge: vec4<f32>,
+    interaction: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -542,7 +543,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let thumb_c = vec2<f32>(sb_x, u.scrollbar_top + u.scrollbar_height * 0.5);
         let thumb_d = sd_control(p-thumb_c,7u);
         let thumb_cov = (1.0 - smootherstep(-0.75, 0.75, thumb_d)) * coverage * result_clip;
-        rgb = mix(rgb, u.palette[1].rgb, thumb_cov * 0.5);
+        let thumb_strength=mix(0.5,0.65,clamp(u.interaction.x,0.0,1.0));
+        rgb = mix(rgb, u.palette[1].rgb, thumb_cov * thumb_strength);
         a = max(a, thumb_cov * 0.5);
     }
 

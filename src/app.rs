@@ -1373,7 +1373,15 @@ impl App {
         }
     }
 
+    fn update_scrollbar_hover(&mut self,pos:Option<(f32,f32)>){
+        let hover=pos.is_some_and(|(x,y)|self.scrollbar_drag.is_some() || self.over_scrollbar(x,y));
+        if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){
+            if r.set_scrollbar_hover(hover){self.dirty=true;}
+        }
+    }
+
     fn update_cursor(&mut self, dx: f32, dy: f32) {
+        self.update_scrollbar_hover(Some((dx,dy)));
         self.update_mode_hover(Some((dx,dy)));
         let want_pointer = self.point_is_clickable(dx, dy);
         if want_pointer == self.cursor_is_pointer {
@@ -2536,6 +2544,7 @@ impl PointerHandler for App {
                     let (dx,dy) = self.panel_position(event.position.0,event.position.1);
                     if self.scrollbar_drag.is_some(){
                         self.drag_scrollbar(dy);
+                        self.update_scrollbar_hover(Some((dx,dy)));
                         continue;
                     }
                     self.update_copy_hover(Some((dx, dy)));
@@ -2544,6 +2553,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.scrollbar_drag=None;
+                    self.update_scrollbar_hover(None);
                     self.update_mode_hover(None);
                     self.update_copy_hover(None);
                     self.cursor_is_pointer = false;

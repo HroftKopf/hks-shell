@@ -237,6 +237,7 @@ struct Uniforms {
     palette: [[f32;4];5],
     inline_hint: [f32;4],
     merge: [f32;4],
+    interaction: [f32;4], // x = scrollbar hover/drag
 }
 
 // Portable minimum uniform binding limit (16 KiB).
@@ -335,6 +336,7 @@ impl Uniforms {
             palette: params.palette.uniforms(),
             inline_hint:[0.0;4],
             merge:[0.0;4],
+            interaction:[0.0;4],
         }
     }
 }
@@ -434,6 +436,7 @@ pub struct Renderer {
     caret_alpha: f32,
     scrollbar_top: f32,
     scrollbar_height: f32,
+    scrollbar_hover: bool,
     /// Results scrolled up by this many logical px (smooth mouse scroll).
     scroll_offset: f32,
 
@@ -829,6 +832,7 @@ impl Renderer {
             caret_alpha: 1.0,
             scrollbar_top: 0.0,
             scrollbar_height: 0.0,
+            scrollbar_hover: false,
             scroll_offset: 0.0,
 
             font_system,
@@ -1452,6 +1456,7 @@ impl Renderer {
                 mode_selector::center(w,1.0,2),mode_selector::radius_x(w,1.0,0)];
         }
         uniforms.inline_hint=self.inline_hint_layout();
+        uniforms.interaction[0]=if self.scrollbar_hover {1.0}else{0.0};
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
@@ -1658,8 +1663,18 @@ impl Renderer {
     pub fn set_scrollbar(&mut self, top: f32, height: f32, track_top: f32) {
         self.scrollbar_top = top;
         self.scrollbar_height = height;
+        if height<=0.0 {self.scrollbar_hover=false;}
         self.sb_track_top = track_top;
         self.write_uniforms();
+    }
+
+    /// Hover affects only the existing analytic thumb, never glyphs or layout.
+    pub fn set_scrollbar_hover(&mut self,hover:bool)->bool{
+        let hover=hover && self.scrollbar_height>0.0;
+        if self.scrollbar_hover==hover{return false;}
+        self.scrollbar_hover=hover;
+        self.write_uniforms();
+        true
     }
 
     /// Set the highlighted row's top edge (logical px, already scroll-adjusted
@@ -1720,7 +1735,7 @@ impl Renderer {
         self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-0.9;
         self.inline_hint_key=None;
         self.inline_hint_calculator=false;
-        self.copy_hover=0.0;self.hover_top=0.0;
+        self.copy_hover=0.0;self.hover_top=0.0;self.scrollbar_hover=false;
         self.rebuild_panel_curve();self.rebuild_mode_glyphs();self.write_uniforms();
         {let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&self.device,&self.config);}
         self.surface=Some(surface);
