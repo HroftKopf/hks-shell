@@ -151,6 +151,32 @@ fn cap_field(x:f32,c:f32,extent:f32,r:f32,left:bool)->f32{
         [r,r,r*0.24,0.0]);
     y*y
 }
+// The search field is the other half of the liquid separation: only
+// its right end is pulled towards the emerging chain. Keep the left
+// cap and the 54px straight section intact. At rest use the exact
+// original capsule, so there is no permanent shape change.
+fn search_field(x:f32,w:f32,p:f32)->f32{
+    let pull=smooth(0.13,0.36,p)*(1.0-smooth(0.48,0.76,p));
+    if pull<=0.0{return capsule(x,w);}
+    let shoulder=w-27.0-6.0*pull;
+    if x<=shoulder{return capsule(x,w);}
+    let extent=27.0+10.0*pull;
+    let q=x-shoulder;
+    let round=729.0*(1.0-(q/extent).powi(2));
+    // Horizontal tangent at the shoulder and vertical tangent at the
+    // nose. Continue the signed squared-height field with its limiting
+    // slope outside the nose, rather than introducing a hard clip.
+    let control=0.52;
+    let tip_y=27.0*0.36;
+    let pointed=if q>=extent{
+        -3.0*tip_y*tip_y/(extent*(1.0-control))*(q-extent)
+    }else{
+        let y=bezier_height(q,[0.0,extent*control,extent,extent],
+            [27.0,27.0,tip_y,0.0]);
+        y*y
+    };
+    round+(pointed-round)*pull
+}
 fn shoulder(x:f32,a:f32,b:f32,ra:f32,rb:f32,valley:f32)->f32{
     let mid=a+(b-a)*0.47;
     let (l,r,y0,y1)=if x<=mid {(a,mid,ra,valley)}else{(mid,b,valley,rb)};
@@ -199,7 +225,7 @@ pub fn profile(w:f32,p:f32)->PackedProfile {
     for (j,v) in raw.iter_mut().enumerate(){
         let x=j as f32*step-PAD;
         let chain=chain_field(x,cs,ry,rx,p);
-        let mut h=smax(capsule(x,width),chain,link);
+        let mut h=smax(search_field(x,width,p),chain,link);
         // Smooth upper saturation, identical to V14. No hard Y intersection.
         if h>675.0 {
             let q=((h-675.0)/54.0).clamp(0.0,1.0);
@@ -276,6 +302,23 @@ mod tests{
         }
         let f=profile(w,1.0);
         for x in [460.0,522.0] {assert!(sample(&f,w,x)<0.0);}
+    }
+    #[test] fn search_cap_pulls_toward_chain_and_recovers(){
+        let w=394.0;
+        for x in [-2.0,0.0,20.0,100.0,w-27.0,w,w+4.0]{
+            assert_eq!(search_field(x,w,0.0),capsule(x,w));
+            assert_eq!(search_field(x,w,1.0),capsule(x,w));
+        }
+        let p=0.45;
+        assert_eq!(search_field(100.0,w,p),729.0);
+        assert!(search_field(w+2.0,w,p)>0.0);
+        assert!(search_field(w+5.0,w,p)<0.0);
+        // Keep the tip rounded, but pull the shoulder inward.
+        assert!(search_field(w-18.0,w,p)<capsule(w-18.0,w));
+        for j in 0..=200{
+            let x=w-50.0+j as f32*0.3;
+            assert!(search_field(x,w,p)<=729.001);
+        }
     }
     #[test] fn bezier_chain_has_shallow_valleys(){
         let w=580.0;
