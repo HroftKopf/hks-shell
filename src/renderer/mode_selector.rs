@@ -113,7 +113,9 @@ pub fn distance(curve:&Curve,w:f32,x:f32,y:f32,p:f32)->f32 {
     let mut d=panel_distance(curve,main_width(w,p),HEIGHT,x,y);
     for i in 0..3 {d=union(d,(x-center(w,p,i)).hypot(y-HEIGHT*0.5)-radius(w,p,i),neck(w,p,i));}
     let mix=smooth(0.0,0.22,p);
-    old+(d-old)*mix
+    // Intersect the liquid silhouette with the original 54px height.
+    // Smooth union can otherwise inflate the necks vertically.
+    (old+(d-old)*mix).max((y-HEIGHT*0.5).abs()-HEIGHT*0.5)
 }
 /// Conservative surface-local pixel mask; run-length rows permit multiple
 /// disjoint intervals as the necks break. No transparent gap is clickable.
@@ -192,6 +194,18 @@ mod tests {
         assert!(distance(&c,w,between(p,1),27.0,p)<0.0);
         let p=0.76;
         assert!(distance(&c,w,between(p,1),27.0,p)>0.0);
+    }
+    #[test] fn liquid_never_exceeds_search_row_height() {
+        let c=Curve::for_height(1.0,27.0,HEIGHT);
+        for frame in 0..=100 {
+            let p=frame as f32/100.0;
+            for x in (0..=600).step_by(2) {
+                for y in [-4.0,-0.01,HEIGHT+0.01,HEIGHT+4.0] {
+                    assert!(distance(&c,580.0,x as f32,y,p)>0.0,
+                            "frame={frame} x={x} y={y}");
+                }
+            }
+        }
     }
     #[test] fn optimized_mask_matches_exhaustive_samples() {
         let c=Curve::for_height(1.0,27.0,HEIGHT);

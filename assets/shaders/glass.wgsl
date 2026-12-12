@@ -220,7 +220,9 @@ fn launcher_distance(p:vec2<f32>)->f32 {
         let cx=mode_center(res.x,t,i);
         d=liquid_union(d,length(p-vec2<f32>(cx,27.0))-mode_radius(unit,t,i),mode_neck(unit,t,i));
     }
-    return mix(old,d,smoothstep(0.0,0.22,t));
+    // Keep the material inside the original search-row height, while
+    // retaining independent horizontal trajectories and the exterior shadow.
+    return max(mix(old,d,smoothstep(0.0,0.22,t)),abs(p.y-27.0)-27.0);
 }
 
 // Gaussian-smoothed step: the exact convolution of a straight silhouette edge
