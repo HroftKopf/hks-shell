@@ -886,7 +886,9 @@ impl Renderer {
                 left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
                 width:size,height:size,color:Some(Palette::color(
                     if self.mode_hover==Some(i) && p>=1.0 && !self.mode_merging {[133,143,148]}else{self.params.palette.symbol},255)),
-                snap_to_physical_pixel:p>=1.0,metadata:0,
+                // The merge centers are stationary. Do not switch to a
+                // fractional glyph origin when the closing clock starts.
+                snap_to_physical_pixel:p>=1.0 || self.mode_merging,metadata:0,
             });
         }
     }

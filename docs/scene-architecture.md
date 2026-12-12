@@ -536,3 +536,9 @@ geometry drives the glass outline and compositor blur region. Results begin
 their stagger reveal after 260 ms. The body height grows over 310 ms,
 with zero endpoint velocity in both axes. Early interruption of the compact
 morph retains the existing compact-close path. Native validation is pending.
+
+The chooser-to-list transition promotes a normal blur-enabled surface to the
+fixed backing canvas once before the height tween, retaining that canvas until
+close. This avoids repeated Wayland configure/swapchain changes during absorption
+and keeps stationary mode symbols pixel-snapped. Other opens still use their
+existing canvas policy. No transition duration or shape track is changed.

@@ -1666,17 +1666,33 @@ impl App {
         if self.ui.is_none() {
             return;
         }
-        if let Some(ui)=self.ui.as_mut() && let Some(capacity)=ui.canvas_height && target.ceil() as i32>capacity {
-            // Grow the allocation once before the tween, not at every step.
-            let capacity=crate::renderer::scale::canvas_height(target.ceil() as i32);
-            ui.canvas_height=Some(capacity);
-            let (w,h)=(on_screen(ui.surface_width)+2*ui.padding,on_screen(capacity)+2*ui.padding);
-            ui.destination=(w,h);
-            ui.layer_surface.set_size(w as u32,h as u32);
-            ui.layer_surface.commit();
-            if let Some(r)=ui.renderer.as_mut(){r.set_canvas_height(capacity as u32);}
-            ui.viewport.set_destination(w,h);
-            ui.blur_key=None;
+        // The merge has stationary droplets while the body changes height.
+        // On fractional outputs a per-frame surface resize changes the raster
+        // ratio and asynchronous configure can stretch the old buffer. Promote
+        // to the existing fixed-canvas path once, before the first merge frame.
+        // Keep it for this open session; demoting mid-animation would rescale
+        // the surface again. Require the blur protocol which supplies the
+        // matching input region for the unused transparent canvas.
+        let promote=self.mode_merging && target>BAR_H;
+        if let Some(ui)=self.ui.as_mut() {
+            let required=target.ceil() as i32;
+            let grow=ui.canvas_height.is_some_and(|capacity|required>capacity);
+            let enable=promote && ui.canvas_height.is_none() && ui.background_effect.is_some();
+            if grow || enable {
+                let capacity=crate::renderer::scale::canvas_height(required.max(ui.surface_height));
+                ui.canvas_height=Some(capacity);
+                let (w,h)=(on_screen(ui.surface_width)+2*ui.padding,on_screen(capacity)+2*ui.padding);
+                ui.destination=(w,h);
+                self.last_commit_wh=(w,h);
+                ui.layer_surface.set_size(w as u32,h as u32);
+                ui.layer_surface.commit();
+                if let Some(r)=ui.renderer.as_mut(){
+                    r.set_canvas_height(capacity as u32);
+                    r.set_visual_height(self.panel_h);
+                }
+                ui.viewport.set_destination(w,h);
+                ui.blur_key=None;
+            }
         }
         if (target - self.panel_to).abs() > 0.5 {
             self.panel_from = self.panel_h;
