@@ -341,10 +341,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), border * 0.35);
         a = max(a, border * 0.35);
 
-        // Copy button on the right (replaces the "↵ open" hint). A subtle rounded
-        // square with the classic two-offset-sheets copy glyph. The whole calc row
-        // already copies on click, so this is just its visible affordance — the
-        // existing row hit-test handles the click, no separate region needed.
+        // Copy button background on the right (replaces the "↵ open" hint).
+        // The whole calc row already copies on click; the existing hit-test
+        // handles the click, no separate region needed.
         let bc = vec2<f32>(res.x - 34.0, top + 28.5); // stays by the first line
         let bd = length(p - bc) - 13.0; // circular button
         // Brighten on hover (misc.w = copy-button hover, 0 or 1).
@@ -352,17 +351,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let bbg = (1.0 - smootherstep(-0.75, 0.75, bd)) * coverage * clip;
         rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), bbg * bg_str);
         a = max(a, bbg * (bg_str + 0.06));
-        let sq = vec2<f32>(4.0, 5.0);
-        let back_d = sd_squircle(p - bc - vec2<f32>(2.3, -2.3), sq, 1.6, 0.0);
-        let front_d = sd_squircle(p - bc - vec2<f32>(-2.3, 2.3), sq, 1.6, 0.0);
-        let back_ring = abs(back_d) - 1.0;
-        let front_ring = abs(front_d) - 1.0;
-        // The front sheet occludes the back one where they overlap.
-        let back_vis = (1.0 - smootherstep(-0.6, 0.6, back_ring)) * step(0.0, front_d);
-        let front_vis = 1.0 - smootherstep(-0.6, 0.6, front_ring);
-        let glyph = max(back_vis, front_vis) * coverage * clip;
-        rgb = mix(rgb, vec3<f32>(1.0, 1.0, 1.0), glyph * 0.9);
-        a = max(a, glyph * 0.95);
+        // The shared copy SVG is painted by the retained Glyphon batch.
     }
 
     // Rounded tile behind each result icon (34px, radius 10; column center 37).

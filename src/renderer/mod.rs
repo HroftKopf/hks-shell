@@ -72,7 +72,7 @@ const MODE_ICONS: [&str; MODE_COUNT] = [
     "filetype:mode-all",
     "filetype:mode-apps",
     "filetype:mode-files",
-    "filetype:mode-clip",
+    icons::COPY_ICON,
 ];
 
 /// Logical px -> physical (buffer) px at the given output scale. The buffer is
@@ -1298,7 +1298,9 @@ impl Renderer {
     /// to hide it. Drawn as a thin rule like the search-row divider.
     pub fn set_separator(&mut self, top: Option<f32>, hide_bar_divider: bool) {
         self.separator_top = top.unwrap_or(0.0);
-        self.hide_bar_divider = if hide_bar_divider { 1.0 } else { 0.0 };
+        let next = if hide_bar_divider { 1.0 } else { 0.0 };
+        if self.hide_bar_divider != next { self.glyphs_dirty = true; }
+        self.hide_bar_divider = next;
         self.write_uniforms();
     }
 
@@ -1533,6 +1535,21 @@ impl Renderer {
                 height: self.panel_px.1,
             },
         );
+        // Use the same embedded two-document SVG for the Clipboard scope and
+        // copy actions. Position it at the shader's existing calculator button
+        // center; keep the button background, hover and hit testing unchanged.
+        let copy_glyph = if self.has_answer && self.hide_bar_divider > 0.5 {
+            self.icon_id(icons::COPY_ICON).map(|base| {
+                let size = 19.5;
+                CustomGlyph {
+                    id: IconCache::compose(base, self.presentation.opacity),
+                    left: self.context.logical.0 as f32 - 34.0 - size * 0.5,
+                    top: RESULTS_TOP + 28.5 - self.scroll_offset - size * 0.5,
+                    width: size, height: size, color: None,
+                    snap_to_physical_pixel: true, metadata: 0,
+                }
+            })
+        } else { None };
         let icon_cache = self.icon_cache.borrow();
         // Results use the same inset viewport as the shader. Keep the final
         // nine logical pixels free of glyphs, icons and scrolled row highlights.
@@ -1721,6 +1738,20 @@ impl Renderer {
                             },
                             default_color: fade(TextColor::rgba(255, 255, 255, 255)),
                         }));
+                        // Copy glyph is part of the existing glyph batch.
+                    if let Some(ref glyph) = copy_glyph {
+                        areas.push(GlyphCommand::Icon(IconLayer {
+                            buffer: &self.icon_anchor,
+                            left: 0.0, top: 0.0,
+                            scale: self.render_scale,
+                            bounds: TextBounds {
+                                left: clip_left, top: clip_top,
+                                right: clip_right, bottom: clip_bottom,
+                            },
+                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                            glyphs: std::slice::from_ref(glyph),
+                        }));
+                    }
                         // Row icons (custom glyphs), anchored at (0,0) so the glyph
                         // positions set in set_results() are absolute; top-clipped.
                     areas.push(GlyphCommand::Icon(IconLayer {

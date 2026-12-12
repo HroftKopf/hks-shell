@@ -172,6 +172,8 @@ impl IconCache {
 
 /// Bundled file-type icons (embedded so they never depend on an installed icon
 /// theme). Keyed by the suffix after `filetype:` (see `search::files`).
+pub(crate) const COPY_ICON: &str = "filetype:copy";
+
 const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     (
         "document",
@@ -223,6 +225,10 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     ),
     (
         "mode-clip",
+        include_bytes!("../../assets/icons/modes/clip.svg"),
+    ),
+    (
+        "copy",
         include_bytes!("../../assets/icons/modes/clip.svg"),
     ),
 ];
