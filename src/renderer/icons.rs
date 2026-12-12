@@ -140,6 +140,16 @@ impl IconCache {
         Some(data)
     }
 
+    // Monochrome UI symbols use the mask atlas, with one independent tint
+    // and no color-atlas premultiplication fringe.
+    fn is_ui_symbol(&self, base:u16)->bool {
+        if let Some(IconSource::ModeBlur{base:parent,..})=self.sources.get(base as usize){
+            return self.is_ui_symbol(*parent);
+        }
+        ["filetype:mode-apps","filetype:mode-files","filetype:mode-clip",COPY_ICON]
+            .iter().any(|name|self.ids.get(*name).copied().flatten()==Some(base))
+    }
+
     /// Rasterize (or return a cached bitmap for) the requested glyph+size. The
     /// glyph id encodes `base * ALPHA_BUCKETS + opacity_bucket`; the opaque
     /// bucket returns the full bitmap, others a cheaply scaled (premultiplied) copy.
@@ -152,6 +162,13 @@ impl IconCache {
         let base = raw / ALPHA_BUCKETS;
         let bucket = raw % ALPHA_BUCKETS;
         let full = self.full_bitmap(base, w, h)?;
+        if self.is_ui_symbol(base) {
+            let opacity=bucket as f32/(ALPHA_BUCKETS-1) as f32;
+            return Some(RasterizedCustomGlyph {
+                data: full.chunks_exact(4).map(|p|(p[3] as f32*opacity).round() as u8).collect(),
+                content_type: ContentType::Mask,
+            });
+        }
         if bucket >= ALPHA_BUCKETS - 1 {
             return Some(RasterizedCustomGlyph {
                 data: full,
@@ -357,6 +374,18 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod mode_blur_tests {
     use super::*;
+    #[test]
+    fn ui_symbols_and_blur_variants_are_masks() {
+        let mut c=IconCache::default();
+        for name in ["filetype:mode-apps","filetype:mode-files","filetype:mode-clip",COPY_ICON]{
+            let id=c.id(name).unwrap();
+            assert!(c.is_ui_symbol(id));
+            let blur=c.mode_blur_id(id,3).unwrap();
+            assert!(c.is_ui_symbol(blur));
+        }
+        let other=c.id("filetype:document").unwrap();
+        assert!(!c.is_ui_symbol(other));
+    }
     #[test]
     fn blur_variant_is_cached_and_softens_alpha() {
         let mut c=IconCache::default();

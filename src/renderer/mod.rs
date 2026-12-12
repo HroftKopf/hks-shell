@@ -794,7 +794,7 @@ impl Renderer {
             self.mode_glyphs.push(CustomGlyph {
                 id:IconCache::compose(blurred.unwrap_or(base),alpha),
                 left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
-                width:size,height:size,color:None,
+                width:size,height:size,color:Some(TextColor::rgba(235,235,237,255)),
                 snap_to_physical_pixel:p>=1.0,metadata:0,
             });
         }
@@ -908,7 +908,7 @@ impl Renderer {
         let previous=(self.text_color,self.input_scroll,self.query_line_w);
         // White content over the darkened backdrop.
         self.text_color = if placeholder {
-            TextColor::rgba(255, 255, 255, 180)
+            TextColor::rgba(255, 255, 255, 215)
         } else {
             TextColor::rgba(255, 255, 255, 255)
         };
@@ -916,7 +916,7 @@ impl Renderer {
             self.glyphs_dirty=true;
             self.text_buffer.set_text(
                 text,
-                &Attrs::new().family(Family::Name("Inter")),
+                &Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),
                 Shaping::Advanced,
                 None,
             );
@@ -970,7 +970,7 @@ impl Renderer {
         self.ghost_shape_key=Some(tail.to_owned());self.glyphs_dirty=true;
         self.ghost_buffer.set_text(
             tail,
-            &Attrs::new().family(Family::Name("Inter")),
+            &Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),
             Shaping::Advanced,
             None,
         );
@@ -1568,7 +1568,7 @@ impl Renderer {
                     id: IconCache::compose(base, self.presentation.opacity),
                     left: self.context.logical.0 as f32 - 34.0 - size * 0.5,
                     top: RESULTS_TOP + 28.5 - self.scroll_offset - size * 0.5,
-                    width: size, height: size, color: None,
+                    width: size, height: size, color: Some(TextColor::rgba(235,235,237,255)),
                     snap_to_physical_pixel: true, metadata: 0,
                 }
             })
@@ -1624,21 +1624,7 @@ impl Renderer {
                         TextColor::rgba(c.r(), c.g(), c.b(), (c.a() as f32 * cf) as u8)
                     };
                     let mut areas = GlyphBatch::new();
-                        // Soft drop shadow: same text, dark, offset down.
-                    areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.text_buffer,
-                            left: q_left,
-                            top: reference_px(TEXT_TOP + 1.5),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: q_bounds_left,
-                                top: 0,
-                                right: input_right,
-                                bottom: self.panel_px.1 as i32,
-                            },
-                            default_color: fade(TextColor::rgba(0, 0, 0, 90)),
-                        }));
-                        // Main text on top.
+                        // Single clean search glyph layer.
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.text_buffer,
                             left: q_left,

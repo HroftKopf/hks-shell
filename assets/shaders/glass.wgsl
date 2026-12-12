@@ -278,8 +278,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Magnifier icon on the left (centered at x=28, row center y=27.0).
     let icon_center = vec2<f32>(28.0, 26.0);
     let ip = p - icon_center;
-    let ring = abs(length(ip) - 6.5) - 1.3;
-    let handle = sd_segment(ip, vec2<f32>(4.6, 4.6), vec2<f32>(9.3, 9.3)) - 1.3;
+    let ring = abs(length(ip) - 6.5) - 1.5;
+    let handle = sd_segment(ip, vec2<f32>(4.6, 4.6), vec2<f32>(9.3, 9.3)) - 1.5;
     let icon_d = min(ring, handle);
     let icon_cov = (1.0 - smootherstep(-0.75, 0.75, icon_d)) * coverage;
     rgb = mix(rgb, vec3<f32>(0.9, 0.9, 0.93), icon_cov);
