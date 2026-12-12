@@ -61,10 +61,10 @@ fn smootherstep(a: f32, b: f32, x: f32) -> f32 {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
-// Per-row stagger-reveal opacity (matches renderer::reveal_alpha). Row `row`
-// fades in `0.0225` s after the one above it, over `0.08` s.
+// Shared list reveal, synchronized with the 190 ms panel expansion.
+// Keep the row argument for the existing analytic paint call sites.
 fn reveal_a(row: f32) -> f32 {
-    return smootherstep(0.0, 0.08, u.anim.x - row * 0.0225);
+    return smootherstep(0.0, 0.19, u.anim.x);
 }
 
 // Circular fallback for zero smoothing or circles with no flat edges.

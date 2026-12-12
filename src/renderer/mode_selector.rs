@@ -10,7 +10,7 @@ pub fn merge_height(t:f32,list_height:f32)->f32{
     HEIGHT+(list_height-HEIGHT)*smooth(0.0,MERGE_HEIGHT_DURATION/MERGE_DURATION,t)
 }
 pub fn merge_list_alpha(t:f32)->f32{
-    smooth(0.65,1.0,t)
+    smooth(0.0,1.0,t)
 }
 // Opt-in diagnostic only: freeze the morph at a reproducible phase.
 pub fn debug_phase()->Option<f32>{
@@ -309,6 +309,8 @@ mod merge_tests{
         assert_eq!(merge_height(1.0,567.0),567.0);
         assert_eq!(merge_list_alpha(0.0),0.0);
         assert_eq!(merge_list_alpha(1.0),1.0);
+        assert!(merge_list_alpha(0.25)>0.0);
+        assert!((merge_list_alpha(0.5)-0.5).abs()<0.00001);
         let mut last=(HEIGHT,0.0);
         for i in 0..=100{
             let t=i as f32/100.0;

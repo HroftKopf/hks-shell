@@ -534,7 +534,11 @@ expands in width and height concurrently, absorbs the three lobes with a
 smooth union, and fades their blurred symbols early. Shared CPU/WGSL
 geometry drives the glass outline and compositor blur region. The same
 phase drives both directions: the body height grows over 240 ms and
-result content fades in over the final 35% of the 270 ms transition.
+result content fades in over the full 270 ms transition, with a temporary
+3 logical-pixel glyph blur that resolves as opacity increases. Ordinary
+compact-to-list expansion uses the same visual treatment over 190 ms.
+Only result glyphs are isolated during blur; the neutral path retains the
+single glyph batch and releases the temporary target.
 Tab from a list reverses all tracks simultaneously, and retargeting
 during a merge preserves the current phase, rows and height endpoint.
 Ordinary compact morphs retain their existing paths. Native validation

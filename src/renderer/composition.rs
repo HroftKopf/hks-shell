@@ -139,6 +139,12 @@ pub(super) struct RootEffect {
 }
 impl RootEffect {
     pub fn new(device:&wgpu::Device,format:wgpu::TextureFormat)->Self {
+        Self::with_blend(device,format,None)
+    }
+    pub fn new_overlay(device:&wgpu::Device,format:wgpu::TextureFormat)->Self {
+        Self::with_blend(device,format,Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
+    }
+    fn with_blend(device:&wgpu::Device,format:wgpu::TextureFormat,blend:Option<wgpu::BlendState>)->Self {
         let transition_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("launcher transition"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/transition.wgsl").into()),
@@ -147,7 +153,7 @@ impl RootEffect {
             label: Some("launcher transition"),
             layout: None,
             vertex: wgpu::VertexState { module: &transition_shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &transition_shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
+            fragment: Some(wgpu::FragmentState { module: &transition_shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
             primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
         });
         let transition_uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -175,6 +181,26 @@ impl RootEffect {
             self.target=Some(target);self.binding=Some(binding);self.key=Some((format,size));
         }
         self.target.as_ref().map(|t|t.texture.create_view(&Default::default()))
+    }
+    /// Composite only the isolated result glyphs over existing glass. The
+    /// disjoint clip bands prevent blurred pixels spilling into the header
+    /// or beyond the rounded result outline.
+    pub fn encode_overlay(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,destination:&wgpu::TextureView,blur:f32,scale:f32,size:(u32,u32),pad:u32,bands:&[[i32;4]]) {
+        let Some(binding)=self.binding.as_ref() else {return;};
+        if bands.is_empty(){return;}
+        let uniform=[1.0,1.0,1.0,blur*scale,0.0,0.0,size.0 as f32,size.1 as f32];
+        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&uniform));
+        let mut pass=begin_color_pass(encoder,destination,wgpu::LoadOp::Load,"result glyph blur composite");
+        pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,binding,&[]);
+        for &[l,t,r,b] in bands {
+            let x=(pad+l.max(0) as u32).min(size.0);
+            let y=(pad+t.max(0) as u32).min(size.1);
+            let right=(pad+r.max(0) as u32).min(size.0);
+            let bottom=(pad+b.max(0) as u32).min(size.1);
+            if right>x && bottom>y {
+                pass.set_scissor_rect(x,y,right-x,bottom-y);pass.draw(0..3,0..1);
+            }
+        }
     }
     pub fn encode(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,destination:&wgpu::TextureView,pose:[f32;4],scale:f32,center:[f32;2],size:(u32,u32),paint_bottom:Option<u32>) {
         let Some(binding)=self.binding.as_ref() else {return;};

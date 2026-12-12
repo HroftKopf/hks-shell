@@ -116,17 +116,15 @@ const ICON_LEFT: f32 = 20.0; // icon tile left
 const ICON_SIZE: f32 = 34.0; // app icon tile
 const ICON_INNER: f32 = 27.0; // app icon inside the tile
 
-// Stagger-reveal of the results list: each row fades in `REVEAL_STAGGER` s after
-// the one above it, over `REVEAL_FADE` s. Kept in sync with the shader (tiles)
-// and app.rs (animation duration). `REVEAL_IDLE` = "not animating" (all opaque).
-const REVEAL_STAGGER: f32 = 0.0225;
-const REVEAL_FADE: f32 = 0.08;
+// Result content fades together with the growing panel; clipping reveals
+// each row as the body reaches it. Kept in sync with glass.wgsl.
+pub(crate) const REVEAL_FADE: f32 = 0.19;
 pub const REVEAL_IDLE: f32 = 1.0e6;
 
 /// Per-row reveal opacity at reveal time `t` (seconds since the list appeared),
 /// matching the shader's `reveal_a`. `t == REVEAL_IDLE` => fully opaque.
-fn reveal_alpha(t: f32, row: usize) -> f32 {
-    let x = ((t - row as f32 * REVEAL_STAGGER) / REVEAL_FADE).clamp(0.0, 1.0);
+fn reveal_alpha(t: f32, _row: usize) -> f32 {
+    let x = (t / REVEAL_FADE).clamp(0.0, 1.0);
     x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
 }
 
@@ -350,6 +348,7 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     root_effect: composition::RootEffect,
+    result_effect: composition::RootEffect,
     gpu_profile: Option<gpu_profile::GpuProfile>,
     transition_pose: [f32; 4],
     uniform_buffer: wgpu::Buffer,
@@ -446,6 +445,7 @@ pub struct Renderer {
     viewport: Viewport,
     text_atlas: TextAtlas,
     text_renderer: TextRenderer,
+    result_renderer: TextRenderer,
     text_buffer: Buffer,
     /// Completion suffix, shaped at the same size and weight as the query.
     ghost_buffer: Buffer,
@@ -619,6 +619,7 @@ impl Renderer {
             wgpu::MultisampleState::default(),
             None,
         );
+        let result_renderer = TextRenderer::new(&mut text_atlas,&device,wgpu::MultisampleState::default(),None);
         let mut text_buffer = Buffer::new(&mut font_system, Metrics::new(FONT_SIZE, LINE_HEIGHT));
         text_buffer.set_size(Some(width as f32), Some(height as f32));
         // The search input stays on a single line — long queries scroll
@@ -782,6 +783,7 @@ impl Renderer {
         });
 
         let root_effect = composition::RootEffect::new(&device,format);
+        let result_effect = composition::RootEffect::new_overlay(&device,format);
         let gpu_profile=gpu_profile::GpuProfile::new(&device,&queue);
         let mut renderer = Self {
             surface:if attach {Some(surface)}else{None},
@@ -790,7 +792,7 @@ impl Renderer {
             queue,
             config,
             pipeline,
-            root_effect, gpu_profile, transition_pose: [1.0,1.0,1.0,0.0],
+            root_effect, result_effect, gpu_profile, transition_pose: [1.0,1.0,1.0,0.0],
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(canvas_height.is_some()),
             row_shape_key:None,hint_shape_key:None,input_shape_key:None,chip_shape_key:None,
@@ -841,6 +843,7 @@ impl Renderer {
             viewport,
             text_atlas,
             text_renderer,
+            result_renderer,
             text_buffer,
             ghost_buffer,
             query_line_w: 0.0,
@@ -1723,6 +1726,7 @@ impl Renderer {
     pub fn detach_surface(&mut self) {
         self.surface.take();
         self.root_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),[1.0,1.0,1.0,0.0]);
+        self.result_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),[1.0,1.0,1.0,0.0]);
         self.destination=None;
     }
 
@@ -1797,9 +1801,13 @@ impl Renderer {
 
         let source_view=self.root_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),self.transition_pose);
 
+        let result_alpha=self.row_alpha(0);
+        let result_blur=if result_alpha>0.0 && result_alpha<1.0 {3.0*(1.0-result_alpha)}else{0.0};
+        let result_view=self.result_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),[1.0,1.0,1.0,result_blur]);
+        let mut result_clip_bands=Vec::new();
         let glyphs=crate::perf::span(crate::perf::Stage::Glyphs);
-        // Prepare text for this frame.
-        if self.glyphs_dirty {
+        // During blur, prepare both batches and the matching contour each frame.
+        if self.glyphs_dirty || result_view.is_some() {
         self.text_atlas.trim();
         self.viewport.update(
             &self.queue,
@@ -1815,7 +1823,7 @@ impl Renderer {
             self.icon_id(icons::COPY_ICON).map(|base| {
                 let size = 22.425;
                 CustomGlyph {
-                    id: IconCache::compose(base, self.presentation.opacity*self.merge_content_alpha()),
+                    id: IconCache::compose(base, self.presentation.opacity*self.row_alpha(0)),
                     left: self.context.logical.0 as f32 - 34.0 - size * 0.5,
                     top: RESULTS_TOP + 28.5 - self.scroll_offset - size * 0.5,
                     width: size, height: size, color: Some(Palette::color(self.params.palette.symbol,255)),
@@ -1860,14 +1868,7 @@ impl Renderer {
         };
         let merge_input_right=self.mode_input_right(self.panel_px.0 as f32/self.render_scale);
         let merge_alpha=self.merge_content_alpha();
-        self.text_renderer
-            .prepare_with_custom(
-                &self.device,
-                &self.queue,
-                &mut self.font_system,
-                &mut self.text_atlas,
-                &self.viewport,
-                {
+        let (mut header_areas,result_areas)={
                     let row_top = reference_px(RESULTS_TOP + NAME_DY) - scroll_shift;
                     let row_adv = ROW_H * self.render_scale; // physical per-row advance
                     // Each visible row gets its own fractional baseline
@@ -1905,6 +1906,7 @@ impl Renderer {
                     };
                     let palette=self.params.palette;
                     let mut areas = GlyphBatch::new();
+                    let mut result_areas = GlyphBatch::new();
                         // Single clean search glyph layer.
                     areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.text_buffer,
@@ -1984,7 +1986,7 @@ impl Renderer {
                         }));
                         // Selected row's "↵ open": brightens (140→225) and slides up
                         // to 2px right as the selection lift ramps in.
-                    areas.push(GlyphCommand::Text(TextLayer {
+                    result_areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.sel_hint_buffer,
                             left: ((-25.0 + 2.0 * self.sel_grow) * self.render_scale).round(),
                             top: aligned_top(self.selected),
@@ -2035,36 +2037,36 @@ impl Renderer {
                         }));
                     }
                         // Small "expr =" line above the answer (empty otherwise).
-                    areas.push(GlyphCommand::Text(TextLayer {
+                    result_areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.calc_expr_buffer,
                             left: reference_px(CALC_LEFT),
                             top: reference_px(RESULTS_TOP + 22.0),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: 0,
-                                top: 0,
+                                top: clip_top,
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(Palette::color(palette.secondary,(225.0*merge_alpha) as u8)),
+                            default_color: fade(Palette::color(palette.secondary,(225.0*result_alpha) as u8)),
                         }));
                         // Big calculator answer over the first row (empty otherwise).
-                    areas.push(GlyphCommand::Text(TextLayer {
+                    result_areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.answer_buffer,
                             left: reference_px(CALC_LEFT),
                             top: reference_px(calc_answer_top),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: 0,
-                                top: 0,
+                                top: clip_top,
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(Palette::color(palette.foreground,(255.0*merge_alpha) as u8)),
+                            default_color: fade(Palette::color(palette.foreground,(255.0*result_alpha) as u8)),
                         }));
                         // Copy glyph is part of the existing glyph batch.
                     if let Some(ref glyph) = copy_glyph {
-                        areas.push(GlyphCommand::Icon(IconLayer {
+                        result_areas.push(GlyphCommand::Icon(IconLayer {
                             buffer: &self.icon_anchor,
                             left: 0.0, top: 0.0,
                             scale: self.render_scale,
@@ -2078,7 +2080,7 @@ impl Renderer {
                     }
                         // Row icons (custom glyphs), anchored at (0,0) so the glyph
                         // positions set in set_results() are absolute; top-clipped.
-                    areas.push(GlyphCommand::Icon(IconLayer {
+                    result_areas.push(GlyphCommand::Icon(IconLayer {
                             buffer: &self.icon_anchor,
                             left: 0.0,
                             top: 0.0,
@@ -2104,7 +2106,7 @@ impl Renderer {
                         let detailed=self.row_shape_key.as_ref().and_then(|key|key.4.get(i))
                             .is_some_and(|s|!s.is_empty()) && self.row_count>0.0;
                         if top >= band_bot { continue; }
-                    areas.push(GlyphCommand::Text(TextLayer {
+                    result_areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.results_buffer,
                             left: reference_px(self.results_left).round(),
                             top: aligned_top(i)-if detailed {(7.5*self.render_scale).round()}else{0.0},
@@ -2118,7 +2120,7 @@ impl Renderer {
                             default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.foreground},(255.0*a) as u8),
                         }));
                     if detailed {
-                        areas.push(GlyphCommand::Text(TextLayer {
+                        result_areas.push(GlyphCommand::Text(TextLayer {
                             buffer:&self.subs_buffer,
                             left:reference_px(self.results_left).round(),
                             top:aligned_top(i)+(9.0*self.render_scale).round(),
@@ -2129,7 +2131,7 @@ impl Renderer {
                                 ((if i==self.selected {180.0}else{220.0})*a) as u8),
                         }));
                     }
-                    areas.push(GlyphCommand::Text(TextLayer {
+                    result_areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.hint_buffer,
                             left: (-25.0 * self.render_scale).round(),
                             top: aligned_top(i),
@@ -2143,12 +2145,15 @@ impl Renderer {
                             default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.secondary},(185.0*a) as u8),
                         }));
                     }
-                    areas.into_areas_with_result_clip(clip_top,&clip_bands)
-                },
-                &mut self.swash_cache,
-                |req| icon_cache.rasterize(req),
-            )
-            .expect("text prepare failed");
+                    (areas.into_areas(),result_areas.into_areas_with_result_clip(clip_top,&clip_bands))
+        };
+        if result_view.is_some(){
+            self.result_renderer.prepare_with_custom(&self.device,&self.queue,&mut self.font_system,&mut self.text_atlas,&self.viewport,result_areas,&mut self.swash_cache,|req|icon_cache.rasterize(req)).expect("result text prepare failed");
+            result_clip_bands=clip_bands;
+        }else{
+            header_areas.extend(result_areas);
+        }
+        self.text_renderer.prepare_with_custom(&self.device,&self.queue,&mut self.font_system,&mut self.text_atlas,&self.viewport,header_areas,&mut self.swash_cache,|req|icon_cache.rasterize(req)).expect("text prepare failed");
         self.glyphs_dirty=false;
         }
         drop(glyphs);
@@ -2188,6 +2193,14 @@ impl Renderer {
             }
         }
 
+        if let Some(result_view)=result_view.as_ref(){
+            {
+                let mut pass=begin_color_pass(&mut encoder,result_view,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"result glyph isolation");
+                RasterPlacement::panel(self.panel_px,self.pad_px).apply(&mut pass);
+                self.result_renderer.render(&self.text_atlas,&self.viewport,&mut pass).expect("result text render failed");
+            }
+            self.result_effect.encode_overlay(&self.queue,&mut encoder,source_view.as_ref().unwrap_or(&view),result_blur,self.render_scale,(self.config.width,self.config.height),self.pad_px,&result_clip_bands);
+        }
         if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,1);}
         if source_view.is_some() {
             if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,2);}

@@ -60,10 +60,8 @@ const INFO_END_PAD:f32=7.0;
 /// Duration of the selection-lift animation (icon/tile grow, hint slide-in).
 const SEL_GROW_DUR: f32 = 0.22;
 
-/// List stagger-reveal timing (must match renderer::REVEAL_STAGGER/FADE): each
-/// row starts `REVEAL_STAGGER` s after the one above, fading over `REVEAL_FADE`.
-const REVEAL_STAGGER: f32 = 0.0225;
-const REVEAL_FADE: f32 = 0.08;
+/// Result reveal runs alongside the ordinary 190 ms panel expansion.
+const REVEAL_FADE: f32 = crate::renderer::REVEAL_FADE;
 
 /// Smooth caret opacity (0..1): mostly solid, with one smooth dip to 0 per
 /// period (fade out, fade in, then hold solid before the next dip).
@@ -922,7 +920,7 @@ impl App {
 
     /// Total duration of the current reveal (last row's start + its fade).
     fn reveal_total(&self) -> f32 {
-        (self.results.len().saturating_sub(1) as f32) * REVEAL_STAGGER + REVEAL_FADE
+        REVEAL_FADE
     }
 
     /// Whether the list stagger-reveal is still playing.
@@ -1584,6 +1582,7 @@ impl App {
             return;
         }
 
+        let opening_list = self.results.is_empty();
         self.collapsing = false;
         self.render_rows.clear();
         self.results = new_results;
@@ -1598,17 +1597,16 @@ impl App {
         self.scroll_target = 0.0;
         self.scroll_end_pinned=false;
         self.caret_clock = Instant::now(); // caret solid right after typing
-        // The reversible merge supplies its own shared content fade.
-        // Ordinary typing retains the existing first-list stagger.
+        // The merge owns its reversible reveal. Ordinary compact-to-list
+        // expansions reveal every time; re-filtering a mounted list does not
+        // restart the reveal or jump to full opacity mid-animation.
         if self.mode_merging {
             self.revealing=false;
             self.reveal_armed=false;
-        }else if self.reveal_armed{
+        }else if self.reveal_armed || opening_list {
             self.revealing=true;
             self.reveal_anim=Instant::now();
             self.reveal_armed=false;
-        }else{
-            self.revealing=false;
         }
         // Push the calculator answer to the renderer first so its wrapped height
         // is measured before `sync_panel` sizes the panel to fit it.
