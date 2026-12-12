@@ -1,5 +1,5 @@
-struct Symbol { rect: vec4<f32>, color: vec4<f32>, meta: vec4<f32> }
-struct Uniforms { viewport: vec4<f32>, symbols: array<Symbol,3> }
+struct Symbol { rect: vec4<f32>, color: vec4<f32>, effect_params: vec4<f32>, }
+struct Uniforms { viewport: vec4<f32>, symbols: array<Symbol,3>, }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var masks: texture_2d_array<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
@@ -20,13 +20,13 @@ fn vs_main(@builtin(vertex_index) vertex:u32,@builtin(instance_index) index:u32)
 @fragment
 fn fs_main(input:VertexOut)->@location(0) vec4<f32>{
     let s=u.symbols[input.index];
-    let level=clamp(s.meta.x,0.0,6.0);
+    let level=clamp(s.effect_params.x,0.0,6.0);
     let lo=i32(floor(level));
     let hi=min(lo+1,6);
     let base=i32(input.index)*7;
     let a=textureSampleLevel(masks,linear_sampler,input.uv,base+lo,0.0).r;
     let b=textureSampleLevel(masks,linear_sampler,input.uv,base+hi,0.0).r;
-    let clip=smoothstep(s.meta.y-s.meta.z*0.5,s.meta.y+s.meta.z*0.5,input.uv.x);
+    let clip=smoothstep(s.effect_params.y-s.effect_params.z*0.5,s.effect_params.y+s.effect_params.z*0.5,input.uv.x);
     let alpha=mix(a,b,fract(level))*s.color.a*clip;
     return vec4<f32>(s.color.rgb*alpha,alpha);
 }
