@@ -214,6 +214,7 @@ pub(crate) const COPY_ICON: &str = "filetype:copy";
 
 const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     ("settings-general", include_bytes!("../../assets/icons/settings/general.svg")),
+    ("settings-app", include_bytes!("../../assets/icons/settings/app.svg")),
     ("settings-launcher", include_bytes!("../../assets/icons/settings/launcher.svg")),
     ("settings-appearance", include_bytes!("../../assets/icons/settings/appearance.svg")),
     ("settings-language", include_bytes!("../../assets/icons/settings/language.svg")),

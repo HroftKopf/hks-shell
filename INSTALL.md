@@ -183,7 +183,7 @@ cargo build --release --locked
 
 On NixOS use the included nix-shell environment. The experimental
 `--scene-preview` mode opens a separate Wayland toplevel. Use `--settings`
-for the native settings window, or find hks-shell Settings in the launcher.
+for the native settings window, or find Settings in the launcher.
 
 For rendering history and the current performance checkpoint see
 [docs/scene-architecture.md](docs/scene-architecture.md). Earlier contour

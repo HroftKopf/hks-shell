@@ -1,8 +1,8 @@
 //! Built-in settings entry; available even from an uninstalled preview build.
 use super::{Action,Mode,ProviderId,ResultSource,Scope,SearchProvider,SearchRequest,SearchResult};
 
-const TITLE:&str="hks-shell Settings";
-const ICON:&str="filetype:settings-general";
+const TITLE:&str="Settings";
+const ICON:&str="filetype:settings-app";
 const ALIASES:[&str;4]=["hks-shell settings","settings","preferences","настройки"];
 
 pub(super) struct SettingsProvider {program:Option<String>}
@@ -49,6 +49,8 @@ mod tests{
                 let results=provider.search(&SearchRequest::build(mode,query));
                 assert_eq!(results.len(),1);
                 assert_eq!(results[0].source,ResultSource::Settings);
+                assert_eq!(results[0].title,"Settings");
+                assert_eq!(results[0].icon.as_deref(),Some("filetype:settings-app"));
                 assert!(matches!(&results[0].action,Action::Launch{program,args} if program=="/preview/hks-shell" && args.len()==1 && args[0]=="--settings"));
             }
         }

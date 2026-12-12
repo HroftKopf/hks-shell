@@ -83,7 +83,7 @@ Run `~/.local/bin/hks-shell` again to toggle the launcher. Bind this command
 to a compositor shortcut (for example Mod+R). If the daemon is not already
 running, a bare invocation starts it and opens the launcher.
 
-Search for **hks-shell Settings** (or `settings`, `preferences`, `настройки`)
+Search for **Settings** (or `hks-shell settings`, `preferences`, `настройки`)
 in All or Apps mode and press Enter to open the native settings window.
 It can also be started with `~/.local/bin/hks-shell --settings`.
 Close it using the compositor's usual close-window shortcut.
