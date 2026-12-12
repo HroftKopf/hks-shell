@@ -413,7 +413,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Clip a partially-scrolled selection 6px below the divider (top only).
         let clip = result_clip;
         // Fade the plate in with its row during the stagger-reveal.
-        let sel_row = round((u.sel_top - 61.0 + u.scroll_offset) / 53.0);
+        let selected_y=u.sel_top+u.scroll_offset;
+        let selected_gap=select(0.0,u.margin.w,selected_y>=u.misc.x && u.margin.w>0.0);
+        let sel_row = round((selected_y - 61.0 - selected_gap) / 53.0);
         let hl_cov = (1.0 - smootherstep(-0.75, 0.75, hl_d)) * coverage * clip * reveal_a(sel_row);
         // Suppress the normal highlight on the calculator field row (it gets its
         // own bordered plate below).
@@ -458,10 +460,15 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Rounded tile behind each result icon (34px, radius 10; column center 37).
     // RESULTS_TOP=61, ROW_H=53. Rows scroll by scroll_offset; clipped at divider.
     if (u.row_count > 0.5 && result_clip > 0.0) {
-        let row = floor((p.y - 61.0 + u.scroll_offset) / 53.0);
-        // No icon tile on the calculator field row.
-        if (row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
-            let row_top = 61.0 + row * 53.0 - u.scroll_offset;
+        let content_y=p.y+u.scroll_offset;
+        let gap=u.margin.w;
+        let after=gap>0.0 && content_y>=u.misc.x+gap*0.5;
+        let in_gap=gap>0.0 && abs(content_y-u.misc.x)<gap*0.5;
+        let shift=select(0.0,gap,after);
+        let row = floor((content_y - 61.0 - shift) / 53.0);
+        // No icon tile in the section gap or on the calculator field row.
+        if (!in_gap && row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
+            let row_top = 61.0 + row * 53.0 + shift - u.scroll_offset;
             let tile_center = vec2<f32>(37.0, row_top + 26.5);
             // Identical icon tile size for normal and selected rows.
             let tile_idx=4u;
@@ -504,20 +511,19 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.misc.x > 0.5) {
         let sy = u.misc.x - u.scroll_offset;
         if (sy > 61.0 && sy < res.y - 9.0) {
-            // Identical to the search-row rule: 0.8px soft half-width, same
-            // 12px inset with a 2px end-fade, same brightness.
-            let inset = 12.0;
-            let x_fade2 = smootherstep(0.0, 2.0, p.x - inset)
-                * smootherstep(0.0, 2.0, (res.x - inset) - p.x);
-            let dyl = abs(p.y - sy);
-            if (dyl < 1.7) {
-                // Dim to match the search-row rule's *look* on the darker results
-                // area (a white line reads brighter there than the same values on
-                // the lit bar glass, so the multipliers are much lower).
-                let dcov = (1.0 - smootherstep(0.0, 1.7, dyl)) * coverage * result_clip * x_fade2;
-                rgb = mix(rgb, u.palette[1].rgb, dcov * 0.28);
-                a = max(a, dcov * 0.22);
-            }
+            let inset=12.0;
+            let x_fade2=smootherstep(0.0,2.0,p.x-inset)
+                *smootherstep(0.0,2.0,res.x-inset-p.x);
+            // Pixel coverage of a stroke with exactly the outer outline width.
+            let half_width=max(u.effects.x,0.0)*0.5;
+            let pixel=1.0/max(raster_scale.y*csy,0.001);
+            let dyl=abs(p.y-sy);
+            let overlap=max(0.0,min(dyl+pixel*0.5,half_width)-max(dyl-pixel*0.5,-half_width));
+            let dcov=clamp(overlap/pixel,0.0,1.0)*coverage*result_clip*x_fade2;
+            let line_alpha=dcov*clamp(u.outline.a,0.0,1.0);
+            let next_a=line_alpha+a*(1.0-line_alpha);
+            rgb=(u.outline.rgb*line_alpha+rgb*a*(1.0-line_alpha))/max(next_a,0.00001);
+            a=next_a;
         }
     }
 

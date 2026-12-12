@@ -80,6 +80,23 @@ fn physical(logical: u32, scale: f32) -> u32 {
 /// panel to fit the result count using the same layout numbers.
 pub const BAR_H: f32 = crate::geometry::COMPACT_HEIGHT; // search-row height
 pub const ROW_H: f32 = 53.0; // result-row height
+pub(crate) const SECTION_GAP:f32=8.0;
+pub(crate) fn row_gap_before(index:usize,separator:Option<usize>)->f32{
+    if separator.is_some_and(|s|index>=s){SECTION_GAP}else{0.0}
+}
+pub(crate) fn row_offset(index:usize,separator:Option<usize>)->f32{
+    index as f32*ROW_H+row_gap_before(index,separator)
+}
+pub(crate) fn row_at(offset:f32,separator:Option<usize>)->Option<usize>{
+    if offset<0.0{return None;}
+    let mut y=offset;
+    if let Some(s)=separator{
+        let start=s as f32*ROW_H;
+        if y>=start && y<start+SECTION_GAP{return None;}
+        if y>=start+SECTION_GAP{y-=SECTION_GAP;}
+    }
+    Some((y/ROW_H).floor() as usize)
+}
 const RESULT_FONT: f32 = 14.0; // app name
 const COMPACT_FONT: f32 = 12.0; // clipboard rows (entries can be long)
 const SUB_FONT: f32 = 11.5;
@@ -309,7 +326,7 @@ impl Uniforms {
             panel: layer.panel,
             outline: layer.outline,
             effects: layer.effects,
-            margin: [layer.margin[0],layer.margin[1],scrollbar_track_bottom(h),0.0],
+            margin: [layer.margin[0],layer.margin[1],scrollbar_track_bottom(h),if separator_top>0.0 && hide_bar_divider<0.5 {SECTION_GAP}else{0.0}],
             planes: curve.planes,
             mode_profile: if lh<=BAR_H+0.01 {mode_selector::profile(curve,lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
             mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw,1.0,0)],
@@ -968,7 +985,7 @@ impl Renderer {
             let i=self.icon_rows[k];
             let size=ICON_INNER;
             let left=ICON_LEFT+ICON_SIZE*0.5-size*0.5;
-            let top=RESULTS_TOP+i as f32*ROW_H+ROW_H*0.5-self.scroll_offset-size*0.5;
+            let top=RESULTS_TOP+row_offset(i,self.browse_separator())+ROW_H*0.5-self.scroll_offset-size*0.5;
             let id=IconCache::compose(self.icon_bases[k],reveal_alpha(self.reveal_t,i));
             let glyph=&mut self.icon_glyphs[k];
             if glyph.id!=id || glyph.left!=left || glyph.top!=top || glyph.width!=size || glyph.height!=size {
@@ -1460,11 +1477,21 @@ impl Renderer {
 
     /// Set the browse-section separator line position (logical px), or `None`
     /// to hide it. Drawn as a thin rule like the search-row divider.
+    fn browse_separator(&self)->Option<usize>{
+        if self.separator_top>0.0 && self.hide_bar_divider<0.5{
+            Some(((self.separator_top-RESULTS_TOP-SECTION_GAP*0.5)/ROW_H).round().max(0.0) as usize)
+        }else{None}
+    }
     pub fn set_separator(&mut self, top: Option<f32>, hide_bar_divider: bool) {
+        let old=self.browse_separator();
         self.separator_top = top.unwrap_or(0.0);
         let next = if hide_bar_divider { 1.0 } else { 0.0 };
         if self.hide_bar_divider != next { self.glyphs_dirty = true; }
         self.hide_bar_divider = next;
+        if old!=self.browse_separator(){
+            self.glyphs_dirty=true;
+            self.update_row_glyphs();
+        }
         self.write_uniforms();
     }
 
@@ -1770,6 +1797,7 @@ impl Renderer {
         let ctx=self.context;
         let reference_px=|v:f32| LogicalPx::from_reference_raster(v).raster(ctx);
         let scroll_shift = self.scroll_offset * self.render_scale;
+        let section=self.browse_separator();
         let visible_h=self.visual_height.unwrap_or(ctx.logical.1 as f32);
         let sx=self.panel_px.0 as f32/ctx.logical.0 as f32;
         let sy=if self.visual_height.is_some(){self.render_scale}else{self.panel_px.1 as f32/ctx.logical.1 as f32};
@@ -1797,8 +1825,9 @@ impl Renderer {
                     // correction. Do not round the row pitch (cumulative
                     // drift) or change logical hit-test/scroll geometry.
                     let aligned_top = |i:usize| {
-                        let y=row_top+i as f32*row_adv;
-                        row_top+(y.round()-y)
+                        let gap=row_gap_before(i,section)*self.render_scale;
+                        let y=row_top+i as f32*row_adv+gap;
+                        row_top+gap+(y.round()-y)
                     };
                     let title_right = (self.panel_px.0 as f32 - 92.0 * self.render_scale) as i32;
                     // Input scroll + clip: the query text shifts left by
@@ -2003,7 +2032,7 @@ impl Renderer {
                     // via their glyph id; tiles + selection fade in the shader.)
                     for i in 0..self.n_rows {
                         let a = reveal_alpha(self.reveal_t, i);
-                        let band_start=RESULTS_TOP*self.render_scale-scroll_shift+i as f32*row_adv;
+                        let band_start=RESULTS_TOP*self.render_scale-scroll_shift+i as f32*row_adv+row_gap_before(i,section)*self.render_scale;
                         let band_bot=((band_start+row_adv).ceil() as i32).min(clip_bottom);
                         let top=(band_start.floor() as i32).max(clip_top);
                         let detailed=self.row_shape_key.as_ref().and_then(|key|key.4.get(i))
