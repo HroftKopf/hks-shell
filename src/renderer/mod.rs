@@ -46,8 +46,8 @@ pub(crate) fn gpu_instance()->wgpu::Instance {
     wgpu::Instance::new(desc)
 }
 pub(crate) fn memory_hints()->wgpu::MemoryHints {
-    if std::env::var_os("HKS_LOW_MEMORY").is_some(){wgpu::MemoryHints::MemoryUsage}
-    else {wgpu::MemoryHints::default()}
+    if std::env::var_os("HKS_LOW_MEMORY").is_some_and(|v|v=="0"){wgpu::MemoryHints::default()}
+    else {wgpu::MemoryHints::MemoryUsage}
 }
 
 // Search-row text layout (logical px). Row is BAR_H=54 tall (native, no downscale).

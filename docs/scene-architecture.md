@@ -303,3 +303,15 @@ hide. This does not account for SVG tree allocations or Glyphon GPU atlas.
 Compare identical launch workloads with and without HKS_LOW_MEMORY; build
 and runtime validation pending. Explicit WGPU_BACKEND=all restores old
 backend probing where supported.
+
+## 5.8 / 5.7: measured memory policy and watchdog
+
+On the reported RTX 3060 workload Vulkan-only reduced PSS from about 204
+MiB to 116 MiB. The MemoryUsage experiment reported 16 MiB VRAM while
+hidden, versus an earlier 196 MiB snapshot, with retained renderer attach
+6.58–9.32 ms. These are not controlled matched visible-state measurements.
+MemoryUsage is now the default for launcher and preview; HKS_LOW_MEMORY=0
+restores the upstream default. FrameGate preserves the first successful
+commit timestamp while the same callback is outstanding, so watchdog
+fallback cannot re-arm itself every frame. Frame callbacks remain opt-in.
+No change to the animation curves or shader. Runtime verification pending.

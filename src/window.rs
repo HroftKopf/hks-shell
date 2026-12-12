@@ -156,7 +156,7 @@ pub fn run_preview() {
     let (device,queue)=pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label:Some("scene preview"),required_features:wgpu::Features::empty(),
         required_limits:limits,experimental_features:Default::default(),
-        memory_hints:Default::default(),trace:wgpu::Trace::Off
+        memory_hints:crate::renderer::memory_hints(),trace:wgpu::Trace::Off
     })).expect("GPU device");
     let caps=gpu_surface.get_capabilities(&adapter);
     let format=caps.formats.iter().copied().find(|f|matches!(f,wgpu::TextureFormat::Bgra8Unorm|wgpu::TextureFormat::Rgba8Unorm)).unwrap_or(caps.formats[0]);
