@@ -640,3 +640,7 @@ Settings v8 widens the sidebar to 200 logical px and softens its shadow:
 49 px falloff with the existing 5 px rightward offset (54 px total support,
 twice the previous rightward reach), with maximum alpha reduced to 0.09.
 The outer window still clips the shadow at the narrow surrounding insets.
+
+Settings v9 reduces sidebar shadow alpha to 0.07, preserving its 54 px
+rightward reach. Back/Forward share one circular capsule with a 0.7 logical px
+white outline and an independent 9 px soft shadow offset 1.5 px downward.

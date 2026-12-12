@@ -238,7 +238,8 @@ impl Settings {
         let [_,y,_,_]=l.content.0;
         let [group_x,_,group_w,_]=group_rect(l.content,59.0,1).0;
         let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
-        content.children.push(LayerNode{panel:Some(plate(Rect([back.0[0],back.0[1],60.0,32.0]),16.0,[1.0,1.0,1.0,0.54])),..Default::default()});
+        let nav=Rect([back.0[0],back.0[1],60.0,32.0]);
+        content.children.extend(nav_surface(nav));
         for (r,target,enabled,symbol) in [(back,Hit::Back,self.can_back(),"‹"),(forward,Hit::Forward,self.can_forward(),"›")]{
             let [bx,by,bw,bh]=r.0;
             if enabled && self.hover==Some(target){content.children.push(LayerNode{panel:Some(plate(r,15.0,[0.28,0.34,0.39,0.11])),..Default::default()});}
@@ -361,6 +362,20 @@ fn right_label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
 fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
     Panel{rect:rect.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0}
 }
+// Shared capsule around Back/Forward. A restrained analytic shadow is
+// independent of the sidebar's much wider shadow.
+fn nav_surface(rect:Rect)->[LayerNode;2]{
+    let [x,y,w,h]=rect.0;
+    let mut shadow=plate(Rect([x,y+1.5,w,h]),h*0.5,[0.0,0.0,0.0,0.065]);
+    shadow.transition=0.0;
+    shadow.shadow_softness=9.0;
+    let mut capsule=plate(rect,h*0.5,[0.985,0.985,0.988,1.0]);
+    capsule.transition=0.0;
+    capsule.outline=[1.0;4];
+    capsule.outline_width=0.7;
+    [LayerNode{panel:Some(shadow),..Default::default()},
+     LayerNode{panel:Some(capsule),..Default::default()}]
+}
 fn sidebar_surface(rect:Rect)->LayerNode{
     let mut p=plate(rect,SIDEBAR_RADIUS,SIDEBAR_FILL);
     p.outline=[1.0;4];
@@ -373,7 +388,7 @@ const SHADOW_SOFTNESS:f32=49.0;
 const SHADOW_OFFSET_X:f32=5.0;
 fn sidebar_shadow(rect:Rect)->LayerNode{
     let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X,y,w,h]),SIDEBAR_RADIUS,[0.0,0.0,0.0,0.09]);
+    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X,y,w,h]),SIDEBAR_RADIUS,[0.0,0.0,0.0,0.07]);
     shadow.shadow_softness=SHADOW_SOFTNESS;
     LayerNode{panel:Some(shadow),..Default::default()}
 }
@@ -401,8 +416,20 @@ mod tests{
         assert_eq!(shadow.shadow_softness,SHADOW_SOFTNESS);
         assert!(SHADOW_SOFTNESS-SHADOW_OFFSET_X>PADDING);
         assert_eq!(SHADOW_SOFTNESS+SHADOW_OFFSET_X,54.0);
-        assert_eq!(shadow.fill[3],0.09);
+        assert_eq!(shadow.fill[3],0.07);
         assert!(root.children[1].panel.is_none());
+    }
+    #[test]fn navigation_capsule_has_independent_shadow_and_white_outline(){
+        let l=layout(INITIAL).unwrap();
+        let r=nav_rect(l.content,false);
+        let rect=Rect([r.0[0],r.0[1],60.0,32.0]);
+        let nodes=nav_surface(rect);
+        let shadow=nodes[0].panel.unwrap();
+        let capsule=nodes[1].panel.unwrap();
+        assert_eq!(shadow.shadow_softness,9.0);
+        assert_eq!(capsule.rect,rect.0);
+        assert_eq!(capsule.outline,[1.0;4]);
+        assert_eq!(capsule.outline_width,0.7);
     }
     #[test]fn hit_targets_follow_layout(){
         let size=MINIMUM;let l=layout(size).unwrap();let [x,y,_,_]=category_rows(l.sidebar,0.0)[1].0.0;
