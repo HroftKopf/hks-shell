@@ -16,9 +16,11 @@ interface, continuous-corner geometry, and a resident daemon for quick access.
 - Unified search across apps, files and clipboard history, with local personal
   ranking and recent items.
 - Clipboard history and an inline calculator; copy a result with Enter.
-- Four searchable scopes: All, Apps, Files and Clipboard.
-- GPU-rendered glass, contour-matched blur on compatible Niri, independent
-  outline and shadow, smooth opening, closing and scrolling.
+- Four searchable scopes: All, Apps, Files and Clipboard, with an animated
+  mode selector accessible from the search bar.
+- GPU-rendered glass, contour-matched blur on compatible Niri, continuous
+  corners, independent outline and shadow, animated mode-to-list transitions
+  and fading/blurred result reveals.
 - Native Wayland fractional-scale support, retained glyph preparation, bounded
   icon bitmap caches and optional persistent GPU resources.
 - TOML configuration; no graphical settings editor yet.
@@ -70,7 +72,8 @@ running, a bare invocation starts it and opens the launcher.
 | Up / Down | Navigate results |
 | Enter | Open selected item or copy a clipboard/calculator result |
 | Escape | Close launcher |
-| Tab / Shift+Tab | Cycle search modes |
+| Tab / Shift+Tab | Open the mode selector / cycle search modes |
+| Down (in mode selector) | Confirm the selected mode and reveal its results |
 | `in:~/.config/` | Restrict file search to a directory |
 | `/all` | Browse available items in the active scope |
 | `/recent` | Browse recent items |
@@ -109,7 +112,10 @@ and GPU prewarming enabled:
 These are local workload measurements, not guaranteed FPS or memory limits.
 The longest recorded submission interval was 32.482 ms; physical presentation
 timing and compatibility across compositors have not been independently verified.
-Fixed canvas, frame callbacks and GPU prewarming remain opt-in.
+Fixed canvas is enabled by default when client-defined blur is supported.
+Frame callbacks and GPU prewarming remain opt-in. The latest surface-lifecycle
+fix passed a local stress test of roughly 100 rapid open/close actions; the
+full automated test suite and cross-compositor validation remain outstanding.
 
 See [scene architecture and performance notes](docs/scene-architecture.md)
 for implementation details, diagnostics and known limitations.
