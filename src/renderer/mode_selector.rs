@@ -11,6 +11,77 @@ pub fn debug_phase()->Option<f32>{
     std::env::var("HKS_MODE_DEBUG_PHASE").ok()?.parse::<f32>().ok().filter(|v|v.is_finite()).map(|v|v.clamp(0.0,1.0))
 }
 pub const BLUR_LEVELS:u8=6;
+pub const SCOPE_ICON_DURATION:f32=0.050;
+
+/// Independent header-symbol blend. Four weights include All (magnifier).
+/// Retarget from the last rendered state instead of restarting an outgoing
+/// icon at full opacity when Tab is pressed again.
+pub(crate) struct ScopeIconBlend{
+    pub weights:[f32;4],
+    from:[f32;4],
+    target:usize,
+    started:Option<std::time::Instant>,
+}
+impl Default for ScopeIconBlend{
+    fn default()->Self{
+        Self{weights:[1.0,0.0,0.0,0.0],from:[1.0,0.0,0.0,0.0],target:0,started:None}
+    }
+}
+impl ScopeIconBlend{
+    pub fn animating(&self)->bool{self.started.is_some()}
+    pub fn retarget(&mut self,target:usize,now:std::time::Instant){
+        let target=target.min(3);
+        if self.target==target{return;}
+        self.from=self.weights;
+        self.target=target;
+        self.started=Some(now);
+    }
+    pub fn tick(&mut self,now:std::time::Instant)->bool{
+        let Some(start)=self.started else{return false;};
+        let p=(now.saturating_duration_since(start).as_secs_f32()/SCOPE_ICON_DURATION).clamp(0.0,1.0);
+        let t=smooth(0.0,1.0,p);
+        self.weights=std::array::from_fn(|i|{
+            let dest=if i==self.target{1.0}else{0.0};
+            self.from[i]+(dest-self.from[i])*t
+        });
+        if p>=1.0{self.started=None;}
+        true
+    }
+}
+#[cfg(test)]
+mod scope_icon_blend_tests{
+    use super::*;
+    use std::time::{Duration,Instant};
+    #[test] fn simultaneous_fade_has_exact_endpoints(){
+        let now=Instant::now();
+        let mut b=ScopeIconBlend::default();
+        b.retarget(1,now);
+        assert_eq!(b.weights,[1.0,0.0,0.0,0.0]);
+        assert!(b.tick(now+Duration::from_millis(25)));
+        assert!(b.weights[0]>0.49 && b.weights[0]<0.51);
+        assert!(b.weights[1]>0.49 && b.weights[1]<0.51);
+        b.tick(now+Duration::from_millis(50));
+        assert_eq!(b.weights,[0.0,1.0,0.0,0.0]);
+        assert!(!b.animating());
+    }
+    #[test] fn interrupted_blend_preserves_current_weights(){
+        let now=Instant::now();
+        let mut b=ScopeIconBlend::default();
+        b.retarget(1,now);
+        let mid=now+Duration::from_millis(20);
+        b.tick(mid);
+        let before=b.weights;
+        b.retarget(3,mid);
+        assert_eq!(before,b.weights);
+        b.tick(mid);
+        assert_eq!(before,b.weights);
+        b.tick(mid+Duration::from_millis(25));
+        assert!((b.weights.iter().sum::<f32>()-1.0).abs()<0.00001);
+        b.tick(mid+Duration::from_millis(50));
+        assert_eq!(b.weights,[0.0,0.0,0.0,1.0]);
+        assert!(!b.animating());
+    }
+}
 
 fn smooth(a:f32,b:f32,x:f32)->f32 {
     let t=((x-a)/(b-a)).clamp(0.0,1.0); t*t*(3.0-2.0*t)

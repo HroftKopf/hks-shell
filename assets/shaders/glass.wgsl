@@ -270,6 +270,29 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
+// Preserve the original analytic magnifier at rest. Only the 50 ms
+// header transition samples a compact Gaussian-like 5x5 kernel.
+fn magnifier_mask(ip:vec2<f32>)->f32{
+    let ring=abs(length(ip)-6.5)-1.1;
+    let handle=sd_segment(ip,vec2<f32>(4.6,4.6),vec2<f32>(9.3,9.3))-1.1;
+    return 1.0-smootherstep(-0.75,0.75,min(ring,handle));
+}
+fn magnifier_blend_mask(ip:vec2<f32>,weight:f32)->f32{
+    if weight<=0.0{return 0.0;}
+    if weight>=0.9999{return magnifier_mask(ip);}
+    if max(abs(ip.x),abs(ip.y))>18.0{return 0.0;}
+    let step_size=(1.0-weight)*2.4;
+    let kernel=array<f32,5>(1.0,4.0,6.0,4.0,1.0);
+    var total=0.0;
+    for(var y=0u;y<5u;y+=1u){
+        for(var x=0u;x<5u;x+=1u){
+            let offset=vec2<f32>(f32(x)-2.0,f32(y)-2.0)*step_size;
+            total+=kernel[x]*kernel[y]*magnifier_mask(ip+offset);
+        }
+    }
+    return total*(weight/256.0);
+}
+
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Buffer is rendered at extra.z× (physical); work in logical px so the layout
@@ -363,15 +386,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Magnifier icon on the left (centered at x=28, row center y=27.0).
     let icon_center = vec2<f32>(28.0, 26.0);
     let ip = p - icon_center;
-    let ring = abs(length(ip) - 6.5) - 1.1;
-    let handle = sd_segment(ip, vec2<f32>(4.6, 4.6), vec2<f32>(9.3, 9.3)) - 1.1;
-    let icon_d = min(ring, handle);
-    let icon_cov = (1.0 - smootherstep(-0.75, 0.75, icon_d)) * coverage * select(1.0,0.0,u.mode_sel.x>=1.0);
+    let icon_cov=magnifier_blend_mask(ip,clamp(u.interaction.y,0.0,1.0))*coverage;
     rgb = mix(rgb, u.palette[2].rgb, icon_cov);
     a = mix(a,1.0,icon_cov);
 
-    // Only the completed chooser shows a selected scope; the V14 morph
-    // itself has no moving selection sheen. Preserve keyboard feedback.
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.
     if (u.caret_x > 0.5) {
         let cd = sd_control(p - vec2<f32>(u.caret_x, 27.0),0u);

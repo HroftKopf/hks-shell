@@ -237,7 +237,7 @@ struct Uniforms {
     palette: [[f32;4];5],
     inline_hint: [f32;4],
     merge: [f32;4],
-    interaction: [f32;4], // x = scrollbar hover/drag
+    interaction: [f32;4], // x = scrollbar hover/drag, y = magnifier blend weight
 }
 
 // Portable minimum uniform binding limit (16 KiB).
@@ -336,7 +336,7 @@ impl Uniforms {
             palette: params.palette.uniforms(),
             inline_hint:[0.0;4],
             merge:[0.0;4],
-            interaction:[0.0;4],
+            interaction:[0.0,1.0,0.0,0.0],
         }
     }
 }
@@ -464,6 +464,7 @@ pub struct Renderer {
     mode_stretch: f32,
     mode_merging:bool,
     mode_hover:Option<usize>,
+    scope_icon_blend:mode_selector::ScopeIconBlend,
     /// Big calculator answer drawn over the first result row (empty = none).
     answer_buffer: Buffer,
     inline_hint_buffer: Buffer,
@@ -852,6 +853,7 @@ impl Renderer {
             mode_stretch: 0.0,
             mode_merging:false,
             mode_hover:None,
+            scope_icon_blend:mode_selector::ScopeIconBlend::default(),
             answer_buffer,
             inline_hint_buffer,
             inline_hint_key:None,
@@ -879,19 +881,24 @@ impl Renderer {
         let p=self.mode_stretch;
         let sharp_size=MODE_ICON*mode_selector::unit(w);
         self.mode_glyphs.clear();
-        // Replace the magnifier with the active scope symbol. This is
-        // independent of whether the mode chooser is currently expanded.
-        if self.mode_pos>=1.0 {
-            let index=(self.mode_pos.round() as usize).saturating_sub(1).min(2);
-            if let Some(base)=self.icon_id(MODE_ICONS[index]) {
-                let size=25.3;
-                self.mode_glyphs.push(CustomGlyph{
-                    id:IconCache::compose(base,self.presentation.opacity),
-                    left:28.0-size*0.5,top:26.0-size*0.5,width:size,height:size,
-                    color:Some(Palette::color(self.params.palette.symbol,255)),
-                    snap_to_physical_pixel:true,metadata:0,
-                });
-            }
+        // Header only: draw outgoing/incoming symbols together. The
+        // magnifier remains analytic in WGSL, driven by weight zero.
+        for (index,&name) in MODE_ICONS.iter().enumerate(){
+            let weight=self.scope_icon_blend.weights[index+1].clamp(0.0,1.0);
+            let alpha=weight*self.presentation.opacity;
+            if alpha<=0.0{continue;}
+            let Some(base)=self.icon_id(name) else{continue;};
+            let level=((1.0-weight)*mode_selector::BLUR_LEVELS as f32).round() as u8;
+            let blurred=if level>0{self.icon_cache.borrow_mut().mode_blur_id(base,level)}else{None};
+            // Existing blur assets have transparent padding. Keep the
+            // inner symbol at 25.3 logical px, with a fixed center.
+            let size=if blurred.is_some(){25.3*4.0/3.0}else{25.3};
+            self.mode_glyphs.push(CustomGlyph{
+                id:IconCache::compose(blurred.unwrap_or(base),alpha),
+                left:28.0-size*0.5,top:26.0-size*0.5,width:size,height:size,
+                color:Some(Palette::color(self.params.palette.symbol,255)),
+                snap_to_physical_pixel:true,metadata:0,
+            });
         }
         for (i,&icon) in MODE_ICONS.iter().enumerate() {
             let alpha=(if self.mode_merging {mode_selector::merge_icon_alpha(1.0-p,i)}
@@ -1284,6 +1291,9 @@ impl Renderer {
     pub fn set_mode_highlight(&mut self, pos:f32, progress:f32,merging:bool) {
         let p=progress.clamp(0.0,1.0);
         if self.mode_pos==pos && self.mode_stretch==p && self.mode_merging==merging {return;}
+        if self.mode_pos!=pos{
+            self.scope_icon_blend.retarget(pos.round() as usize,std::time::Instant::now());
+        }
         self.mode_pos=pos;
         let progress_changed=self.mode_stretch!=p || self.mode_merging!=merging;
         self.mode_stretch=p;
@@ -1297,6 +1307,15 @@ impl Renderer {
             self.caret_base_x=raw-self.input_scroll;
         }
         self.write_uniforms();
+    }
+
+    pub(crate) fn scope_icon_animating(&self)->bool{self.scope_icon_blend.animating()}
+    pub(crate) fn tick_scope_icon(&mut self)->bool{
+        if !self.scope_icon_blend.tick(std::time::Instant::now()){return false;}
+        self.rebuild_mode_glyphs();
+        self.glyphs_dirty=true;
+        self.write_uniforms();
+        true
     }
 
     /// Change only raster density; preserve logical layout and animation state.
@@ -1457,6 +1476,7 @@ impl Renderer {
         }
         uniforms.inline_hint=self.inline_hint_layout();
         uniforms.interaction[0]=if self.scrollbar_hover {1.0}else{0.0};
+        uniforms.interaction[1]=self.scope_icon_blend.weights[0];
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
@@ -1731,6 +1751,7 @@ impl Renderer {
         self.chip_buffer.set_size(Some(width as f32),Some(height as f32));
         self.chip_width=0.0;
         self.mode_pos=0.0;self.mode_stretch=0.0;self.mode_merging=false;self.mode_hover=None;
+        self.scope_icon_blend=mode_selector::ScopeIconBlend::default();
         self.chip_text_left=CHIP_LEFT*scale;self.input_left=CHIP_LEFT*scale;
         self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-0.9;
         self.inline_hint_key=None;

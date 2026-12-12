@@ -1829,6 +1829,10 @@ impl App {
     }
 
     /// Animation sampling order is unchanged, with a single subsequent present.
+    fn scope_icon_animating(&self)->bool{
+        self.ui.as_ref().and_then(|u|u.renderer.as_ref()).is_some_and(|r|r.scope_icon_animating())
+    }
+
     pub fn tick_animations(&mut self) {
         if let Some((start, pose)) = self.close_anim {
             let p = (start.elapsed().as_secs_f32() / CLOSE_DUR).clamp(0.0, 1.0);
@@ -1843,6 +1847,9 @@ impl App {
         if self.frame_waiting(){return;}
         self.tick_scroll();
         self.tick_mode();
+        if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){
+            if r.tick_scope_icon(){self.dirty=true;}
+        }
         self.tick_sel_grow();
         self.tick_panel();
         self.tick_reveal();
@@ -1854,7 +1861,7 @@ impl App {
         self.close_anim.is_some() || self.key_held() || (!self.frame_waiting() && (self.scrolling() || self.mode_animating()
             || self.sel_grow_animating() || self.panel_animating()
             || self.reveal_animating() || self.ui_intro_animating()
-            || self.geometry_animating()))
+            || self.geometry_animating() || self.scope_icon_animating()))
     }
 
     fn frame_waiting(&self)->bool {
@@ -1879,7 +1886,7 @@ impl App {
 
     /// Present one frame now (vsync-paced by the renderer's Fifo present).
     pub fn flush_render(&mut self, qh: &QueueHandle<Self>) {
-        let animating=self.close_anim.is_some() || self.scrolling() || self.mode_animating() || self.sel_grow_animating() || self.panel_animating() || self.reveal_animating() || self.ui_intro_animating() || self.geometry_animating();
+        let animating=self.close_anim.is_some() || self.scrolling() || self.mode_animating() || self.sel_grow_animating() || self.panel_animating() || self.reveal_animating() || self.ui_intro_animating() || self.geometry_animating() || self.scope_icon_animating();
         if let Some(ui) = self.ui.as_mut() && let Some(r) = ui.renderer.as_mut() {
             let _frame=crate::perf::span(crate::perf::Stage::Frame);
             if let Some(scale)=self.preferred_scale && r.set_render_scale(scale) {
@@ -2344,7 +2351,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for App {
 impl Dispatch<wayland_client::protocol::wl_callback::WlCallback,()> for App {
     fn event(state:&mut Self,proxy:&wayland_client::protocol::wl_callback::WlCallback,event:wayland_client::protocol::wl_callback::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
         if let wayland_client::protocol::wl_callback::Event::Done{..}=event {
-            let animating=state.close_anim.is_some() || state.scrolling() || state.mode_animating() || state.sel_grow_animating() || state.panel_animating() || state.reveal_animating() || state.ui_intro_animating() || state.geometry_animating();
+            let animating=state.close_anim.is_some() || state.scrolling() || state.mode_animating() || state.sel_grow_animating() || state.panel_animating() || state.reveal_animating() || state.ui_intro_animating() || state.geometry_animating() || state.scope_icon_animating();
             if let Some(ui)=state.ui.as_mut() && ui.frame_callback.as_ref()==Some(proxy) {
                 crate::perf::frame_interval(crate::perf::Stage::CallbackInterval,&mut ui.last_anim_callback,Instant::now(),animating);
                 ui.frame_callback=None;ui.frame_gate.release();
