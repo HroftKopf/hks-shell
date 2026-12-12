@@ -23,7 +23,7 @@ interface, continuous-corner geometry, and a resident daemon for quick access.
   and fading/blurred result reveals.
 - Native Wayland fractional-scale support, retained glyph preparation, bounded
   icon bitmap caches and optional persistent GPU resources.
-- TOML configuration; no graphical settings editor yet.
+- Built-in light glass theme, with TOML configuration for supported options.
 
 ## Screenshots
 
@@ -85,26 +85,32 @@ running, a bare invocation starts it and opens the launcher.
 
 | Input | Action |
 | --- | --- |
-| Up / Down | Navigate results |
-| Enter | Open selected item or copy a clipboard/calculator result |
-| Escape | Close launcher |
-| Tab / Shift+Tab | Open the mode selector / cycle search modes |
-| Down (in mode selector) | Confirm the selected mode and reveal its results |
-| `in:~/.config/` | Restrict file search to a directory |
-| `/all` | Browse available items in the active scope |
-| `/recent` | Browse recent items |
+| Tab | Open the mode selector; press again to cycle search modes |
+| Down / Enter (in mode selector) | Confirm the selected mode and reveal its results |
+| Down (empty search bar) | Browse recent items followed by other available results |
+| Up / Down (result list) | Navigate results |
+| Enter (result list) | Open selected item or copy a clipboard/calculator result |
+| Escape | Dismiss the mode selector or close the launcher |
+| `in:~/.config/ niri` | Search for matching files in a directory (All or Files mode) |
+| `.rs renderer` | Filter file search by extension and name (All or Files mode) |
 | `2+2` | Evaluate a calculator expression in All mode |
+
+You can also select a search mode or result with the mouse. Input is temporarily
+locked during Tab-driven transitions.
 
 ## Configuration
 
 Edit `~/.config/hks-shell/config.toml` (or
 `$XDG_CONFIG_HOME/hks-shell/config.toml`). The reference configuration is
 [config/default.toml](config/default.toml). Existing configurations are not
-overwritten on update. Supported appearance settings are reloaded by the daemon;
-compositor blur settings are managed separately in Niri.
+overwritten on update. The current `macos-style` theme overrides legacy tint,
+opacity, outline and shadow settings. Launcher width (540 logical px), vertical
+anchor (0.45), corner radius (27 px) and corner transition (1.0) are fixed in
+code. Supported settings are reloaded by the daemon; compositor blur settings
+are managed separately in Niri.
 
-See [INSTALL.md](INSTALL.md) for the current contour settings, compositor
-fragment and experimental runtime options.
+See [INSTALL.md](INSTALL.md) for configuration details, the compositor
+fragment and runtime options.
 
 ## Rendering and performance
 
@@ -164,8 +170,7 @@ The scene preview is experimental. It requires a working Wayland session and GPU
 
 ## Project status
 
-The launcher and rendering/performance foundation are the current focus.
-The Stage 5 checkpoint is complete for the tested development workload.
-Cross-compositor testing, controlled memory comparisons and full test-suite
-verification remain follow-up work. Settings UI development is deferred.
+The launcher is actively developed and tested on Arch Linux with Niri.
+Cross-compositor compatibility and full automated test-suite verification
+remain follow-up work.
 

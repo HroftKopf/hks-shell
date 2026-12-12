@@ -87,28 +87,17 @@ The current defaults are maintained in [config/default.toml](config/default.toml
 Edit your own file at `$XDG_CONFIG_HOME/hks-shell/config.toml` (default:
 `~/.config/hks-shell/config.toml`).
 
-Selected defaults:
+The currently available built-in theme is:
 
 ```toml
-[launcher]
-width = 580
-vertical_anchor = 0.45
-
-[glass]
-tint = "#05050A"
-opacity = 0.30
-corner_radius = 27.0
-corner_transition = 1.0
-edge_feather = 0.75
-edge_alpha_scale = 1.0
-highlight_strength = 0.0
-outline_width = 0.9
-outline_opacity = 0.35
-outline_color = "#FFFFFF"
-shadow_opacity = 0.16
-shadow_softness = 14.0
-shadow_offset_y = 4.0
+theme = "macos-style"
 ```
+
+The theme overrides legacy tint, opacity, edge-alpha, highlight, outline and
+shadow values. Launcher width (540 logical px), vertical anchor (0.45), outer
+corner radius (27 px) and corner transition (1.0) are fixed in code. Legacy keys
+for these values are accepted for compatibility but do not change the shipped
+appearance. See the reference TOML for remaining supported glass options.
 
 The outer glass uses continuous curvature and an independent outline and
 exterior shadow. Shadow softness is Gaussian sigma in logical pixels; the
@@ -127,7 +116,7 @@ subsequent toggle command.
 | --- | --- |
 | `WGPU_BACKEND` | Vulkan by default; explicit override, e.g. `all` |
 | `HKS_LOW_MEMORY=0` | Restore upstream WGPU memory allocation hint; MemoryUsage is otherwise the default |
-| `HKS_FIXED_CANVAS=1` | Experimental fixed backing surface when client blur is supported |
+| `HKS_FIXED_CANVAS=0` | Disable the fixed backing surface; enabled by default when client blur is supported |
 | `HKS_FRAME_CALLBACKS=1` | Experimental Wayland frame-callback pacing |
 | `HKS_PERSIST_GPU=1` | Retain renderer resources after hiding |
 | `HKS_GPU_PREWARM=1` | Prewarm GPU resources in daemon mode; implies persistence |
@@ -135,17 +124,18 @@ subsequent toggle command.
 | `HKS_GPU_PROFILE=1` | GPU timestamps where supported |
 | `HKS_MEMORY_PROFILE=1` | Memory/cache/index diagnostic counters |
 
-Except for HKS_LOW_MEMORY, the HKS feature flags above are presence-based:
-unset them to disable; setting them to 0 does not disable them.
+`HKS_LOW_MEMORY` and `HKS_FIXED_CANVAS` recognize the value `0`. The other
+HKS feature flags above are presence-based: unset them to disable; setting
+them to `0` does not disable them.
 
 Example of the measured Stage 5 development configuration:
 
 ```bash
-HKS_FIXED_CANVAS=1 HKS_FRAME_CALLBACKS=1 HKS_GPU_PREWARM=1 \
+HKS_FRAME_CALLBACKS=1 HKS_GPU_PREWARM=1 \
   ~/.local/bin/hks-shell --daemon
 ```
 
-These three options remain opt-in; the normal launcher path is unchanged.
+Frame callbacks and GPU prewarming remain opt-in.
 For profiling, also set the diagnostic variables above. See
 [scene architecture](docs/scene-architecture.md) for measurement limitations.
 
