@@ -1759,8 +1759,10 @@ impl Renderer {
         let clip_top = (((RESULTS_TOP-1.0)*self.render_scale).ceil() as i32).min(clip_bottom);
         let clip_left = (12.0*self.render_scale).ceil() as i32;
         let clip_right = (self.panel_px.0 as i32-clip_left).max(clip_left);
-        let clip_bands=self.curve.bottom_clip_bands(ctx.logical.0 as f32,visible_h,self.params.radius,
-            sx,sy,rim,[clip_left,clip_top,clip_right,clip_bottom]);
+        let clip_bands=if self.mode_merging && self.reveal_t<=0.0 {Vec::new()}else{
+            self.curve.bottom_clip_bands(ctx.logical.0 as f32,visible_h,self.params.radius,
+                sx,sy,rim,[clip_left,clip_top,clip_right,clip_bottom])
+        };
         let merge_input_right=self.mode_input_right(self.panel_px.0 as f32/self.render_scale);
         self.text_renderer
             .prepare_with_custom(
@@ -1786,7 +1788,6 @@ impl Renderer {
                     // under the buttons. The caret follows via `caret_base_x`.
                     let q_left = self.input_left - self.input_scroll * self.render_scale;
                     let q_bounds_left = self.input_left as i32;
-                    let bar_w = self.panel_px.0 as f32 / self.render_scale;
                     let input_right = (merge_input_right*self.render_scale) as i32;
                     // Calculator answer/expression clip: stop before the copy
                     // button on the card's right so big numbers don't overlap it,

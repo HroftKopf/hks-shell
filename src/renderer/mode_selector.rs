@@ -129,7 +129,7 @@ fn merge_body_distance(curve:&Curve,bw:f32,h:f32,x:f32,y:f32)->f32{
     let qx=px-hw+curve.span*r;
     let qy=py-hh+r;
     let mut d=(px-hw).max(py-hh);
-    if qx>0.0 && qy>0.0{
+    if qx>0.0 && qy>0.0 && d<8.0{
         for &[nx,ny,b,_] in &curve.planes{d=d.max(nx*qx+ny*qy-b*r);}
     }
     d

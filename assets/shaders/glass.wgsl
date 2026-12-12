@@ -338,7 +338,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let edge_alpha = a;
     // Clip only at the search divider here. The final inner silhouette
     // coverage already masks controls at the exact rounded bottom edge.
-    let result_clip = smootherstep(59.0,60.0,p.y);
+    let list_alpha=select(1.0,smootherstep(0.0,0.05,u.anim.x),u.merge.x>0.0);
+    let result_clip = smootherstep(59.0,60.0,p.y)*list_alpha;
 
     // Shared inline result, completion or action hint.
     if u.inline_hint.y>0.0 {
@@ -492,7 +493,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let x_fade = smootherstep(0.0, 2.0, p.x - inset)
             * smootherstep(0.0, 2.0, (res.x - inset) - p.x);
         if (dy < 0.8) {
-            let dcov = (1.0 - smootherstep(0.0, 0.8, dy)) * coverage * x_fade;
+            let dcov = (1.0 - smootherstep(0.0, 0.8, dy)) * coverage * x_fade * list_alpha;
             rgb = mix(rgb, u.palette[1].rgb, dcov * 0.64);
             a = max(a, dcov * 0.48);
         }
@@ -528,7 +529,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let track_bot = res.y - 32.0;
         let track_c = vec2<f32>(sb_x, (track_top + track_bot) * 0.5);
         let track_d = sd_control(p-track_c,6u);
-        let track_cov = (1.0 - smootherstep(-0.75, 0.75, track_d)) * coverage;
+        let track_cov = (1.0 - smootherstep(-0.75, 0.75, track_d)) * coverage * list_alpha;
         rgb = mix(rgb, u.palette[1].rgb, track_cov * 0.07);
         a = max(a, track_cov * 0.07);
 

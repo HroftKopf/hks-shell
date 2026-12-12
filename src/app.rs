@@ -1498,8 +1498,11 @@ impl App {
         self.scroll_target = 0.0;
         self.scroll_end_pinned=false;
         self.caret_clock = Instant::now(); // caret solid right after typing
-        // Stagger-reveal only the first list shown after opening (consume the
-        // arm); typing or switching modes afterwards shows the list instantly.
+        // Start the confirmation clock after the synchronous search, so slow
+        // providers cannot consume the first frames of the animation.
+        if self.mode_merging && self.mode_pos>=0.999 {self.mode_anim=Instant::now();}
+        // Confirmation always reveals the list after the body grows.
+        // Ordinary typing retains the existing first-list-only reveal.
         if self.mode_merging || self.reveal_armed {
             self.revealing = true;
             self.reveal_anim = if self.mode_merging{
