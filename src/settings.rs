@@ -7,7 +7,7 @@ use crate::renderer::{hierarchy::{Label,LayerNode,Rect,SceneIcon},layout::horizo
 pub const CORNER_RADIUS:f32=20.0;
 const SIDEBAR_RADIUS:f32=17.0;
 const MAX_GROUP_WIDTH:f32=720.0;
-const SIDEBAR:f32=188.0;
+const SIDEBAR:f32=200.0;
 const PADDING:f32=10.0;
 const GAP:f32=10.0;
 const FG:[u8;4]=[31,31,34,255];
@@ -369,11 +369,11 @@ fn sidebar_surface(rect:Rect)->LayerNode{
 }
 // One analytic draw. The window mask clips the top, bottom and left
 // falloff at its narrow inset; the right falloff extends into the content.
-const SHADOW_SOFTNESS:f32=22.0;
+const SHADOW_SOFTNESS:f32=49.0;
 const SHADOW_OFFSET_X:f32=5.0;
 fn sidebar_shadow(rect:Rect)->LayerNode{
     let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X,y,w,h]),SIDEBAR_RADIUS,[0.0,0.0,0.0,0.18]);
+    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X,y,w,h]),SIDEBAR_RADIUS,[0.0,0.0,0.0,0.09]);
     shadow.shadow_softness=SHADOW_SOFTNESS;
     LayerNode{panel:Some(shadow),..Default::default()}
 }
@@ -385,7 +385,7 @@ mod tests{
         assert_eq!(a[0].0[2],SIDEBAR);
         assert_eq!(a[0].0[2],b[0].0[2]);
         assert_eq!(b[1].0[2]-a[1].0[2],200.0);
-        assert_eq!(hit(INITIAL,Page::General,[203.0,110.0],0.0),None);
+        assert_eq!(hit(INITIAL,Page::General,[215.0,110.0],0.0),None);
     }
     #[test]fn opaque_light_window_and_sidebar_outline(){
         let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,hover:None,status:None,config:crate::config::Config::default()};
@@ -400,7 +400,8 @@ mod tests{
         let shadow=root.children[0].panel.unwrap();
         assert_eq!(shadow.shadow_softness,SHADOW_SOFTNESS);
         assert!(SHADOW_SOFTNESS-SHADOW_OFFSET_X>PADDING);
-        assert!(SHADOW_SOFTNESS+SHADOW_OFFSET_X>=24.0);
+        assert_eq!(SHADOW_SOFTNESS+SHADOW_OFFSET_X,54.0);
+        assert_eq!(shadow.fill[3],0.09);
         assert!(root.children[1].panel.is_none());
     }
     #[test]fn hit_targets_follow_layout(){

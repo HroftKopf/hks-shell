@@ -635,3 +635,8 @@ window clips the other sides, and the content no longer repaints the shared
 background over the shadow. Sidebar categories use 15px labels and 22px icons;
 preference rows use 14px labels. Native fractional-scale mapping is unchanged;
 settings logs the received scale numerator for verification.
+
+Settings v8 widens the sidebar to 200 logical px and softens its shadow:
+49 px falloff with the existing 5 px rightward offset (54 px total support,
+twice the previous rightward reach), with maximum alpha reduced to 0.09.
+The outer window still clips the shadow at the narrow surrounding insets.
