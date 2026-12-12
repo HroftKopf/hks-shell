@@ -179,7 +179,7 @@ struct Ui {
     padding: i32,
     canvas_height: Option<i32>,
     frame_callback: Option<wayland_client::protocol::wl_callback::WlCallback>,
-    frame_requested_at: Option<Instant>,
+    frame_gate: crate::frame::FrameGate,
     frame_pacing: bool,
     layer_surface: LayerSurface,
     surface_width: i32,
@@ -585,8 +585,8 @@ impl App {
             destination: (on_w,on_h),
             padding,
             canvas_height,
-            frame_callback:None,frame_requested_at:None,
-            frame_pacing:canvas_height.is_some() && std::env::var_os("HKS_FRAME_CALLBACKS").is_some(),
+            frame_callback:None,frame_gate:Default::default(),
+            frame_pacing:std::env::var_os("HKS_FRAME_CALLBACKS").is_some(),
             layer_surface,
             surface_width: width,
             surface_height: open_h,
@@ -1622,7 +1622,17 @@ impl App {
     }
 
     fn frame_waiting(&self)->bool {
-        self.ui.as_ref().is_some_and(|ui|ui.frame_pacing && ui.frame_callback.is_some() && ui.frame_requested_at.is_some_and(|t|t.elapsed()<Duration::from_millis(100)))
+        if self.close_anim.is_some(){return false;}
+        self.ui.as_ref().is_some_and(|ui|ui.frame_pacing && ui.frame_callback.is_some() && ui.frame_gate.waiting(Instant::now()))
+    }
+
+    pub fn frame_poll_budget(&self,normal:Duration)->Duration {
+        let Some(ui)=self.ui.as_ref() else {return normal;};
+        if !ui.frame_pacing {return normal;}
+        if self.close_anim.is_some(){return normal.min(Duration::from_millis(2));}
+        if let Some(wait)=ui.frame_gate.remaining(Instant::now()) {return normal.min(wait);}
+        if self.dirty && ui.renderer.is_some(){return Duration::ZERO;}
+        normal
     }
 
     /// True if a redraw was requested since the last call (and clears it).
@@ -1672,15 +1682,15 @@ impl App {
             }
             if ui.frame_pacing && ui.frame_callback.is_none() {
                 ui.frame_callback=Some(ui.layer_surface.wl_surface().frame(qh,()));
-                ui.frame_requested_at=Some(Instant::now());
+                ui.frame_gate.release();
             }
             if !r.render() {
                 // A failed acquisition has not committed the callback. Retry
                 // without waiting for a callback that the server cannot send yet.
-                ui.frame_requested_at=None;
+                ui.frame_gate.release();
                 self.dirty=true;
-            } else if ui.frame_pacing && ui.frame_callback.is_some() && ui.frame_requested_at.is_none() {
-                ui.frame_requested_at=Some(Instant::now());
+            } else if ui.frame_pacing && ui.frame_callback.is_some() {
+                ui.frame_gate.submitted(Instant::now());
             }
         }
     }
@@ -1901,7 +1911,7 @@ impl Dispatch<wayland_client::protocol::wl_callback::WlCallback,()> for App {
     fn event(state:&mut Self,proxy:&wayland_client::protocol::wl_callback::WlCallback,event:wayland_client::protocol::wl_callback::Event,_:&(),_:&Connection,_:&QueueHandle<Self>) {
         if let wayland_client::protocol::wl_callback::Event::Done{..}=event {
             if let Some(ui)=state.ui.as_mut() && ui.frame_callback.as_ref()==Some(proxy) {
-                ui.frame_callback=None;ui.frame_requested_at=None;
+                ui.frame_callback=None;ui.frame_gate.release();
             }
         }
     }

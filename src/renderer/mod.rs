@@ -30,7 +30,7 @@ pub(crate) mod hierarchy;
 mod resources;
 pub(crate) mod layout;
 use resources::CurveCache;
-use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES};
+use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES, RootComposition, begin_color_pass};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
 use scale::{LogicalPx, RenderContext};
@@ -1451,7 +1451,7 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let transitioning = self.transition_pose != [1.0,1.0,1.0,0.0];
+        let transitioning = RootComposition::from_pose(self.transition_pose).isolated();
         let source_view = if transitioning {
             let size = wgpu::Extent3d { width: self.config.width, height: self.config.height, depth_or_array_layers: 1 };
             if self.transition_target.as_ref().is_none_or(|t| t.size() != size) {
@@ -1733,22 +1733,7 @@ impl Renderer {
             });
 
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("glass pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: source_view.as_ref().unwrap_or(&view),
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = begin_color_pass(&mut encoder,source_view.as_ref().unwrap_or(&view),wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"glass pass");
             // The analytic launcher shader is still a single background command.
             // Keep glyphs batched above it in the same render pass.
             let placement = RasterPlacement::panel(self.panel_px, self.pad_px);
@@ -1782,12 +1767,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 2, resource: self.transition_uniform.as_entire_binding() },
                 ],
             });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("transition composite"), color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view, resolve_target: None, depth_slice: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
-            });
+            let mut pass = begin_color_pass(&mut encoder,&view,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"transition composite");
             pass.set_pipeline(&self.transition_pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);

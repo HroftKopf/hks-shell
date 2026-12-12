@@ -1,6 +1,7 @@
 mod app;
 mod animation;
 mod perf;
+mod frame;
 mod window;
 mod clipboard;
 mod config;
@@ -134,6 +135,7 @@ fn main() {
         if app.needs_animation_frames() {
             remaining = remaining.min(Duration::from_millis(2));
         }
+        remaining=app.frame_poll_budget(remaining);
         let timeout = Timespec {
             tv_sec: remaining.as_secs() as _,
             tv_nsec: remaining.subsec_nanos() as _,

@@ -68,3 +68,22 @@ mod tests {
 // The launcher uses a specialized analytic layer for its glass, shadow and
 // internal controls, followed by ordered text/icon commands. Generic windows
 // lower LayerNode commands through GroupRenderer; both preserve paint order.
+
+/// Both scene backends use the same color attachment contract. Specialized
+/// material pipelines are not forced into the generic panel shader.
+pub(super) fn begin_color_pass<'a>(encoder:&'a mut wgpu::CommandEncoder,view:&wgpu::TextureView,load:wgpu::LoadOp<wgpu::Color>,label:&str)->wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label:Some(label),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
+            view,resolve_target:None,depth_slice:None,ops:wgpu::Operations{load,store:wgpu::StoreOp::Store},
+        })],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,multiview_mask:None,
+    })
+}
+/// A root composition either paints directly or isolates the whole scene for
+/// an effect. The neutral path never needs a temporary texture.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum RootComposition {Direct,Isolated}
+impl RootComposition {
+    pub fn from_pose(pose:[f32;4])->Self {if pose==[1.0,1.0,1.0,0.0]{Self::Direct}else{Self::Isolated}}
+    pub fn isolated(self)->bool {self==Self::Isolated}
+}
+#[cfg(test)] mod root_tests {use super::*;#[test] fn neutral_path_has_no_group(){assert!(!RootComposition::from_pose([1.0,1.0,1.0,0.0]).isolated());assert!(RootComposition::from_pose([1.0,1.0,0.8,0.0]).isolated());assert!(RootComposition::from_pose([1.0,1.0,1.0,2.0]).isolated());}}

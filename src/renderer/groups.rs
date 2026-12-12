@@ -179,14 +179,7 @@ impl GroupRenderer {
     }
 }
 fn begin<'a>(encoder:&'a mut wgpu::CommandEncoder,view:&wgpu::TextureView,load:wgpu::LoadOp<wgpu::Color>)->wgpu::RenderPass<'a> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label:Some("group composition"),
-        color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-            view,resolve_target:None,depth_slice:None,
-            ops:wgpu::Operations{load,store:wgpu::StoreOp::Store},
-        })],
-        depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,multiview_mask:None,
-    })
+    super::composition::begin_color_pass(encoder,view,load,"group composition")
 }
 fn clear(encoder:&mut wgpu::CommandEncoder,view:&wgpu::TextureView) {
     drop(begin(encoder,view,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));

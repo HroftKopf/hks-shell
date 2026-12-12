@@ -199,3 +199,16 @@ changes, while presentation updates their existing glyph positions. Atlas
 trim occurs before rebuilding the batch, not during reuse. Specialized
 launcher analytic layer remains distinct from generic group rendering; full
 migration is not claimed. Build and visual checks pending.
+
+## 4.4 / 4.5: shared composition contract and frame gate
+
+Checkpoint: checkpoint/launcher-animation-stable (5a0b808). Both renderers
+share color-pass construction; launcher root isolation is an explicit
+composition decision, preserving the existing analytic material, glyph order
+and transition shader. The generic tree remains a separate lowering backend;
+this is not a full migration of launcher controls into LayerNode.
+FrameGate models committed callback waits, failed acquisition retries and a
+100ms watchdog. HKS_FRAME_CALLBACKS=1 is independently opt-in; default FIFO
+behavior is unchanged. Dismissal bypasses the callback gate to preserve the
+approved 100ms fade and 60ms backdrop cutoff. Tests cover root isolation and
+frame gate state; compile and visual validation pending.
