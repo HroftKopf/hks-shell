@@ -59,11 +59,17 @@ pub fn region(curve:&Curve,w:f32,p:f32,dest:(i32,i32),scale:(f32,f32),center_xy:
     for row in top..bottom {
         let y=(row as f32+0.5-cy)/sy+HEIGHT*0.5;
         let mut start=None;
-        for col in left..right {
+        let mut col=left;
+        while col<right {
             let x=(col as f32+0.5-cx)/sx+w*0.5;
-            if distance(curve,w,x,y,p)<=-inset {
+            let d=distance(curve,w,x,y,p)+inset;
+            if d<=0.0 {
                 if start.is_none(){start=Some(col);}
             } else if let Some(a)=start.take(){out.push([a,row,col-a,1]);}
+            // A 1-Lipschitz distance cannot cross the threshold within
+            // this run; skip interior pixels without changing the mask.
+            let step=((d.abs()*sx*0.95).floor() as i32).max(1);
+            col=col.saturating_add(step).min(right);
         }
         if let Some(a)=start {out.push([a,row,right-a,1]);}
     }
@@ -84,6 +90,22 @@ mod tests {
             assert!(distance(&c,w,x-31.0,27.0,0.0)<0.0);
         }
         assert_eq!(hit(w,0.0,553.0,27.0),None);
+    }
+    #[test] fn optimized_mask_matches_exhaustive_samples() {
+        let c=Curve::for_height(1.0,27.0,HEIGHT);
+        for p in [0.1,0.42,0.65,0.82,1.0] {
+            let (w,h)=(580,74);
+            let scale=1.0;
+            let center=[290.0,37.0];
+            let rects=region(&c,580.0,p,(w,h),(scale,scale),center);
+            for y in 0..h {for x in 0..w {
+                let px=x as f32+0.5;
+                let py=y as f32+0.5-center[1]+HEIGHT*0.5;
+                let expected=distance(&c,580.0,px,py,p)<=-1.0;
+                let actual=rects.iter().any(|r|x>=r[0]&&x<r[0]+r[2]&&y>=r[1]&&y<r[1]+r[3]);
+                assert_eq!(actual,expected,"p={p} x={x} y={y}");
+            }}
+        }
     }
     #[test] fn mask_excludes_detached_gaps_at_fractional_scale() {
         let c=Curve::for_height(1.0,27.0,HEIGHT);

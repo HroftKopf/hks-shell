@@ -703,7 +703,6 @@ impl App {
         match event.keysym {
             Keysym::Escape => {
                 if self.mode_chooser_active() {self.close_mode_chooser(true,false);}
-                else if self.mode!=Mode::All {self.mode=Mode::All;self.on_query_changed();}
                 else {self.hide();}
             }
             Keysym::Return | Keysym::KP_Enter => {
