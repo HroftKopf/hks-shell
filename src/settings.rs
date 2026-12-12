@@ -7,7 +7,9 @@ use crate::renderer::{hierarchy::{Label,LayerNode,Rect,SceneIcon},layout::horizo
 pub const CORNER_RADIUS:f32=20.0;
 const SIDEBAR_RADIUS:f32=17.0;
 const MAX_GROUP_WIDTH:f32=720.0;
-const SIDEBAR:f32=200.0;
+// Independent interface zoom, applied before Wayland output scaling.
+const UI_SCALE:f32=1.15;
+const SIDEBAR:f32=210.0;
 const PADDING:f32=10.0;
 const GAP:f32=10.0;
 const FG:[u8;4]=[31,31,34,255];
@@ -23,8 +25,8 @@ const HISTORY_MAX:usize=64;
 const CATEGORY_H:f32=30.0;
 const CATEGORY_GAP:f32=3.0;
 const CATEGORY_GROUP_GAP:f32=10.0;
-pub const INITIAL:[u32;2]=[820,560];
-pub const MINIMUM:[u32;2]=[680,420];
+pub const INITIAL:[u32;2]=[943,644];
+pub const MINIMUM:[u32;2]=[782,500];
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Page {Wifi,Bluetooth,Network,Battery,General,Accessibility,Appearance,DesktopDock,Displays,MenuBar,Launcher,Wallpaper,Notifications,Sound,Focus,Language,About}
@@ -51,11 +53,12 @@ impl Default for Settings {
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
-    horizontal_split(size.map(|x|x as f32),PADDING,GAP,SIDEBAR,260.0)
+    horizontal_split(size.map(|x|x as f32/UI_SCALE),PADDING/UI_SCALE,GAP/UI_SCALE,SIDEBAR,260.0)
 }
 pub fn panels(size:[u32;2])->Vec<Rect>{
-    layout(size).map(|l|vec![l.sidebar,l.content]).unwrap_or_default()
+    layout(size).map(|l|vec![l.sidebar,l.content].into_iter().map(|r|Rect(r.0.map(|v|v*UI_SCALE))).collect()).unwrap_or_default()
 }
+fn design_point(point:[f64;2])->[f64;2]{point.map(|v|v/f64::from(UI_SCALE))}
 fn contains(rect:Rect,p:[f64;2])->bool{
     let [x,y,w,h]=rect.0;let [px,py]=p.map(|v|v as f32);
     px>=x && px<x+w && py>=y && py<y+h
@@ -119,7 +122,7 @@ impl Settings {
     fn can_back(&self)->bool{self.history_index>0}
     fn can_forward(&self)->bool{self.history_index+1<self.history.len()}
     fn active_hit(&self,size:[u32;2],p:[f64;2])->Option<Hit>{
-        hit(size,self.page,p,self.sidebar_scroll).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,_=>true})
+        hit(size,self.page,design_point(p),self.sidebar_scroll).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,_=>true})
     }
     fn show_page(&mut self,page:Page){
         self.page=page;
@@ -161,9 +164,9 @@ impl Settings {
     }
     pub fn scroll_sidebar(&mut self,size:[u32;2],p:[f64;2],delta:f32)->bool{
         let Some(l)=layout(size) else{return false;};
-        if !delta.is_finite()||!contains(sidebar_view(l.sidebar),p){return false;}
+        if !delta.is_finite()||!contains(sidebar_view(l.sidebar),design_point(p)){return false;}
         let old=self.sidebar_scroll;
-        self.sidebar_scroll=(old+delta).clamp(0.0,scroll_limit(l.sidebar));
+        self.sidebar_scroll=(old+delta/UI_SCALE).clamp(0.0,scroll_limit(l.sidebar));
         if old==self.sidebar_scroll{return false;}
         self.pointer(size,Some(p));true
     }
@@ -318,6 +321,9 @@ impl Settings {
         let mut root=LayerNode{panel:Some(background),mask_to_panel:true,..Default::default()};
         root.children.push(sidebar_shadow(l.sidebar));
         root.children.extend([content,sidebar]);
+        // Transform every interactive subtree together; the outer window
+        // contour stays in unscaled compositor logical coordinates.
+        for child in &mut root.children{child.transform.scale=UI_SCALE;}
         root
     }
 }
@@ -389,9 +395,9 @@ fn nav_divider(rect:Rect)->LayerNode{
     LayerNode{panel:Some(plate(Rect([x+w*0.5-0.5,y+(h-height)*0.5,1.0,height]),0.5,[0.0,0.0,0.0,0.065])),..Default::default()}
 }
 fn sidebar_surface(rect:Rect)->LayerNode{
-    let mut p=plate(rect,SIDEBAR_RADIUS,SIDEBAR_FILL);
+    let mut p=plate(rect,SIDEBAR_RADIUS/UI_SCALE,SIDEBAR_FILL);
     p.outline=[1.0;4];
-    p.outline_width=1.0;
+    p.outline_width=1.0/UI_SCALE;
     LayerNode{panel:Some(p),mask_to_panel:true,..Default::default()}
 }
 // One analytic draw. The window mask clips the top, bottom and left
@@ -400,19 +406,21 @@ const SHADOW_SOFTNESS:f32=49.0;
 const SHADOW_OFFSET_X:f32=5.0;
 fn sidebar_shadow(rect:Rect)->LayerNode{
     let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X,y,w,h]),SIDEBAR_RADIUS,[0.0,0.0,0.0,0.07]);
-    shadow.shadow_softness=SHADOW_SOFTNESS;
+    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X/UI_SCALE,y,w,h]),SIDEBAR_RADIUS/UI_SCALE,[0.0,0.0,0.0,0.07]);
+    shadow.shadow_softness=SHADOW_SOFTNESS/UI_SCALE;
     LayerNode{panel:Some(shadow),..Default::default()}
 }
 #[cfg(test)]
 mod tests{
     use super::*;
     #[test]fn sidebar_fixed_and_gap_has_no_controls(){
-        let a=panels(INITIAL);let b=panels([1020,700]);
-        assert_eq!(a[0].0[2],SIDEBAR);
+        let a=panels(INITIAL);let b=panels([INITIAL[0]+200,700]);
+        assert_eq!(a[0].0[2],SIDEBAR*UI_SCALE);
         assert_eq!(a[0].0[2],b[0].0[2]);
-        assert_eq!(b[1].0[2]-a[1].0[2],200.0);
-        assert_eq!(hit(INITIAL,Page::General,[215.0,110.0],0.0),None);
+        assert!((b[1].0[2]-a[1].0[2]-200.0).abs()<0.001);
+        let l=layout(INITIAL).unwrap();
+        let gap_x=(l.sidebar.0[0]+l.sidebar.0[2]+l.content.0[0])*0.5;
+        assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0),None);
     }
     #[test]fn opaque_light_window_and_sidebar_outline(){
         let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,hover:None,status:None,config:crate::config::Config::default()};
@@ -423,13 +431,27 @@ mod tests{
         let sidebar=root.children.last().unwrap().panel.unwrap();
         assert_eq!(sidebar.fill,SIDEBAR_FILL);
         assert_eq!(sidebar.outline,[1.0;4]);
-        assert_eq!(sidebar.radius,SIDEBAR_RADIUS);
+        assert!((sidebar.radius*UI_SCALE-SIDEBAR_RADIUS).abs()<0.001);
+        assert!((sidebar.outline_width*UI_SCALE-1.0).abs()<0.001);
+        assert_eq!(root.children.last().unwrap().transform.scale,UI_SCALE);
         let shadow=root.children[0].panel.unwrap();
-        assert_eq!(shadow.shadow_softness,SHADOW_SOFTNESS);
+        assert!((shadow.shadow_softness*UI_SCALE-SHADOW_SOFTNESS).abs()<0.001);
         assert!(SHADOW_SOFTNESS-SHADOW_OFFSET_X>PADDING);
         assert_eq!(SHADOW_SOFTNESS+SHADOW_OFFSET_X,54.0);
         assert_eq!(shadow.fill[3],0.07);
         assert!(root.children[1].panel.is_none());
+    }
+    #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
+        use crate::renderer::hierarchy::CompositeCommand;
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,hover:None,status:None,config:crate::config::Config::default()};
+        let l=layout(INITIAL).unwrap();
+        let (r,page)=category_rows(l.sidebar,0.0)[0];
+        let [x,y,w,h]=r.0;
+        let physical=[f64::from((x+w*0.5)*UI_SCALE),f64::from((y+h*0.5)*UI_SCALE)];
+        assert_eq!(s.active_hit(INITIAL,physical),Some(Hit::Category(page)));
+        let commands=s.scene(INITIAL).composition(Rect([0.0,0.0,INITIAL[0] as f32,INITIAL[1] as f32]));
+        assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Text(label,_) if label.text=="Wi-Fi" && (label.font_size-15.0*UI_SCALE).abs()<0.001)));
+        assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Icon(icon,_) if icon.name==Page::Wifi.icon() && (icon.rect.0[2]-22.0*UI_SCALE).abs()<0.001)));
     }
     #[test]fn navigation_capsule_has_independent_shadow_and_white_outline(){
         let l=layout(INITIAL).unwrap();

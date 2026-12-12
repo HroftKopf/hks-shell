@@ -648,3 +648,9 @@ white outline and an independent 9 px soft shadow offset 1.5 px downward.
 Settings v10 uses mirrored, centered vector chevrons in the navigation capsule,
 a subtle 1px by 16px divider, and a softer 12px shadow with alpha 0.035 and
 1px downward offset. The white 0.7px outline and sidebar styling are unchanged.
+
+Settings v11 applies independent 115% UI zoom to text, icons, controls,
+layout and hit targets, before native Wayland fractional raster scaling.
+Sidebar width is 210 design px (241.5 logical px after UI zoom); outer
+padding, gap, sidebar outline, radius and tuned shadow stay unchanged in
+logical coordinates. Initial/minimum dimensions are 943x644 and 782x500.
