@@ -440,6 +440,7 @@ pub struct Renderer {
     mode_pos: f32,
     mode_stretch: f32,
     mode_merging:bool,
+    mode_hover:Option<usize>,
     /// Big calculator answer drawn over the first result row (empty = none).
     answer_buffer: Buffer,
     inline_hint_buffer: Buffer,
@@ -787,7 +788,7 @@ impl Renderer {
             sel_height: 0.0,
             row_count: 0.0,
             caret_base_x: CHIP_LEFT + 62.0 + CHIP_GAP,
-            caret_offset: -2.0,
+            caret_offset: -0.9,
             input_scroll: 0.0,
             results_left: RESULT_LEFT,
             sel_grow: 1.0,
@@ -826,6 +827,7 @@ impl Renderer {
             mode_pos: 0.0,
             mode_stretch: 0.0,
             mode_merging:false,
+            mode_hover:None,
             answer_buffer,
             inline_hint_buffer,
             inline_hint_key:None,
@@ -882,7 +884,8 @@ impl Renderer {
             self.mode_glyphs.push(CustomGlyph {
                 id:IconCache::compose(blurred.unwrap_or(base),alpha),
                 left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
-                width:size,height:size,color:Some(Palette::color(self.params.palette.symbol,255)),
+                width:size,height:size,color:Some(Palette::color(
+                    if self.mode_hover==Some(i) && p>=1.0 && !self.mode_merging {[133,143,148]}else{self.params.palette.symbol},255)),
                 snap_to_physical_pixel:p>=1.0,metadata:0,
             });
         }
@@ -994,7 +997,7 @@ impl Renderer {
     /// and the caret byte offset (`cursor`) within it.
     pub fn set_text(&mut self, text: &str, placeholder: bool, cursor: usize) {
         // Cursor/placeholder affect placement, even when the shape is unchanged.
-        let previous=(self.text_color,self.input_scroll,self.query_line_w);
+        let previous=(self.text_color,self.input_scroll,self.query_line_w,self.caret_base_x);
         self.text_color = Palette::color(
             if placeholder {self.params.palette.symbol} else {self.params.palette.foreground},255);
         if self.input_shape_key.as_deref()!=Some(text) {
@@ -1021,9 +1024,9 @@ impl Renderer {
                 .fold(0.0_f32, f32::max)
         };
         let raw_caret = if placeholder {
-            left - 2.0
+            left - 0.9 // right edge of the 1.8px caret touches the text origin
         } else if cursor >= text.len() {
-            left + line_w() - 1.0 // caret at the very end of the text
+            left + line_w() + 0.9 // caret immediately after the final glyph advance
         } else {
             // Caret before the glyph that begins at/after the cursor byte.
             let x = self
@@ -1032,7 +1035,7 @@ impl Renderer {
                 .flat_map(|run| run.glyphs.iter())
                 .find(|g| g.start >= cursor)
                 .map_or_else(&line_w, |g| g.x);
-            left + x
+            left + x - 0.9
         };
         // Horizontal scroll: when the caret would run under the mode buttons on
         // the right, shift the whole input left so the caret/tail stays visible.
@@ -1045,7 +1048,7 @@ impl Renderer {
         self.caret_base_x = raw_caret - self.input_scroll;
         // Where the inline ghost completion begins (end of the query text).
         self.query_line_w = if placeholder { 0.0 } else { line_w() };
-        if previous!=(self.text_color,self.input_scroll,self.query_line_w){self.glyphs_dirty=true;self.write_uniforms();}
+        if previous!=(self.text_color,self.input_scroll,self.query_line_w,self.caret_base_x){self.glyphs_dirty=true;self.write_uniforms();}
     }
 
     /// Set the inline `in:<dir>` completion shown dim after the query (empty
@@ -1242,6 +1245,16 @@ impl Renderer {
         if self.mode_merging {mode_selector::merge_shape(w,1.0-self.mode_stretch)[0]-10.0}
         else{mode_selector::input_right(w,self.mode_stretch)}
     }
+    // Hover only changes the tint of the detached mode symbol. Reuse
+    // the same atlas entry; no rasterization or extra GPU pass.
+    pub fn set_mode_hover(&mut self,hover:Option<usize>)->bool {
+        let hover=hover.filter(|&i|i<MODE_ICONS.len() && self.mode_stretch>=1.0 && !self.mode_merging);
+        if self.mode_hover==hover{return false;}
+        self.mode_hover=hover;
+        self.rebuild_mode_glyphs();
+        self.glyphs_dirty=true;
+        true
+    }
     pub fn set_mode_highlight(&mut self, pos:f32, progress:f32,merging:bool) {
         let p=progress.clamp(0.0,1.0);
         if self.mode_pos==pos && self.mode_stretch==p && self.mode_merging==merging {return;}
@@ -1249,6 +1262,7 @@ impl Renderer {
         let progress_changed=self.mode_stretch!=p || self.mode_merging!=merging;
         self.mode_stretch=p;
         self.mode_merging=merging;
+        if p<1.0 || merging{self.mode_hover=None;}
         self.glyphs_dirty=true;
         self.rebuild_mode_glyphs();
         if progress_changed {
@@ -1669,9 +1683,9 @@ impl Renderer {
         self.icon_anchor.set_size(Some(width as f32),Some(height as f32));
         self.chip_buffer.set_size(Some(width as f32),Some(height as f32));
         self.chip_width=0.0;
-        self.mode_pos=0.0;self.mode_stretch=0.0;self.mode_merging=false;
+        self.mode_pos=0.0;self.mode_stretch=0.0;self.mode_merging=false;self.mode_hover=None;
         self.chip_text_left=CHIP_LEFT*scale;self.input_left=CHIP_LEFT*scale;
-        self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-2.0;
+        self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-0.9;
         self.inline_hint_key=None;
         self.inline_hint_calculator=false;
         self.copy_hover=0.0;self.hover_top=0.0;

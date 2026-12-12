@@ -362,8 +362,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Magnifier icon on the left (centered at x=28, row center y=27.0).
     let icon_center = vec2<f32>(28.0, 26.0);
     let ip = p - icon_center;
-    let ring = abs(length(ip) - 6.5) - 1.5;
-    let handle = sd_segment(ip, vec2<f32>(4.6, 4.6), vec2<f32>(9.3, 9.3)) - 1.5;
+    let ring = abs(length(ip) - 6.5) - 1.1;
+    let handle = sd_segment(ip, vec2<f32>(4.6, 4.6), vec2<f32>(9.3, 9.3)) - 1.1;
     let icon_d = min(ring, handle);
     let icon_cov = (1.0 - smootherstep(-0.75, 0.75, icon_d)) * coverage * select(1.0,0.0,u.mode_sel.x>=1.0);
     rgb = mix(rgb, u.palette[2].rgb, icon_cov);
@@ -384,7 +384,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (u.caret_x > 0.5) {
         let cd = sd_control(p - vec2<f32>(u.caret_x, 27.0),0u);
         let ccov = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage * u.caret_alpha;
-        rgb = mix(rgb, u.palette[0].rgb, ccov);
+        rgb = mix(rgb, vec3<f32>(0.0), ccov);
         a = mix(a,1.0,ccov);
     }
 

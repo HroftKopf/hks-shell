@@ -1361,7 +1361,16 @@ impl App {
     /// Switch the pointer between the "hand" (over clickable elements) and the
     /// default arrow, based on a design-space position. No-op without the
     /// cursor-shape protocol, or when the cursor is already right.
+    fn update_mode_hover(&mut self,pos:Option<(f32,f32)>){
+        let hover=pos.and_then(|(x,y)|self.mode_button_at(x,y))
+            .and_then(|mode|(mode.index() as usize).checked_sub(1));
+        if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){
+            if r.set_mode_hover(hover){self.dirty=true;}
+        }
+    }
+
     fn update_cursor(&mut self, dx: f32, dy: f32) {
+        self.update_mode_hover(Some((dx,dy)));
         let want_pointer = self.point_is_clickable(dx, dy);
         if want_pointer == self.cursor_is_pointer {
             return;
@@ -2488,6 +2497,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.scrollbar_drag=None;
+                    self.update_mode_hover(None);
                     self.update_copy_hover(None);
                     self.cursor_is_pointer = false;
                     self.update_hovered_row(None);
