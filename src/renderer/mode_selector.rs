@@ -184,9 +184,9 @@ pub fn icon_alpha(p:f32,i:usize)->f32 {
     let lag=i as f32*0.035;
     smooth(0.50+lag,0.83+lag,p)
 }
-pub fn icon_blur_level(p:f32,i:usize)->u8 {
+pub fn icon_blur(p:f32,i:usize)->f32 {
     let lag=i as f32*0.035;
-    ((1.0-smooth(0.60+lag,0.91+lag,p))*BLUR_LEVELS as f32).round() as u8
+    (1.0-smooth(0.60+lag,0.91+lag,p))*BLUR_LEVELS as f32
 }
 pub fn input_right(w:f32,p:f32)->f32 {main_width(w,p)-10.0}
 
@@ -215,8 +215,8 @@ pub fn merge_icon_alpha(w:f32,t:f32,i:usize)->f32{
     // The glyph batch also clips its covered pixels at the moving edge.
     1.0-smooth(cx+7.0,cx+18.0,width)
 }
-pub fn merge_icon_blur(t:f32)->u8{
-    (smooth(0.0,0.30,t)*BLUR_LEVELS as f32).round() as u8
+pub fn merge_icon_blur(t:f32)->f32{
+    smooth(0.0,0.30,t)*BLUR_LEVELS as f32
 }
 fn merge_body_distance(curve:&Curve,bw:f32,h:f32,x:f32,y:f32)->f32{
     let (hw,hh,r)=curve.panel(bw,h,27.0);
@@ -607,7 +607,7 @@ mod tests{
             assert_eq!(radius_x(w,1.0,i),26.5);
             assert_eq!(icon_alpha(0.5,i),0.0);
             assert_eq!(icon_alpha(1.0,i),1.0);
-            assert_eq!(icon_blur_level(1.0,i),0);
+            assert_eq!(icon_blur(1.0,i),0.0);
             assert_eq!(hit(w,1.0,center(w,1.0,i),27.0),Some(i));
         }
         assert_eq!(radius_y(0.0,1),20.0);
@@ -632,5 +632,17 @@ mod tests{
             assert!(has(x(553.0),cy as i32));
             assert!(!has(x(522.0),cy as i32));
         }
+    }
+}
+
+#[cfg(test)]
+mod smooth_symbol_tests {
+    use super::*;
+    #[test] fn blur_tracks_do_not_quantize(){
+        let a=icon_blur(0.75,0);let b=icon_blur(0.751,0);
+        assert!(a>b && a-b<0.1);
+        assert_eq!(merge_icon_blur(0.0),0.0);
+        assert_eq!(merge_icon_blur(1.0),BLUR_LEVELS as f32);
+        assert!(merge_icon_blur(0.151)>merge_icon_blur(0.150));
     }
 }

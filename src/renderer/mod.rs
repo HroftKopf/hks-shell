@@ -34,6 +34,7 @@ pub(crate) mod layout;
 pub(crate) mod mode_selector;
 use resources::CurveCache;
 mod gpu_profile;
+mod mode_symbols;
 use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES, begin_color_pass};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
 use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
@@ -351,6 +352,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    mode_symbols: mode_symbols::ModeSymbols,
     root_effect: composition::RootEffect,
     result_effect: composition::RootEffect,
     gpu_profile: Option<gpu_profile::GpuProfile>,
@@ -786,6 +788,7 @@ impl Renderer {
             cache: None,
         });
 
+        let mode_symbols=mode_symbols::ModeSymbols::new(&device,&queue,format);
         let root_effect = composition::RootEffect::new(&device,format);
         let result_effect = composition::RootEffect::new_overlay(&device,format);
         let gpu_profile=gpu_profile::GpuProfile::new(&device,&queue);
@@ -796,6 +799,7 @@ impl Renderer {
             queue,
             config,
             pipeline,
+            mode_symbols,
             root_effect, result_effect, gpu_profile, transition_pose: [1.0,1.0,1.0,0.0],
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(canvas_height.is_some()),
@@ -884,9 +888,6 @@ impl Renderer {
 
     /// Retained icon batch: blurred icons come into focus as droplets settle.
     fn rebuild_mode_glyphs(&mut self) {
-        let w=self.context.logical.0 as f32;
-        let p=self.mode_stretch;
-        let sharp_size=MODE_ICON*mode_selector::unit(w);
         self.mode_glyphs.clear();
         // Header only: draw outgoing/incoming symbols together. The
         // magnifier remains analytic in WGSL, driven by weight zero.
@@ -907,28 +908,7 @@ impl Renderer {
                 snap_to_physical_pixel:true,metadata:0,
             });
         }
-        for (i,&icon) in MODE_ICONS.iter().enumerate() {
-            let alpha=(if self.mode_merging {mode_selector::merge_icon_alpha(w,1.0-p,i)}
-                else {mode_selector::icon_alpha(p,i)})*self.presentation.opacity;
-            let level=if self.mode_merging {mode_selector::merge_icon_blur(1.0-p)}
-                else{mode_selector::icon_blur_level(p,i)};
-            let Some(base)=self.icon_id(icon) else {continue;};
-            if alpha<=0.0 {continue;}
-            let blurred=if level>0 {
-                self.icon_cache.borrow_mut().mode_blur_id(base,level)
-            } else {None};
-            let size=if blurred.is_some(){sharp_size*4.0/3.0}else{sharp_size};
-            let cx=mode_selector::center(w,if self.mode_merging {1.0}else{p},i);
-            self.mode_glyphs.push(CustomGlyph {
-                id:IconCache::compose(blurred.unwrap_or(base),alpha),
-                left:cx-size*0.5,top:BAR_H*0.5-size*0.5,
-                width:size,height:size,color:Some(Palette::color(
-                    if (self.mode_hover==Some(i) || self.mode_pos==(i+1) as f32) && p>=1.0 && !self.mode_merging {[133,143,148]}else{self.params.palette.symbol},255)),
-                // The merge centers are stationary. Do not switch to a
-                // fractional glyph origin when the closing clock starts.
-                snap_to_physical_pixel:p>=1.0 || self.mode_merging,metadata:0,
-            });
-        }
+        // Detached symbols are drawn by ModeSymbols with fractional GPU quads.
     }
 
     /// Set the result rows: title, (possibly empty) subtitle, and optional icon
@@ -2047,38 +2027,11 @@ impl Renderer {
                                     as u8,
                             ),
                         }));
-                        // Header symbols remain in front. Detached mode
-                        // glyphs are behind the growing body: clip them at
-                        // its moving right edge instead of fading early.
-                    let header_count=if self.mode_merging{
-                        self.mode_glyphs.iter().take_while(|g|g.left<50.0).count()
-                    }else{self.mode_glyphs.len()};
-                    let (header,detached)=self.mode_glyphs.split_at(header_count);
                     areas.push(GlyphCommand::Icon(IconLayer {
-                            buffer: &self.icon_anchor,
-                            left: 0.0,
-                            top: 0.0,
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: 0,
-                                top: 0,
-                                right: self.panel_px.0 as i32,
-                                bottom: self.panel_px.1 as i32,
-                            },
-                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            glyphs: header,
-                        }));
-                    if !detached.is_empty(){
-                        areas.push(GlyphCommand::Icon(IconLayer {
-                            buffer:&self.icon_anchor,left:0.0,top:0.0,scale:self.render_scale,
-                            bounds:TextBounds{
-                                left:((body_width-0.5)*sx).ceil() as i32,
-                                top:0,right:self.panel_px.0 as i32,bottom:self.panel_px.1 as i32,
-                            },
-                            default_color:fade(TextColor::rgba(255,255,255,255)),
-                            glyphs:detached,
-                        }));
-                    }
+                        buffer:&self.icon_anchor,left:0.0,top:0.0,scale:self.render_scale,
+                        bounds:TextBounds{left:0,top:0,right:self.panel_px.0 as i32,bottom:self.panel_px.1 as i32},
+                        default_color:fade(TextColor::rgba(255,255,255,255)),glyphs:&self.mode_glyphs,
+                    }));
                         // Small "expr =" line above the answer (empty otherwise).
                     result_areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.calc_expr_buffer,
@@ -2201,6 +2154,7 @@ impl Renderer {
         }
         drop(glyphs);
         let encode=crate::perf::span(crate::perf::Stage::Encode);
+        let draw_mode_symbols=self.mode_symbols.prepare(&self.queue,ctx.logical.0 as f32,ctx.logical.1 as f32,sx,self.panel_px.1 as f32/ctx.logical.1 as f32,self.mode_stretch,self.mode_merging,self.mode_pos,self.mode_hover,self.params.palette.symbol,self.presentation.opacity);
 
         let mut encoder = self
             .device
@@ -2231,6 +2185,7 @@ impl Renderer {
                         self.text_renderer
                             .render(&self.text_atlas, &self.viewport, &mut pass)
                             .expect("text render failed");
+                        if draw_mode_symbols{self.mode_symbols.draw(&mut pass);}
                     }
                 }
             }
