@@ -446,17 +446,15 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         if (row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
             let row_top = 61.0 + row * 53.0 - u.scroll_offset;
             let tile_center = vec2<f32>(37.0, row_top + 26.5);
-            // Selected row's tile grows with the lift (mode_sel.w = sel_grow).
-            let sel_row = round((u.sel_top - 61.0 + u.scroll_offset) / 53.0);
-            let is_sel = u.sel_height > 0.5 && abs(row - sel_row) < 0.5;
-            let tile_idx=select(4u,5u,is_sel);
+            // Identical icon tile size for normal and selected rows.
+            let tile_idx=4u;
             let td=sd_control(p-tile_center,tile_idx);
             let tile_cov=1.0-smootherstep(-0.75,0.75,td);
             let fade=coverage*result_clip*reveal_a(row);
-            // Small exterior shadow, offset down 1.4 logical px. The
+            // Small exterior shadow, offset down 0.7 logical px. The
             // shadow uses the same rounded geometry as the icon tile.
-            let shadow_d=sd_control(p-tile_center-vec2<f32>(0.0,1.4),tile_idx);
-            let shadow=(1.0-smootherstep(-0.7,2.4,shadow_d))
+            let shadow_d=sd_control(p-tile_center-vec2<f32>(0.0,0.7),tile_idx);
+            let shadow=(1.0-smootherstep(-0.35,1.2,shadow_d))
                 *(1.0-tile_cov)*fade*u.palette[4].a;
             // Composite the black shadow and white tile over the current
             // translucent material in premultiplied space, then return to

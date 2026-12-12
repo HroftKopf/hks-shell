@@ -24,12 +24,12 @@ use std::path::{Path, PathBuf};
 
 use glyphon::{ContentType, RasterizeCustomGlyphRequest, RasterizedCustomGlyph};
 
-/// Icon sizes (physical px) result rows request: normal and selected (grown).
-/// Derived from ICON_INNER(27) at a 1.2 output scale and the 1.12 selection grow.
+/// Icon size (physical px) at the reference 1.2 output scale.
+/// Normal and selected rows share the same 27 logical px icon.
 /// NOTE: still fixed to the 1.2 scale — making these track the runtime
 /// `Renderer::render_scale` is a separate follow-up (icon re-rasterization).
 /// Kept here so the cache can be pre-rasterized at startup.
-pub const RESULT_ICON_SIZES: [u32; 2] = [32, 36];
+pub const RESULT_ICON_SIZES: [u32; 1] = [32];
 
 /// A decoded icon source, rasterized on demand at the requested size.
 // The variants differ a lot in size (a parsed SVG tree vs an RGBA bitmap), but

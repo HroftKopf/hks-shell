@@ -31,7 +31,7 @@ impl Palette {
         on_accent:[255,255,255],
         expanded_opacity:0.50,
         icon_tile:[255,255,255],
-        icon_tile_shadow:0.14,
+        icon_tile_shadow:0.07,
     };
     pub fn color(rgb:[u8;3],alpha:u8)->Color{Color::rgba(rgb[0],rgb[1],rgb[2],alpha)}
     pub fn uniforms(self)->[[f32;4];5]{

@@ -93,7 +93,6 @@ const NAME_DY: f32 = 13.0;
 const ICON_LEFT: f32 = 20.0; // icon tile left
 const ICON_SIZE: f32 = 34.0; // app icon tile
 const ICON_INNER: f32 = 27.0; // app icon inside the tile
-const ICON_SEL_GROW: f32 = 1.12; // selected row: icon grows this much at full lift
 
 // Stagger-reveal of the results list: each row fades in `REVEAL_STAGGER` s after
 // the one above it, over `REVEAL_FADE` s. Kept in sync with the shader (tiles)
@@ -244,7 +243,6 @@ impl Uniforms {
         let h=visual_height.unwrap_or(lh);
         let row_w=(lw-24.0).max(0.002);
         let small=params.corner_smoothing_small;
-        let grow=2.5*sel_grow;
         // Indices are shared with the analytic shader. The actual flat
         // lengths, not launcher height, determine each control's ramps.
         let specs=[
@@ -253,7 +251,7 @@ impl Uniforms {
             (row_w,(sel_height-5.0).max(0.002),17.0,params.corner_smoothing_row),
             (row_w,54.0+calc_grow.max(0.0),23.5,params.corner_smoothing_card),
             (34.0,34.0,12.0,small),
-            (34.0+2.0*grow,34.0+2.0*grow,12.0+grow*0.5,small),
+            (34.0,34.0,12.0,small),
             (3.0,(h-16.0-sb_track_top).max(0.002),1.5,small),
             (5.0,(scrollbar_height-2.0).max(0.002),2.5,small),
         ];
@@ -921,7 +919,7 @@ impl Renderer {
     fn update_row_glyphs(&mut self) {
         for k in 0..self.icon_glyphs.len() {
             let i=self.icon_rows[k];
-            let size=if i==self.selected {(ICON_INNER*(1.0+(ICON_SEL_GROW-1.0)*self.sel_grow)).round()}else{ICON_INNER};
+            let size=ICON_INNER;
             let left=ICON_LEFT+ICON_SIZE*0.5-size*0.5;
             let top=RESULTS_TOP+i as f32*ROW_H+ROW_H*0.5-self.scroll_offset-size*0.5;
             let id=IconCache::compose(self.icon_bases[k],reveal_alpha(self.reveal_t,i));
