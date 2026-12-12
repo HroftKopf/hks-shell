@@ -28,6 +28,15 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use app::App;
 
+// Fast reopening is the normal daemon behavior. The explicit zero
+// overrides preserve a low-memory/cold-renderer profiling path.
+pub(crate) fn gpu_persistence_enabled()->bool {
+    std::env::var("HKS_PERSIST_GPU").as_deref()!=Ok("0")
+}
+fn gpu_prewarm_enabled()->bool {
+    gpu_persistence_enabled() && std::env::var("HKS_GPU_PREWARM").as_deref()!=Ok("0")
+}
+
 fn main() {
     if std::env::args().any(|arg| arg == "--settings") {
         window::run_settings();
@@ -114,7 +123,7 @@ fn main() {
 
     // Only the autostart daemon prewarms. A direct hotkey launch would simply
     // move the cold cost earlier on the same critical path.
-    if start_hidden && std::env::var_os("HKS_GPU_PREWARM").is_some() {
+    if start_hidden && gpu_prewarm_enabled() {
         app.prewarm_gpu(&connection,&queue_handle);
     }
 

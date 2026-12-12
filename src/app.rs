@@ -695,7 +695,7 @@ impl App {
         self.intro_armed=false;
         self.dirty=false;
         if let Some(mut ui) = self.ui.take() {
-            if std::env::var_os("HKS_PERSIST_GPU").is_some() || std::env::var_os("HKS_GPU_PREWARM").is_some() {
+            if crate::gpu_persistence_enabled() {
                 if let Some(mut renderer)=ui.renderer.take(){
                     renderer.detach_surface();
                     self.parked_renderer=Some(renderer);

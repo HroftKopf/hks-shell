@@ -123,8 +123,8 @@ subsequent toggle command.
 | `HKS_LOW_MEMORY=0` | Restore upstream WGPU memory allocation hint; MemoryUsage is otherwise the default |
 | `HKS_FIXED_CANVAS=0` | Disable the fixed backing surface; enabled by default when client blur is supported |
 | `HKS_FRAME_CALLBACKS=1` | Experimental Wayland frame-callback pacing |
-| `HKS_PERSIST_GPU=1` | Retain renderer resources after hiding |
-| `HKS_GPU_PREWARM=1` | Prewarm GPU resources in daemon mode; implies persistence |
+| `HKS_PERSIST_GPU=0` | Disable default renderer retention after hiding (also disables prewarm) |
+| `HKS_GPU_PREWARM=0` | Disable default startup GPU prewarm; retain the renderer after first use unless persistence is disabled |
 | `HKS_PROFILE=1` | CPU wall-clock profiling and client frame intervals |
 | `HKS_GPU_PROFILE=1` | GPU timestamps where supported |
 | `HKS_MEMORY_PROFILE=1` | Memory/cache/index diagnostic counters |
@@ -140,7 +140,7 @@ HKS_FRAME_CALLBACKS=1 HKS_GPU_PREWARM=1 \
   ~/.local/bin/hks-shell --daemon
 ```
 
-Frame callbacks and GPU prewarming remain opt-in.
+GPU prewarming and renderer retention are enabled by default. Frame callbacks remain opt-in. After updating, restart the hidden daemon rather than waiting for the first hotkey to start it cold.
 For profiling, also set the diagnostic variables above. See
 [scene architecture](docs/scene-architecture.md) for measurement limitations.
 

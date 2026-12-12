@@ -80,4 +80,4 @@ esac
 printf 'Start: %s/hks-shell --daemon\n' "$bin"
 printf 'Niri visual fragment: %s/niri.kdl\n' "$data"
 echo 'Compositor configuration was not modified. See INSTALL.md.'
-echo 'After an update, stop the old daemon before launching the new binary.'
+echo 'After an update, stop the old daemon and restart the installed binary with --daemon (GPU prewarm is enabled by default).'

@@ -674,3 +674,10 @@ uses only the parent clip instead of clipping the icon's fractional own
 bounds. Bundled settings SVGs use cached 4x supersampling with box coverage
 averaging in premultiplied RGBA. The atlas and draw sizes remain native;
 other launcher icon rasterization paths are unchanged.
+
+Launcher GPU prewarm in hidden daemon mode and detached renderer retention are
+now defaults, not opt-in experiments. HKS_GPU_PREWARM=0 disables the initial
+warmup; HKS_PERSIST_GPU=0 disables both retention and prewarm for low-memory
+or cold-path comparisons. Bare hotkey startup does not prewarm before showing;
+its first open is cold, but subsequent opens reuse the renderer. Frame callback
+pacing remains independently opt-in.
