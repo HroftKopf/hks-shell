@@ -40,6 +40,16 @@ use std::rc::Rc;
 
 pub use icons::{IconCache, RESULT_ICON_SIZES};
 
+pub(crate) fn gpu_instance()->wgpu::Instance {
+    let mut desc=wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    if std::env::var_os("WGPU_BACKEND").is_none(){desc.backends=wgpu::Backends::VULKAN;}
+    wgpu::Instance::new(desc)
+}
+pub(crate) fn memory_hints()->wgpu::MemoryHints {
+    if std::env::var_os("HKS_LOW_MEMORY").is_some(){wgpu::MemoryHints::MemoryUsage}
+    else {wgpu::MemoryHints::default()}
+}
+
 // Search-row text layout (logical px). Row is BAR_H=54 tall (native, no downscale).
 const TEXT_TOP: f32 = 17.5;
 const FONT_SIZE: f32 = 18.5; // input font
@@ -453,7 +463,7 @@ impl Renderer {
 
     fn initialize(display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,render_scale:f32,params:GlassParams,icon_cache:Rc<RefCell<IconCache>>,continuous:bool,attach:bool,canvas_height:Option<u32>)->Self {
         let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+            gpu_instance();
 
         let surface=Self::create_surface(&instance,display_ptr,surface_ptr).expect("failed to create wgpu surface");
 
@@ -470,7 +480,7 @@ impl Renderer {
             required_features: gpu_profile::GpuProfile::features(&adapter),
             required_limits: wgpu::Limits {max_texture_dimension_2d:adapter.limits().max_texture_dimension_2d,..wgpu::Limits::downlevel_defaults()},
             experimental_features: wgpu::ExperimentalFeatures::default(),
-            memory_hints: wgpu::MemoryHints::default(),
+            memory_hints: memory_hints(),
             trace: wgpu::Trace::Off,
         }))
         .expect("failed to request device");

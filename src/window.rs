@@ -139,7 +139,7 @@ pub fn run_preview() {
     surface.commit();
     while !state.configured && !state.closed {events.blocking_dispatch(&mut state).expect("initial configure");}
     if state.closed {return;}
-    let instance=wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance=crate::renderer::gpu_instance();
     let raw_display=RawDisplayHandle::Wayland(WaylandDisplayHandle::new(NonNull::new(conn.backend().display_ptr() as *mut c_void).unwrap()));
     let raw_window=RawWindowHandle::Wayland(WaylandWindowHandle::new(NonNull::new(surface.id().as_ptr() as *mut c_void).unwrap()));
     let gpu_surface=unsafe {instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {

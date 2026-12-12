@@ -475,6 +475,7 @@ impl App {
         // Renderer::prewarm drops the WGPU probe before returning.
         probe.destroy();
         self.parked_renderer=Some(renderer);
+        self.icon_cache.borrow().report_memory("prewarm");
         eprintln!("[gpu-lifetime] startup prewarm in {:.3} ms; no mapped window",started.elapsed().as_secs_f64()*1000.0);
     }
 
@@ -652,6 +653,7 @@ impl App {
             // Dropping `ui` destroys the renderer (wgpu surface) before the
             // layer surface (which destroys the wl_surface) — see Ui field order.
         }
+        self.icon_cache.borrow().report_memory("hidden");
     }
 
     fn ensure_renderer(&mut self, connection: &Connection) {

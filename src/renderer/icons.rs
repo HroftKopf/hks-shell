@@ -3,6 +3,22 @@
 //! custom-glyph mechanism (so icons ride the existing text pipeline).
 
 use std::cell::RefCell;
+
+const FULL_BUDGET:usize=16*1024*1024;
+const FADED_BUDGET:usize=4*1024*1024;
+
+#[derive(Default)]
+struct BitmapCache {entries:HashMap<(u16,u32,u32),Vec<u8>>,bytes:usize}
+impl BitmapCache {
+    fn get(&self,key:&(u16,u32,u32))->Option<&Vec<u8>> {self.entries.get(key)}
+    fn insert(&mut self,key:(u16,u32,u32),data:&[u8],budget:usize){
+        if data.len()>budget{return;}
+        if let Some(old)=self.entries.remove(&key){self.bytes-=old.len();}
+        if self.bytes.saturating_add(data.len())>budget {self.entries.clear();self.bytes=0;}
+        self.bytes+=data.len();self.entries.insert(key,data.to_vec());
+    }
+}
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -43,13 +59,22 @@ pub struct IconCache {
     /// Full-alpha rasterized premultiplied-RGBA bitmaps keyed by (base, w, h).
     /// `RefCell` so `rasterize` can fill it behind a shared borrow (glyphon's
     /// callback only gives us `&self`).
-    full: RefCell<HashMap<(u16, u32, u32), Vec<u8>>>,
+    full: RefCell<BitmapCache>,
     /// Faded variants keyed by (composed glyph id, w, h) — the full bitmap
     /// scaled by the bucket's opacity, so a fade reuses one decode/rasterize.
-    faded: RefCell<HashMap<(u16, u32, u32), Vec<u8>>>,
+    faded: RefCell<BitmapCache>,
 }
 
 impl IconCache {
+    /// Payload accounting only; excludes SVG trees, allocator overhead and GPU atlas.
+    pub fn report_memory(&self,phase:&str){
+        if std::env::var_os("HKS_MEMORY_PROFILE").is_none(){return;}
+        let full=self.full.borrow();let faded=self.faded.borrow();
+        let decoded_raster_bytes:usize=self.sources.iter().map(|s|match s{IconSource::Raster(img)=>img.as_raw().len(),IconSource::Svg(_)=>0}).sum();
+        let svg_count=self.sources.iter().filter(|s|matches!(s,IconSource::Svg(_))).count();
+        eprintln!("[memory] {phase} icons names={} sources={} svg={} decoded_raster_bytes={} full_entries={} full_bytes={} faded_entries={} faded_bytes={}",self.ids.len(),self.sources.len(),svg_count,decoded_raster_bytes,full.entries.len(),full.bytes,faded.entries.len(),faded.bytes);
+    }
+
     /// Compose a renderable glyph id from a base icon id and an opacity in
     /// 0..1. `alpha == 1` yields the opaque bucket (the pre-warmed bitmap).
     pub fn compose(base: u16, alpha: f32) -> u16 {
@@ -82,7 +107,7 @@ impl IconCache {
         }
         let source = self.sources.get(base as usize)?;
         let data = rasterize_source(source, w, h)?;
-        self.full.borrow_mut().insert(key, data.clone());
+        self.full.borrow_mut().insert(key, &data, FULL_BUDGET);
         Some(data)
     }
 
@@ -118,7 +143,7 @@ impl IconCache {
             .iter()
             .map(|&c| (c as f32 * alpha).round() as u8)
             .collect();
-        self.faded.borrow_mut().insert(fkey, data.clone());
+        self.faded.borrow_mut().insert(fkey, &data, FADED_BUDGET);
         Some(RasterizedCustomGlyph {
             data,
             content_type: ContentType::Color,
@@ -290,3 +315,5 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
 
     Some(data)
 }
+
+#[cfg(test)] mod bitmap_budget_tests {use super::*;#[test] fn budget_and_replacement(){let mut c=BitmapCache::default();c.insert((1,1,1),&[0;4],8);c.insert((1,1,1),&[0;3],8);assert_eq!(c.bytes,3);c.insert((2,1,1),&[0;6],8);assert_eq!(c.bytes,6);assert_eq!(c.entries.len(),1);c.insert((3,1,1),&[0;9],8);assert_eq!(c.bytes,6);}}

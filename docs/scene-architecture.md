@@ -289,3 +289,17 @@ bilinear safety margin. Source texture size, shader weights, uniform layout,
 blur timing, and default non-canvas path remain unchanged. The optimization
 targets client-side effects, not Niri's backdrop blur. Build, visual and
 performance validation pending.
+
+## 5.8: backend selection and memory experiment
+
+Vulkan is the default instance backend (launcher and scene preview), while
+WGPU_BACKEND overrides it explicitly. HKS_LOW_MEMORY=1 selects the WGPU
+MemoryUsage allocation hint for the launcher, not a hard VRAM limit.
+CPU icon bitmap payloads are bounded to 16 MiB opaque and 4 MiB faded;
+when a cache exceeds its budget it clears its entries before insertion.
+Decoded sources and stable IDs are retained. HKS_MEMORY_PROFILE=1 reports
+bitmap payload counts, decoded raster bytes and SVG count at prewarm and
+hide. This does not account for SVG tree allocations or Glyphon GPU atlas.
+Compare identical launch workloads with and without HKS_LOW_MEMORY; build
+and runtime validation pending. Explicit WGPU_BACKEND=all restores old
+backend probing where supported.
