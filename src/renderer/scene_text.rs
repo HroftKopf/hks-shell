@@ -4,7 +4,7 @@ use super::{hierarchy::{Label,Rect,SceneIcon},scale::RenderContext};
 pub struct SceneText {
     fonts:FontSystem,swash:SwashCache,atlas:TextAtlas,viewport:Viewport,
     slots:Vec<TextRenderer>,
-    shapes:Vec<(String,[u32;4],Buffer)>,
+    shapes:Vec<(String,[u32;5],Buffer)>,
     icons:super::IconCache,
 }
 impl SceneText {
@@ -27,26 +27,43 @@ impl SceneText {
         if w<=0.0 || h<=0.0 || label.font_size<=0.0 {return false;}
         let [sx,sy]=context.raster_scale();
         let [bx,by,bw,bh]=bounds.0;
-        let key=[w.to_bits(),h.to_bits(),label.font_size.to_bits(),u32::from(label.align_right)];
+        let key=[w.to_bits(),h.to_bits(),label.font_size.to_bits(),u32::from(label.align_right),u32::from(label.input_caret.is_some())];
         while self.slots.len()<=index {
             self.slots.push(TextRenderer::new(&mut self.atlas,device,wgpu::MultisampleState::default(),None));
-            self.shapes.push((String::new(),[0;4],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
+            self.shapes.push((String::new(),[0;5],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
         }
         let (cached_text,cached_key,buffer)=&mut self.shapes[index];
         if *cached_key!=key || *cached_text!=label.text {
             *buffer=Buffer::new(&mut self.fonts,Metrics::new(label.font_size,label.font_size*1.35));
             buffer.set_size(Some(w),Some(h));
+            if label.input_caret.is_some(){buffer.set_wrap(glyphon::cosmic_text::Wrap::None);}
             buffer.set_text(&label.text,&Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),Shaping::Advanced,if label.align_right{Some(glyphon::cosmic_text::Align::Right)}else{None});
             buffer.shape_until_scroll(&mut self.fonts,false);
             *cached_key=key;
             cached_text.clone_from(&label.text);
         }
         let [red,green,blue,alpha]=label.color;
-        let area=TextArea{buffer:&*buffer,left:x*sx,top:y*sy,scale:sy,
+        // The input uses one shared centered line box for the placeholder,
+        // typed text and caret. Scroll by measured glyph advance, not a
+        // fixed character count. Ordinary labels keep their old layout.
+        let (top,scroll,line_w)=if label.input_caret.is_some(){
+            let line_w=buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max);
+            (y+(h-label.font_size*1.35)*0.5,(line_w+2.0-w).max(0.0),line_w)
+        }else{(y,0.0,0.0)};
+        // IconCache reserves the final incomplete alpha bucket, so this
+        // custom glyph ID cannot collide with a cached icon.
+        const CARET_ID:u16=u16::MAX;
+        let caret=[CustomGlyph{id:CARET_ID,left:line_w+0.3,top:(label.font_size*1.35-label.font_size*1.15)*0.5,
+            width:1.0,height:label.font_size*1.15,color:Some(Color::rgba(red,green,blue,alpha)),snap_to_physical_pixel:true,metadata:0}];
+        let custom_glyphs=if label.input_caret==Some(true){&caret[..]}else{&[]};
+        let area=TextArea{buffer:&*buffer,left:(x-scroll)*sx,top:top*sy,scale:sy,
             bounds:TextBounds{left:(bx*sx).ceil() as i32,top:(by*sy).ceil() as i32,
                 right:((bx+bw)*sx).floor() as i32,bottom:((by+bh)*sy).floor() as i32},
-            default_color:Color::rgba(red,green,blue,alpha),custom_glyphs:&[]};
-        match self.slots[index].prepare_with_custom(device,queue,&mut self.fonts,&mut self.atlas,&self.viewport,[area],&mut self.swash,|_|None) {
+            default_color:Color::rgba(red,green,blue,alpha),custom_glyphs};
+        match self.slots[index].prepare_with_custom(device,queue,&mut self.fonts,&mut self.atlas,&self.viewport,[area],&mut self.swash,|req|{
+            if req.id!=CARET_ID{return None;}
+            Some(glyphon::RasterizedCustomGlyph{data:vec![255;req.width as usize*req.height as usize],content_type:glyphon::ContentType::Mask})
+        }) {
             Ok(())=>true,Err(e)=>{eprintln!("scene text prepare: {e:?}");false}
         }
     }
@@ -60,7 +77,7 @@ impl SceneText {
         let [bx,by,bw,bh]=clip.0;
         while self.slots.len()<=index {
             self.slots.push(TextRenderer::new(&mut self.atlas,device,wgpu::MultisampleState::default(),None));
-            self.shapes.push((String::new(),[0;4],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
+            self.shapes.push((String::new(),[0;5],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
         }
         let empty=Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0));
         let glyph=[CustomGlyph{id:super::IconCache::compose(base,icon.opacity),left:0.0,top:0.0,

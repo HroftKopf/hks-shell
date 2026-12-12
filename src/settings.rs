@@ -32,7 +32,7 @@ pub const MINIMUM:[u32;2]=[782,500];
 pub enum Page {Wifi,Bluetooth,Network,Battery,General,Accessibility,Appearance,DesktopDock,Displays,MenuBar,Launcher,Wallpaper,Notifications,Sound,Focus,Language,About}
 const PAGES:[Page;17]=[Page::Wifi,Page::Bluetooth,Page::Network,Page::Battery,Page::General,Page::Accessibility,Page::Appearance,Page::DesktopDock,Page::Displays,Page::MenuBar,Page::Launcher,Page::Wallpaper,Page::Notifications,Page::Sound,Page::Focus,Page::Language,Page::About];
 impl Page {
-    fn title(self)->&'static str {match self{Self::Wifi=>"Wi-Fi",Self::Bluetooth=>"Bluetooth",Self::Network=>"Network",Self::Battery=>"Battery",Self::General=>"General",Self::Accessibility=>"Accessibility",Self::Appearance=>"Appearance",Self::DesktopDock=>"Desktop & Dock",Self::Displays=>"Displays",Self::MenuBar=>"Menu Bar",Self::Launcher=>"Spotlight",Self::Wallpaper=>"Wallpaper",Self::Notifications=>"Notifications",Self::Sound=>"Sound",Self::Focus=>"Focus",Self::Language=>"Language",Self::About=>"About"}}
+    fn title(self)->&'static str {match self{Self::Wifi=>"Wi-Fi",Self::Bluetooth=>"Bluetooth",Self::Network=>"Network",Self::Battery=>"Battery",Self::General=>"General",Self::Accessibility=>"Accessibility",Self::Appearance=>"Appearance",Self::DesktopDock=>"Desktop & Dock",Self::Displays=>"Displays",Self::MenuBar=>"Menu Bar",Self::Launcher=>"Launcher",Self::Wallpaper=>"Wallpaper",Self::Notifications=>"Notifications",Self::Sound=>"Sound",Self::Focus=>"Focus",Self::Language=>"Language",Self::About=>"About"}}
     fn icon(self)->&'static str {match self{Self::Wifi=>"filetype:settings-wifi",Self::Bluetooth=>"filetype:settings-bluetooth",Self::Network=>"filetype:settings-network",Self::Battery=>"filetype:settings-battery",Self::General=>"filetype:settings-general",Self::Accessibility=>"filetype:settings-accessibility",Self::Appearance=>"filetype:settings-appearance",Self::DesktopDock=>"filetype:settings-desktop-dock",Self::Displays=>"filetype:settings-displays",Self::MenuBar=>"filetype:settings-menu-bar",Self::Launcher=>"filetype:settings-launcher",Self::Wallpaper=>"filetype:settings-wallpaper",Self::Notifications=>"filetype:settings-notifications",Self::Sound=>"filetype:settings-sound",Self::Focus=>"filetype:settings-focus",Self::Language=>"filetype:settings-language",Self::About=>"filetype:settings-about"}}
     fn next(self,back:bool)->Self{let i=PAGES.iter().position(|p|*p==self).unwrap_or(0);PAGES[(i+if back{PAGES.len()-1}else{1})%PAGES.len()]}
 }
@@ -260,9 +260,7 @@ impl Settings {
         if self.search_focused{field.outline=ACCENT;field.outline_width=1.0;}
         sidebar.children.push(LayerNode{panel:Some(field),..Default::default()});
         sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
-        let tail:String=self.query.chars().rev().take(17).collect::<Vec<_>>().into_iter().rev().collect();
-        let display=if self.query.is_empty()&&!self.search_focused{"Search".into()}else if self.search_focused{format!("{tail}│")}else{tail};
-        sidebar.children.push(label([x+30.0,y+5.0,w-56.0,24.0],&display,13.0,if self.query.is_empty()&&!self.search_focused{SECONDARY}else{FG}));
+        sidebar.children.push(search_label(search,&self.query,self.search_focused));
         if !self.query.is_empty(){
             let [cx,cy,_,_]=clear_rect(l.sidebar).0;
             sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-clear".into(),rect:Rect([cx+3.0,cy+4.0,16.0,16.0]),opacity:if self.hover==Some(Hit::ClearSearch){1.0}else{0.65}}),..Default::default()});
@@ -419,11 +417,18 @@ fn add_toggle(root:&mut LayerNode,rect:Rect,on:bool,hover:bool){
     let left=x+if on{w-diameter-2.0}else{2.0};
     root.children.push(LayerNode{panel:Some(plate(Rect([left,y+2.0,diameter,diameter]),diameter*0.5,[1.0;4])),..Default::default()});
 }
+fn search_label(rect:Rect,query:&str,focused:bool)->LayerNode{
+    let [x,y,w,h]=rect.0;
+    let placeholder=query.is_empty()&&!focused;
+    let mut node=label([x+30.0,y,w-56.0,h],if placeholder{"Search"}else{query},13.0,if placeholder{SECONDARY}else{FG});
+    node.label.as_mut().unwrap().input_caret=Some(focused);
+    node
+}
 fn label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
-    LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,align_right:false}),..Default::default()}
+    LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,input_caret:None,align_right:false}),..Default::default()}
 }
 fn right_label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
-    LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,align_right:true}),..Default::default()}
+    LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,input_caret:None,align_right:true}),..Default::default()}
 }
 fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
     Panel{rect:rect.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0}
@@ -582,6 +587,22 @@ mod tests{
         assert_eq!(hit(size,Page::General,[(x+3.0)as f64,(y+3.0)as f64],limit,""),Some(Hit::Category(Page::About)));
         let [vx,vy,_,_]=sidebar_view(l.sidebar).0;
         assert_eq!(hit(size,Page::General,[(vx+3.0)as f64,(vy-1.0)as f64],limit,""),None);
+    }
+    #[test]fn search_placeholder_and_input_share_geometry(){
+        let l=layout(INITIAL).unwrap();
+        let rect=search_rect(l.sidebar);
+        let empty=search_label(rect,"",false).label.unwrap();
+        let focused=search_label(rect,"",true).label.unwrap();
+        let typed=search_label(rect,"Launcher",true).label.unwrap();
+        assert_eq!(empty.rect,focused.rect);
+        assert_eq!(empty.rect,typed.rect);
+        assert_eq!(empty.font_size,typed.font_size);
+        assert_eq!(empty.text,"Search");
+        assert!(focused.text.is_empty());
+        assert_eq!(typed.text,"Launcher");
+        assert_eq!(focused.input_caret,Some(true));
+        assert_eq!(Page::Launcher.title(),"Launcher");
+        assert_eq!(filtered_pages("launcher"),vec![Page::Launcher]);
     }
     #[test]fn sidebar_search_filters_rows_and_resets_scroll(){
         let mut s=Settings::default();s.sidebar_scroll=100.0;

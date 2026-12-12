@@ -688,3 +688,8 @@ of the standard 27px inset. A packed 256-row uniform mask suppresses the
 standard white backing and its shadow for those rows, in search and browse
 including scrolling and reveal. Future built-ins can define their own tile
 color and decoration in SVG; external app and file icon styling is unchanged.
+
+The launcher settings category is named Launcher. Sidebar search uses a
+shared vertically centered single-line layout for placeholder and typed
+text, an independently rendered caret based on shaped text advance, and
+measured horizontal scrolling for long queries. No character-count truncation.
