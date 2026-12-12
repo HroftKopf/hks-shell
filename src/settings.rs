@@ -244,7 +244,7 @@ impl Settings {
         let nav=Rect([back.0[0],back.0[1],60.0,32.0]);
         content.children.extend(nav_surface(nav));
         for (r,target,enabled) in [(back,Hit::Back,self.can_back()),(forward,Hit::Forward,self.can_forward())]{
-            if enabled && self.hover==Some(target){content.children.push(LayerNode{panel:Some(plate(r,15.0,[0.28,0.34,0.39,0.08])),..Default::default()});}
+            if enabled && self.hover==Some(target){content.children.push(nav_hover(nav,r));}
             content.children.push(nav_arrow(r,target==Hit::Forward,enabled));
         }
         // Keep the subtle divider above hover fills.
@@ -383,6 +383,15 @@ fn nav_surface(rect:Rect)->[LayerNode;2]{
     [LayerNode{panel:Some(shadow),..Default::default()},
      LayerNode{panel:Some(capsule),..Default::default()}]
 }
+// Clip the common capsule silhouette to one half. The internal boundary
+// is straight, not the rounded end of a separate button.
+fn nav_hover(capsule:Rect,half:Rect)->LayerNode{
+    let [x,y,w,h]=capsule.0;
+    let inset=0.8;
+    let mut panel=plate(Rect([x+inset,y+inset,w-2.0*inset,h-2.0*inset]),h*0.5-inset,[0.0,0.0,0.0,0.055]);
+    panel.transition=0.0;
+    LayerNode{panel:Some(panel),clip:Some(half),..Default::default()}
+}
 fn nav_arrow(rect:Rect,forward:bool,enabled:bool)->LayerNode{
     let [x,y,w,h]=rect.0;
     let size=16.0;
@@ -466,6 +475,12 @@ mod tests{
         assert_eq!(capsule.outline,[1.0;4]);
         assert_eq!(capsule.outline_width,0.7);
         let forward=nav_rect(l.content,true);
+        let back_hover=nav_hover(rect,r);
+        let forward_hover=nav_hover(rect,forward);
+        assert_eq!(back_hover.clip,Some(r));
+        assert_eq!(forward_hover.clip,Some(forward));
+        assert_eq!(back_hover.panel.unwrap().rect,forward_hover.panel.unwrap().rect);
+        assert_eq!(back_hover.panel.unwrap().transition,0.0);
         let left=nav_arrow(r,false,true).icon.unwrap();
         let right=nav_arrow(forward,true,false).icon.unwrap();
         assert_eq!(left.rect.0[1],right.rect.0[1]);

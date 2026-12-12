@@ -654,3 +654,8 @@ layout and hit targets, before native Wayland fractional raster scaling.
 Sidebar width is 210 design px (241.5 logical px after UI zoom); outer
 padding, gap, sidebar outline, radius and tuned shadow stay unchanged in
 logical coordinates. Initial/minimum dimensions are 943x644 and 782x500.
+
+Settings v12 clips navigation hover to a half of the shared capsule instead
+of painting an independent rounded button, and redraws all 17 category
+SVG icons with consistent tile dimensions, symbol weight and restrained
+color gradients. The launcher Settings app icon is unchanged.
