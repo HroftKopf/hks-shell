@@ -240,11 +240,12 @@ impl Settings {
         let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
         let nav=Rect([back.0[0],back.0[1],60.0,32.0]);
         content.children.extend(nav_surface(nav));
-        for (r,target,enabled,symbol) in [(back,Hit::Back,self.can_back(),"‹"),(forward,Hit::Forward,self.can_forward(),"›")]{
-            let [bx,by,bw,bh]=r.0;
-            if enabled && self.hover==Some(target){content.children.push(LayerNode{panel:Some(plate(r,15.0,[0.28,0.34,0.39,0.11])),..Default::default()});}
-            content.children.push(label([bx+10.0,by+1.0,bw-10.0,bh],symbol,23.0,if enabled{FG}else{MUTED}));
+        for (r,target,enabled) in [(back,Hit::Back,self.can_back()),(forward,Hit::Forward,self.can_forward())]{
+            if enabled && self.hover==Some(target){content.children.push(LayerNode{panel:Some(plate(r,15.0,[0.28,0.34,0.39,0.08])),..Default::default()});}
+            content.children.push(nav_arrow(r,target==Hit::Forward,enabled));
         }
+        // Keep the subtle divider above hover fills.
+        content.children.push(nav_divider(nav));
         content.children.push(label([group_x+72.0,y+14.0,group_w-72.0,31.0],self.page.title(),20.0,FG));
 
         match self.page{
@@ -366,15 +367,26 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 // independent of the sidebar's much wider shadow.
 fn nav_surface(rect:Rect)->[LayerNode;2]{
     let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x,y+1.5,w,h]),h*0.5,[0.0,0.0,0.0,0.065]);
+    let mut shadow=plate(Rect([x,y+1.0,w,h]),h*0.5,[0.0,0.0,0.0,0.035]);
     shadow.transition=0.0;
-    shadow.shadow_softness=9.0;
+    shadow.shadow_softness=12.0;
     let mut capsule=plate(rect,h*0.5,[0.985,0.985,0.988,1.0]);
     capsule.transition=0.0;
     capsule.outline=[1.0;4];
     capsule.outline_width=0.7;
     [LayerNode{panel:Some(shadow),..Default::default()},
      LayerNode{panel:Some(capsule),..Default::default()}]
+}
+fn nav_arrow(rect:Rect,forward:bool,enabled:bool)->LayerNode{
+    let [x,y,w,h]=rect.0;
+    let size=16.0;
+    let name=if forward{"filetype:settings-nav-forward"}else{"filetype:settings-nav-back"};
+    LayerNode{icon:Some(SceneIcon{name:name.into(),rect:Rect([x+(w-size)*0.5,y+(h-size)*0.5,size,size]),opacity:if enabled{1.0}else{0.32}}),..Default::default()}
+}
+fn nav_divider(rect:Rect)->LayerNode{
+    let [x,y,w,h]=rect.0;
+    let height=16.0;
+    LayerNode{panel:Some(plate(Rect([x+w*0.5-0.5,y+(h-height)*0.5,1.0,height]),0.5,[0.0,0.0,0.0,0.065])),..Default::default()}
 }
 fn sidebar_surface(rect:Rect)->LayerNode{
     let mut p=plate(rect,SIDEBAR_RADIUS,SIDEBAR_FILL);
@@ -426,10 +438,21 @@ mod tests{
         let nodes=nav_surface(rect);
         let shadow=nodes[0].panel.unwrap();
         let capsule=nodes[1].panel.unwrap();
-        assert_eq!(shadow.shadow_softness,9.0);
+        assert_eq!(shadow.shadow_softness,12.0);
+        assert_eq!(shadow.fill[3],0.035);
         assert_eq!(capsule.rect,rect.0);
         assert_eq!(capsule.outline,[1.0;4]);
         assert_eq!(capsule.outline_width,0.7);
+        let forward=nav_rect(l.content,true);
+        let left=nav_arrow(r,false,true).icon.unwrap();
+        let right=nav_arrow(forward,true,false).icon.unwrap();
+        assert_eq!(left.rect.0[1],right.rect.0[1]);
+        assert_eq!(right.rect.0[0]-left.rect.0[0],30.0);
+        assert_eq!(left.rect.0[0]+8.0,r.0[0]+15.0);
+        assert_eq!(left.rect.0[1]+8.0,r.0[1]+16.0);
+        let divider=nav_divider(rect).panel.unwrap();
+        assert_eq!(divider.rect[0]+0.5,rect.0[0]+30.0);
+        assert_eq!(divider.rect[1]+8.0,rect.0[1]+16.0);
     }
     #[test]fn hit_targets_follow_layout(){
         let size=MINIMUM;let l=layout(size).unwrap();let [x,y,_,_]=category_rows(l.sidebar,0.0)[1].0.0;

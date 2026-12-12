@@ -644,3 +644,7 @@ The outer window still clips the shadow at the narrow surrounding insets.
 Settings v9 reduces sidebar shadow alpha to 0.07, preserving its 54 px
 rightward reach. Back/Forward share one circular capsule with a 0.7 logical px
 white outline and an independent 9 px soft shadow offset 1.5 px downward.
+
+Settings v10 uses mirrored, centered vector chevrons in the navigation capsule,
+a subtle 1px by 16px divider, and a softer 12px shadow with alpha 0.035 and
+1px downward offset. The white 0.7px outline and sidebar styling are unchanged.
