@@ -10,7 +10,7 @@
 # ============================================================================
 
 # Built-in material/color preset. Outer geometry is fixed in code.
-# Legacy material keys are accepted but the preset overrides them.
+# Select "light" or "dark". Legacy material keys remain accepted.
 theme = "light"
 
 [launcher]
@@ -26,6 +26,7 @@ tint = "#05050A"
 opacity = 0.30
 # Explicit opaque material override, applied after the theme preset.
 reduce_transparency = false
+# Optional Appearance override (35–100 percent): launcher_opacity = 82
 # Fixed in code: corner_radius = 27.0.
 # Edge softness of the silhouette (px).
 edge_feather = 0.75

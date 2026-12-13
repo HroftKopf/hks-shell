@@ -10,6 +10,7 @@ pub enum Theme {
     #[default]
     #[serde(alias="macos-style")]
     Light,
+    Dark,
 }
 
 #[derive(Clone,Copy,Debug,PartialEq)]
@@ -32,6 +33,10 @@ impl Palette {
         icon_tile:[255,255,255],
         icon_tile_shadow:0.07,
     };
+    pub const DARK:Self=Self{
+        foreground:[235,235,240],secondary:[174,177,186],symbol:[202,205,214],
+        accent:[44,111,225],on_accent:[255,255,255],icon_tile:[58,59,65],icon_tile_shadow:0.15,
+    };
     pub fn color(rgb:[u8;3],alpha:u8)->Color{Color::rgba(rgb[0],rgb[1],rgb[2],alpha)}
     pub fn uniforms(self)->[[f32;4];5]{
         let pack=|v:[u8;3],a:f32|[v[0] as f32/255.0,v[1] as f32/255.0,v[2] as f32/255.0,a];
@@ -40,6 +45,8 @@ impl Palette {
     }
 }
 impl Theme {
+    pub fn is_dark(self)->bool{self==Self::Dark}
+    pub fn key(self)->&'static str{match self{Self::Light=>"light",Self::Dark=>"dark"}}
     pub fn apply(self,mut p:GlassParams)->GlassParams{
         match self {
             Self::Light=>{
@@ -55,9 +62,88 @@ impl Theme {
                 p.shadow_softness=9.0;
                 p.shadow_offset_y=4.0;
             }
+            Self::Dark=>{
+                p.palette=Palette::DARK;
+                p.tint_rgb=[0.085,0.085,0.105];p.base_alpha=0.82;
+                p.edge_alpha_scale=1.0;p.highlight_strength=0.0;
+                p.outline_width=0.8;p.outline_opacity=0.26;p.outline_rgb=[0.72,0.72,0.76];
+                p.shadow_opacity=0.26;p.shadow_softness=9.0;p.shadow_offset_y=4.0;
+            }
         }
         p
     }
 }
 
 #[cfg(test)]mod tests{use super::*;#[test]fn light_material_is_neutral_white(){let p=Theme::Light.apply(GlassParams::default());assert_eq!(p.tint_rgb,[1.0;3]);assert_eq!(p.base_alpha,0.82);assert_eq!(p.outline_rgb[0],p.outline_rgb[2]);}}
+
+
+// The settings scene uses a shared light design palette as its semantic
+// baseline. Neutral surface tokens are mapped to dark elevations, while
+// accent colors, image contents, shadows and control thumbs are preserved.
+// This happens before composition, never on a rendered framebuffer.
+pub const CONTROL_THUMB:[f32;4]=[0.99,0.99,0.99,1.0];
+pub fn dark_settings_scene(node:&mut super::hierarchy::LayerNode){
+    if let Some(p)=node.panel.as_mut(){
+        p.fill=dark_fill(p.fill,p.shadow_softness>0.0);
+        if p.outline[3]>0.0{
+            if p.outline[..3]==[0.0;3]{p.outline[..3].copy_from_slice(&[0.86,0.86,0.90]);}
+            else if p.outline==[1.0;4]&&p.radius>0.0{p.outline=[0.37,0.37,0.40,1.0];}
+        }
+    }
+    if let Some(l)=node.label.as_mut(){
+        let rgb=[l.color[0],l.color[1],l.color[2]];
+        let out=match rgb{
+            [31,31,34]=>[235,235,239],
+            [100,100,105]=>[170,170,180],
+            [150,150,155]=>[125,125,137],
+            [0,92,190]=>[111,169,255],
+            _=>rgb,
+        };
+        l.color[..3].copy_from_slice(&out);
+    }
+    if let Some(i)=node.icon.as_mut(){dark_scene_icon(&mut i.name);}
+    for child in &mut node.children{dark_settings_scene(child);}
+}
+pub fn dark_scene_icon(name:&mut String){
+    if name.starts_with("mixer-app:")||matches!(name.as_str(),
+        "filetype:settings-search"|"filetype:settings-clear"|"filetype:settings-nav-back"|
+        "filetype:settings-nav-forward"|"filetype:settings-dropdown"|"filetype:settings-popup-arrows"|
+        "filetype:settings-checkmark"|"filetype:settings-audio-mic"|"filetype:settings-audio-speaker"|
+        "filetype:settings-audio-muted"|"filetype:settings-audio-mixed"|"filetype:settings-audio-headphones"|
+        "filetype:settings-audio-display"){
+        *name=format!("dark-ui:{name}");
+    }
+}
+fn dark_fill(c:[f32;4],shadow:bool)->[f32;4]{
+    if shadow||c[3]==0.0||c==CONTROL_THUMB{return c;}
+    let [r,g,b,a]=c;
+    if [r,g,b]==[0.0;3]{
+        // Low-opacity black represents separators/hover, not the modal scrim.
+        return if a<=0.15{[0.90,0.90,0.95,a]}else{c};
+    }
+    if (r-0.28).abs()<0.001&&(g-0.34).abs()<0.001&&(b-0.39).abs()<0.001{return [0.83,0.83,0.90,a];}
+    let max=r.max(g).max(b);let min=r.min(g).min(b);
+    if min>=0.74&&max-min<=0.06{
+        let rgb=if c==[250.0/255.0,250.0/255.0,250.0/255.0,1.0]{[0.115,0.115,0.13]}
+        else if c==[237.0/255.0,237.0/255.0,238.0/255.0,1.0]{[0.15,0.15,0.17]}
+        else if c==[246.0/255.0,246.0/255.0,247.0/255.0,1.0]{[0.17,0.17,0.19]}
+        else if min>=0.98{[0.25,0.25,0.28]}
+        else if min>=0.90{[0.21,0.21,0.24]}
+        else{let v=0.30+(0.90-min)*0.8;[v,v,v+0.03]};
+        return [rgb[0],rgb[1],rgb[2],a];
+    }
+    if r>=0.74&&g>=0.84&&b>=0.95{return [0.19,0.32,0.50,a];}
+    c
+}
+#[cfg(test)]
+mod dark_tests{
+    use super::*;
+    #[test]fn dark_preserves_accents_thumbs_and_shadows(){
+        assert_eq!(dark_fill(CONTROL_THUMB,false),CONTROL_THUMB);
+        assert_eq!(dark_fill([0.0,0.0,0.0,0.15],true),[0.0,0.0,0.0,0.15]);
+        let accent=[0.17,0.43,0.88,1.0];assert_eq!(dark_fill(accent,false),accent);
+        assert!(dark_fill([1.0;4],false)[0]<0.4);
+        let mut photo="wallpaper-photo:/tmp/example.png".to_owned();dark_scene_icon(&mut photo);assert_eq!(photo,"wallpaper-photo:/tmp/example.png");
+        let p=Theme::Dark.apply(GlassParams::default());assert!(p.tint_rgb[0]<0.2);assert_eq!(p.palette,Palette::DARK);
+    }
+}

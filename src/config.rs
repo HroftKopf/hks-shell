@@ -66,6 +66,8 @@ pub struct Glass {
     pub opacity: f32,
     /// User override applied after the theme preset.
     pub reduce_transparency: bool,
+    /// Explicit Appearance override; legacy opacity remains preset-owned.
+    pub launcher_opacity: Option<u32>,
     /// Legacy key, accepted but ignored. See CORNER_RADIUS.
     pub corner_radius: f32,
     pub edge_feather: f32,
@@ -109,6 +111,7 @@ impl Default for Glass {
             tint: "#05050A".to_string(),
             opacity: 0.30,
             reduce_transparency:false,
+            launcher_opacity:None,
             corner_radius: CORNER_RADIUS, // total smoothed corner extent
             edge_feather: 0.75,
             material_fade_width: 20.0,
@@ -178,6 +181,7 @@ impl Config {
             corner_smoothing_card: self.glass.corner_smoothing_card,
             corner_smoothing_small: self.glass.corner_smoothing_small,
         });
+        if let Some(value)=self.glass.launcher_opacity{params.base_alpha=value.clamp(35,100) as f32/100.0;}
         if self.glass.reduce_transparency{params.base_alpha=1.0;}
         params
     }
@@ -206,6 +210,16 @@ fn toggle_transparency_text(text:&str)->Result<String,String>{
 /// replaced. Preserve existing file permissions and report filesystem errors.
 pub(crate) fn save_position(percent:u32)->Result<(),String>{
     edit_config(|text|update_position_text(text,percent))
+}
+fn theme_text(text:&str,theme:Theme)->Result<String,String>{
+    toml::from_str::<Config>(text).map_err(|e|e.to_string())?;
+    let mut doc=text.parse::<toml_edit::DocumentMut>().map_err(|e|e.to_string())?;
+    doc["theme"]=toml_edit::value(theme.key());
+    let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
+}
+pub(crate) fn set_theme(theme:Theme)->Result<(),String>{edit_config(|text|theme_text(text,theme))}
+pub(crate) fn set_launcher_opacity(percent:u32)->Result<(),String>{
+    edit_config(|text|update_setting_text(text,"glass","launcher_opacity",toml_edit::value(i64::from(percent.clamp(35,100)))))
 }
 pub(crate) fn toggle_reduce_transparency()->Result<(),String>{
     edit_config(toggle_transparency_text)
@@ -383,5 +397,19 @@ mod notification_tests{
         let app=&cfg.notifications.apps["org.example.App"];
         assert!(!app.sounds&&!app.history&&app.enabled&&app.banners);
         assert!(b.contains("# Keep me"));
+    }
+}
+
+#[cfg(test)]mod appearance_tests{
+    use super::*;
+    #[test]fn theme_edit_preserves_unrelated_values_and_comments(){
+        let text="# preserve\n[glass]\nlauncher_opacity=65\n";
+        let result=theme_text(text,Theme::Dark).unwrap();
+        let config:Config=toml::from_str(&result).unwrap();
+        assert_eq!(config.theme,Theme::Dark);assert_eq!(config.glass_params().base_alpha,0.65);
+        assert!(result.contains("# preserve"));
+        let light=theme_text(&result,Theme::Light).unwrap();
+        let config:Config=toml::from_str(&light).unwrap();
+        assert_eq!(config.theme,Theme::Light);assert_eq!(config.glass_params().base_alpha,0.65);
     }
 }

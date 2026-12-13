@@ -135,7 +135,7 @@ impl IconCache {
                 let sigma=(w.min(h) as f32/32.0)*3.0*(*level as f32/super::mode_selector::BLUR_LEVELS as f32);
                 image::imageops::blur(&padded,sigma.max(0.1)).into_raw()
             }
-            IconSource::Svg(tree) if self.ids.iter().any(|(name,id)|name.starts_with("filetype:settings-") && *id==Some(base)) => {
+            IconSource::Svg(tree) if self.ids.iter().any(|(name,id)|(name.starts_with("filetype:settings-")||name.starts_with("dark-ui:filetype:settings-")) && *id==Some(base)) => {
                 // Vector coverage is integrated at the actual requested atlas
                 // size. Supersampling is a cache-miss cost, not per-frame work.
                 rasterize_svg_supersampled(tree,w,h)?
@@ -345,6 +345,8 @@ fn mixer_icon_aliases(app:&str)->&'static [&'static str]{
 /// Resolve an icon name (or absolute path) from the `.desktop` `Icon=` key to a
 /// decoded source. Returns `None` if it can't be found or decoded.
 pub fn resolve_icon(name: &str) -> Option<IconSource> {
+    let dark=name.starts_with("dark-ui:");
+    let name=name.strip_prefix("dark-ui:").unwrap_or(name);
     if let Some(path)=name.strip_prefix("wallpaper-photo:"){return Some(IconSource::Raster(image::open(path).ok()?.to_rgba8()));}
     if let Some(app)=name.strip_prefix("mixer-app:"){
         let (hint,title)=app.split_once('\n').unwrap_or((app,app));
@@ -366,7 +368,7 @@ pub fn resolve_icon(name: &str) -> Option<IconSource> {
             if candidate.is_empty()||candidate.starts_with("mixer-app:")||key.starts_with("audio-")||key=="multimedia-player"{continue;}
             if let Some(icon)=resolve_icon(candidate){return Some(icon);}
         }
-        return resolve_icon("filetype:settings-audio-speaker");
+        return resolve_icon(if dark{"dark-ui:filetype:settings-audio-speaker"}else{"filetype:settings-audio-speaker"});
     }
     // Bundled file-type icon: "filetype:<key>".
     if let Some(key) = name.strip_prefix("filetype:") {
@@ -374,6 +376,11 @@ pub fn resolve_icon(name: &str) -> Option<IconSource> {
             .iter()
             .find(|(k, _)| *k == key)
             .map(|(_, b)| *b)?;
+        let themed;
+        let bytes=if dark{
+            themed=String::from_utf8_lossy(bytes).replace("#424247","#c8c8d0").replace("#515158","#c4c4ce").replace("#77777c","#a8a8b2").replace("#85858a","#8b8b98").replace("#005cbe","#6fa9ff");
+            themed.as_bytes()
+        }else{bytes};
         let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
         return Some(IconSource::Svg(tree));
     }

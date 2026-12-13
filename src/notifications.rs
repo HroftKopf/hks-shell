@@ -102,7 +102,7 @@ impl AnimatedCard{
 pub struct View{
     rx:Receiver<Snapshot>,cards:Vec<AnimatedCard>,initial:Option<Vec<Card>>,disconnected:bool,
     now:Instant,was_animating:bool,surface_height:u32,reduced:bool,opaque:bool,
-    outline:[f32;4],outline_width:f32,position:String,
+    outline:[f32;4],outline_width:f32,position:String,dark:bool,
     pub hover:Option<(u32,i32)>,
 }
 impl View{
@@ -121,11 +121,12 @@ impl View{
         let surface_height=stack_height(first.cards.iter());
         let material=prefs.glass_params();
         // Keep the launcher rim width, but use half its equivalent black contrast.
-        let outline=[0.0,0.0,0.0,0.5*material.outline_opacity*(1.0-material.outline_rgb[0])];
+        let dark=prefs.theme.is_dark();
+        let outline=if dark{[0.76,0.76,0.81,0.12]}else{[0.0,0.0,0.0,0.5*material.outline_opacity*(1.0-material.outline_rgb[0])]};
         // Start animation only after the GPU/window is ready, not during cold startup.
         Some(Self{rx,cards:Vec::new(),initial:Some(first.cards),disconnected:false,now:Instant::now(),
             was_animating:false,surface_height,reduced:first.reduced.unwrap_or(prefs.notifications.reduce_motion),
-            opaque:prefs.glass.reduce_transparency,outline,outline_width:material.outline_width,position:first.position,hover:None})
+            opaque:prefs.glass.reduce_transparency,outline,outline_width:material.outline_width,position:first.position,dark,hover:None})
     }
     pub fn position(&self)->&str{&self.position}
     pub fn size(&self)->[u32;2]{[WIDTH,self.surface_height]}
@@ -220,6 +221,7 @@ impl View{
     }
     pub fn scene(&self,backdrop:bool)->LayerNode{
         let mut root=LayerNode::default();
+        let fg=if self.dark{[235,235,240,255]}else{FG};
         for a in &self.cards{
             let c=&a.card;let r=self.card_rect(a);let [x,y,w,h]=r.0;
             let opacity=a.alpha.sample(self.now).0;
@@ -228,24 +230,26 @@ impl View{
             // Nearly invisible single soft shadow; the rim defines the edge.
             let mut shadow=panel(Rect([x,y+1.0,w,h]),RADIUS,[0.0,0.0,0.0,0.018]);shadow.shadow_softness=28.0;
             group.children.push(LayerNode{panel:Some(shadow),..Default::default()});
-            let mut bg=panel(r,RADIUS,[0.98,0.98,0.985,if backdrop&&!self.opaque{0.81}else{0.98}]);
+            let alpha=if backdrop&&!self.opaque{0.81}else{0.98};
+            let mut bg=panel(r,RADIUS,if self.dark{[0.13,0.13,0.15,alpha]}else{[0.98,0.98,0.985,alpha]});
             bg.outline=self.outline;bg.outline_width=self.outline_width;
             let mut card=LayerNode{panel:Some(bg),mask_to_panel:true,..Default::default()};
-            let icon=if c.icon.starts_with('/') {c.icon.clone()}else{format!("mixer-app:{}\n{}",c.icon,c.app)};
+            let mut icon=if c.icon.starts_with('/') {c.icon.clone()}else{format!("mixer-app:{}\n{}",c.icon,c.app)};
+            if self.dark{crate::renderer::theme::dark_scene_icon(&mut icon);}
             card.children.push(LayerNode{icon:Some(SceneIcon{name:icon,rect:icon_rect(r),opacity:1.0}),..Default::default()});
             let tx=x+66.0;let tw=w-82.0;
-            card.children.push(text(Rect([tx,y+7.0,tw-45.0,17.0]),&c.app,13.0,FG,BOLD_LEFT));
-            card.children.push(text(Rect([tx,y+22.0,tw-12.0,17.0]),&c.title,13.0,FG,1));
+            card.children.push(text(Rect([tx,y+7.0,tw-45.0,17.0]),&c.app,13.0,fg,BOLD_LEFT));
+            card.children.push(text(Rect([tx,y+22.0,tw-12.0,17.0]),&c.title,13.0,fg,1));
             let bh=h-39.0-if c.actions.is_empty(){8.0}else{37.0};
-            if !c.body.is_empty(){card.children.push(text(Rect([tx,y+39.0,tw,bh.max(15.0)]),&c.body,12.5,FG,COMPACT_WRAP));}
+            if !c.body.is_empty(){card.children.push(text(Rect([tx,y+39.0,tw,bh.max(15.0)]),&c.body,12.5,fg,COMPACT_WRAP));}
             let close=close_rect(r);
             let hover=a.hover.sample(self.now).0;
-            card.children.push(LayerNode{panel:Some(panel(close,10.0,[0.0,0.0,0.0,0.04+0.07*hover])),..Default::default()});
-            card.children.push(text(close,"×",15.0,[80,80,86,(145.0+110.0*hover) as u8],2));
+            card.children.push(LayerNode{panel:Some(panel(close,10.0,if self.dark{[1.0,1.0,1.0,0.06+0.08*hover]}else{[0.0,0.0,0.0,0.04+0.07*hover]})),..Default::default()});
+            card.children.push(text(close,"×",15.0,if self.dark{[190,190,200,(145.0+110.0*hover) as u8]}else{[80,80,86,(145.0+110.0*hover) as u8]},2));
             for (j,(ar,name)) in action_rects(r,c.actions.len()).into_iter().zip(&c.actions).enumerate(){
                 let active=self.hover==Some((c.id,j as i32));
-                card.children.push(LayerNode{panel:Some(panel(ar,6.0,if active{[0.75,0.76,0.79,0.9]}else{[0.87,0.88,0.9,0.85]})),..Default::default()});
-                card.children.push(text(ar,name,11.0,FG,2));
+                card.children.push(LayerNode{panel:Some(panel(ar,6.0,if self.dark{if active{[0.35,0.35,0.39,0.9]}else{[0.24,0.24,0.28,0.85]}}else if active{[0.75,0.76,0.79,0.9]}else{[0.87,0.88,0.9,0.85]})),..Default::default()});
+                card.children.push(text(ar,name,11.0,fg,2));
             }
             group.children.push(card);root.children.push(group);
         }
