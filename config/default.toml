@@ -26,6 +26,8 @@ tint = "#05050A"
 opacity = 0.30
 # Explicit opaque material override, applied after the theme preset.
 reduce_transparency = false
+# Liquid Glass: false = Clear, true = Tinted
+liquid_glass_tinted = false
 # Optional Appearance override (35–100 percent): launcher_opacity = 82
 # Fixed in code: corner_radius = 27.0.
 # Edge softness of the silhouette (px).

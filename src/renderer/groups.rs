@@ -7,13 +7,15 @@ use wgpu::util::DeviceExt;
 use super::composition::ColorTarget;
 struct GroupSlot {buffer:wgpu::Buffer,bind:wgpu::BindGroup,snapshot:PanelUniform,depth:usize}
 #[derive(Clone,Copy)]
-enum PreparedDraw{Clear,Panel(usize,[u32;4]),Text(usize),Composite(usize,[u32;4])}
+enum PreparedDraw{Clear,Panel(usize,[u32;4]),Glass(usize,[u32;4]),Text(usize),Composite(usize,[u32;4])}
 pub struct GroupRenderer {
     panels:PanelRenderer,
     text:super::scene_text::SceneText,
     layout:wgpu::BindGroupLayout,
     sampler:wgpu::Sampler,
     pipeline:wgpu::RenderPipeline,
+    glass_pipeline:wgpu::RenderPipeline,
+    backdrop:Option<(wgpu::Texture,wgpu::TextureView)>,
     format:wgpu::TextureFormat,
     size:(u32,u32),
     targets:Vec<ColorTarget>,
@@ -54,11 +56,21 @@ impl GroupRenderer {
                     write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview_mask:None,cache:None,
         });
+        let glass_shader=device.create_shader_module(wgpu::ShaderModuleDescriptor{
+            label:Some("refractive control glass"),
+            source:wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/control_glass.wgsl").into()),
+        });
+        let glass_pipeline=device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+            label:Some("refractive control glass"),layout:Some(&pl),
+            vertex:wgpu::VertexState{module:&glass_shader,entry_point:Some("vs_main"),buffers:&[],compilation_options:Default::default()},
+            fragment:Some(wgpu::FragmentState{module:&glass_shader,entry_point:Some("fs_main"),targets:&[Some(wgpu::ColorTargetState{format,blend:None,write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
+            primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview_mask:None,cache:None,
+        });
         let sampler=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
-        Self{panels:PanelRenderer::new(device,format),text:super::scene_text::SceneText::new(device,queue,format),layout,sampler,pipeline,format,size:(0,0),targets:Vec::new(),text_used:0,panel_slots:Vec::new(),curves:super::resources::CurveCache::default(),group_slots:Vec::new()}
+        Self{panels:PanelRenderer::new(device,format),text:super::scene_text::SceneText::new(device,queue,format),layout,sampler,pipeline,glass_pipeline,backdrop:None,format,size:(0,0),targets:Vec::new(),text_used:0,panel_slots:Vec::new(),curves:super::resources::CurveCache::default(),group_slots:Vec::new()}
     }
     fn ensure_targets(&mut self,device:&wgpu::Device,size:(u32,u32),depth:usize) {
-        if self.size!=size {self.targets.clear();self.group_slots.clear();self.size=size;}
+        if self.size!=size {self.targets.clear();self.group_slots.clear();self.backdrop=None;self.size=size;}
         // Retain targets at the high-water depth until a resize; slots may reference them.
         while self.targets.len()<depth {
             self.targets.push(ColorTarget::new(device,self.format,size,"isolated group target"));
@@ -108,7 +120,10 @@ impl GroupRenderer {
                         let Some(scissor)=uniform.scissor(context,true)else{continue;};
                         if let Some(slot)=self.panel_slots.get_mut(panel_slot) {self.panels.update_uniform(queue,slot,uniform);}
                         else {self.panel_slots.push(self.panels.prepare_uniform(device,uniform));}
-                        draws.push((groups.len(),PreparedDraw::Panel(panel_slot,scissor)));
+                        let draw=if panel.glass>0.0&&!groups.is_empty()&&uniform.style[2]<0.5{
+                            PreparedDraw::Glass(panel_slot,scissor)
+                        }else{PreparedDraw::Panel(panel_slot,scissor)};
+                        draws.push((groups.len(),draw));
                         panel_slot+=1;
                     }
                 }
@@ -162,22 +177,55 @@ impl GroupRenderer {
         }
         // Prepare everything first, then execute consecutive draws into the
         // same target in a single pass. Preserve painter order and group clears.
+        let has_glass=draws.iter().any(|(_,d)|matches!(d,PreparedDraw::Glass(..)));
+        if has_glass&&self.backdrop.is_none(){
+            let texture=device.create_texture(&wgpu::TextureDescriptor{
+                label:Some("reusable local glass backdrop"),size:wgpu::Extent3d{width:context.buffer.0,height:context.buffer.1,depth_or_array_layers:1},
+                mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:self.format,
+                usage:wgpu::TextureUsages::COPY_DST|wgpu::TextureUsages::TEXTURE_BINDING,view_formats:&[],
+            });
+            let view=texture.create_view(&Default::default());self.backdrop=Some((texture,view));
+        }
         let mut passes=0usize;
         let mut panel_pixels=0u64;
         let mut cursor=0;
         while cursor<draws.len(){
             let depth=draws[cursor].0;
+            if let PreparedDraw::Glass(i,[x,y,w,h])=draws[cursor].1{
+                let (texture,view)=self.backdrop.as_ref().expect("glass backdrop");
+                // Copy only the affected rectangle plus a sampling margin.
+                let [sx,sy]=context.raster_scale();
+                let pad=(32.0*sx.max(sy)).ceil() as u32;
+                let [left,top,cw,ch]=glass_copy_rect([x,y,w,h],context.buffer,pad);
+                let origin=wgpu::Origin3d{x:left,y:top,z:0};
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo{texture:&self.targets[depth-1].texture,mip_level:0,origin,aspect:wgpu::TextureAspect::All},
+                    wgpu::TexelCopyTextureInfo{texture,mip_level:0,origin,aspect:wgpu::TextureAspect::All},
+                    wgpu::Extent3d{width:cw,height:ch,depth_or_array_layers:1},
+                );
+                let bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("glass backdrop source"),layout:&self.layout,entries:&[
+                    wgpu::BindGroupEntry{binding:0,resource:self.panel_slots[i].uniform.as_entire_binding()},
+                    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(view)},
+                    wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&self.sampler)},
+                ]});
+                {
+                    let mut pass=begin(encoder,self.view(destination,depth),wgpu::LoadOp::Load);
+                    pass.set_scissor_rect(x,y,w,h);pass.set_pipeline(&self.glass_pipeline);pass.set_bind_group(0,&bind,&[]);pass.draw(0..3,0..1);
+                }
+                passes+=1;panel_pixels+=u64::from(w)*u64::from(h);cursor+=1;continue;
+            }
             let clear=matches!(&draws[cursor].1,PreparedDraw::Clear);
             // Bound the lifetime of the encoder borrow to this one run.
             // A clear always starts a new run even at the same depth.
             let mut end=cursor+1;
-            while end<draws.len()&&draws[end].0==depth&&!matches!(&draws[end].1,PreparedDraw::Clear){end+=1;}
+            while end<draws.len()&&draws[end].0==depth&&!matches!(&draws[end].1,PreparedDraw::Clear|PreparedDraw::Glass(..)){end+=1;}
             {
                 let mut p=begin(encoder,self.view(destination,depth),if clear{wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)}else{wgpu::LoadOp::Load});
                 passes+=1;
                 for (_,draw) in &draws[cursor..end]{
                     match *draw{
                         PreparedDraw::Clear=>{}
+                        PreparedDraw::Glass(..)=>unreachable!("glass needs a separate backdrop pass"),
                         PreparedDraw::Panel(i,[x,y,w,h])=>{
                             p.set_scissor_rect(x,y,w,h);panel_pixels+=u64::from(w)*u64::from(h);
                             self.panels.draw_one(&mut p,&self.panel_slots[i]);
@@ -214,4 +262,18 @@ fn begin<'a>(encoder:&'a mut wgpu::CommandEncoder,view:&wgpu::TextureView,load:w
 }
 fn clear(encoder:&mut wgpu::CommandEncoder,view:&wgpu::TextureView) {
     drop(begin(encoder,view,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+}
+
+fn glass_copy_rect([x,y,w,h]:[u32;4],size:(u32,u32),pad:u32)->[u32;4]{
+    let left=x.saturating_sub(pad);let top=y.saturating_sub(pad);
+    let right=x.saturating_add(w).saturating_add(pad).min(size.0);
+    let bottom=y.saturating_add(h).saturating_add(pad).min(size.1);
+    [left,top,right-left,bottom-top]
+}
+#[cfg(test)]mod glass_tests{
+    use super::*;
+    #[test]fn snapshot_is_local_and_clamped(){
+        assert_eq!(glass_copy_rect([5,4,50,20],(100,100),10),[0,0,65,34]);
+        assert_eq!(glass_copy_rect([80,90,20,10],(100,100),10),[70,80,30,20]);
+    }
 }

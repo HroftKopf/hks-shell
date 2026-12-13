@@ -42,7 +42,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,ThemeChoice(bool),LauncherOpacity,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,DisplaySelect(usize),DisplayPicker(usize),DisplayItem(usize),DisplayDismiss,DisplayRefresh,DisplayKeep,DisplayRevert,DisplayCustomInput,DisplayCustomApply,DisplayCustomCancel,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,ThemeChoice(bool),GlassStyle(bool),LauncherOpacity,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,DisplaySelect(usize),DisplayPicker(usize),DisplayItem(usize),DisplayDismiss,DisplayRefresh,DisplayKeep,DisplayRevert,DisplayCustomInput,DisplayCustomApply,DisplayCustomCancel,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const NOTIFICATION_POSITIONS:[(&str,&str);4]=[("top-right","Top right"),("top-left","Top left"),("bottom-right","Bottom right"),("bottom-left","Bottom left")];
@@ -141,6 +141,22 @@ fn contains(rect:Rect,p:[f64;2])->bool{
 fn sidebar_view(side:Rect)->Rect{
     let [x,y,w,h]=side.0;Rect([x+10.0,y+108.0,w-20.0,h-120.0])
 }
+// Categories and the account scroll behind a stationary search control.
+// Keep their initial positions, but extend the paint viewport to the top
+// of the search capsule. A covered row is never a click target.
+fn sidebar_scroll_clip(side:Rect)->Rect{
+    let [x,_,w,_]=sidebar_view(side).0;
+    let top=search_rect(side).0[1];
+    let bottom=side.0[1]+side.0[3]-12.0;
+    Rect([x,top,w,(bottom-top).max(0.0)])
+}
+fn sidebar_hit_view(side:Rect)->Rect{
+    let [x,_,w,_]=sidebar_scroll_clip(side).0;
+    let search=search_rect(side).0;
+    let top=search[1]+search[3]+4.0;
+    let bottom=side.0[1]+side.0[3]-12.0;
+    Rect([x,top,w,(bottom-top).max(0.0)])
+}
 fn search_rect(side:Rect)->Rect{let [x,y,w,_]=side.0;Rect([x+10.0,y+12.0,w-20.0,30.0])}
 fn clear_rect(side:Rect)->Rect{let [x,y,w,_]=search_rect(side).0;Rect([x+w-25.0,y+3.0,22.0,24.0])}
 fn local_account()->String{
@@ -175,7 +191,7 @@ fn category_rows(side:Rect,scroll:f32,query:&str)->Vec<(Rect,Page)>{
     let scroll=scroll.clamp(0.0,scroll_limit(side,query));
     filtered_pages(query).into_iter().enumerate().filter_map(|(i,page)|{
         let rect=Rect([x,y+filtered_top(i,query)-scroll,w,CATEGORY_H]);
-        rect.intersect(view).map(|_|(rect,page))
+        rect.intersect(sidebar_scroll_clip(side)).map(|_|(rect,page))
     }).collect()
 }
 fn nav_rect(content:Rect,forward:bool)->Rect{
@@ -282,6 +298,11 @@ fn notification_tab_rect(c:Rect,i:u8)->Rect{let [x,y,w,h]=notification_tabs(c).0
 fn notification_view(c:Rect)->Rect{let [x,y,w,h]=c.0;Rect([x,y+100.0,w,(h-100.0).max(0.0)])}
 fn notification_picker_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
 fn notification_action(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
+fn glass_style_rect(c:Rect,tinted:bool)->Rect{
+    let [x,y,w,h]=notification_row(c,249.0,0,0.0).0;
+    let width=(w*0.49).min(180.0).max(72.0);
+    Rect([x+w-12.0-width+if tinted{width*0.5}else{0.0},y+4.0,width*0.5,h-8.0])
+}
 fn theme_choice_rect(c:Rect,dark:bool)->Rect{
     let [x,y,w,_]=group_rect(c,59.0,4).0;
     let width=((w-44.0)*0.5).clamp(1.0,150.0);
@@ -362,10 +383,11 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     }
     if page==Page::Appearance{
         for dark in [false,true]{if contains(theme_choice_rect(l.content,dark),p){return Some(Hit::ThemeChoice(dark));}}
+        for tinted in [false,true]{if contains(glass_style_rect(l.content,tinted),p){return Some(Hit::GlassStyle(tinted));}}
     }
     if page==Page::Focus && contains(toggle_rect(notification_row(l.content,59.0,0,0.0)),p){return Some(Hit::NotificationFlag(0));}
     if page==Page::Launcher{if let Some(h)=launcher_hit(l.content,p,0.0){return Some(h);}}
-    let view=sidebar_view(l.sidebar);
+    let view=sidebar_hit_view(l.sidebar);
     if !contains(view,p){return None;}
     category_rows(l.sidebar,scroll,query).into_iter().find_map(|(r,page)|contains(r,p).then_some(Hit::Category(page)))
 }
@@ -551,7 +573,7 @@ impl Settings {
             let limit=self.sound_max_scroll(c);
             return self.scroll_motion[2].wheel(self.sound_scroll,delta/(UI_SCALE*SOUND_SCALE),limit,now);
         }
-        if !contains(sidebar_view(l.sidebar),design_point(p)){return false;}
+        if !contains(sidebar_scroll_clip(l.sidebar),design_point(p)){return false;}
         self.scroll_motion[0].wheel(self.sidebar_scroll,delta/UI_SCALE,scroll_limit(l.sidebar,&self.query),now)
     }
     pub fn scroll_animating(&self)->bool{self.scroll_motion.iter().any(|m|m.active())}
@@ -591,6 +613,12 @@ impl Settings {
             Some(Hit::PositionUp)=>self.change_position(true),
             Some(Hit::ReduceTransparency)=>self.toggle_transparency(),
             Some(Hit::ThemeChoice(dark))=>self.set_system_theme(dark),
+            Some(Hit::GlassStyle(tinted))=>{
+                match crate::config::set_liquid_glass_tinted(tinted){
+                    Ok(())=>{self.config=crate::config::Config::load();self.status=None;},
+                    Err(e)=>self.status=Some(format!("Could not save Liquid Glass: {e}")),
+                }
+            }
             Some(Hit::LauncherOpacity)=>{if let Some(l)=layout(size){self.appearance_drag=Some(appearance_opacity_at(launcher_scrolled(l.content,self.launcher_scroll),design_point(p)));}}
             Some(Hit::DisplaySelect(i))=>{self.displays.select(i);self.display_menu=None;self.display_motion=Default::default();}
             Some(Hit::DisplayPicker(i))=>self.open_display_menu(size,i),
@@ -1258,21 +1286,13 @@ impl Settings {
         let Some(l)=layout(size) else{return LayerNode::default();};
         let mut sidebar=sidebar_surface(l.sidebar);
         let [sx,sy,sw,_]=l.sidebar.0;
-        let search=search_rect(l.sidebar);
-        let [x,y,_,h]=search.0;
-        sidebar.children.extend(search_glass_surface(search,self.search_focused));
-        sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
-        sidebar.children.push(search_label(search,&self.query,self.search_focused));
-        if !self.query.is_empty(){
-            let [cx,cy,_,_]=clear_rect(l.sidebar).0;
-            sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-clear".into(),rect:Rect([cx+3.0,cy+4.0,16.0,16.0]),opacity:if self.hover==Some(Hit::ClearSearch){1.0}else{0.65}}),..Default::default()});
-        }
-        let avatar=Rect([sx+12.0,sy+54.0,38.0,38.0]);
-        sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-account".into(),rect:avatar,opacity:1.0}),..Default::default()});
-        sidebar.children.push(label([sx+59.0,sy+55.0,sw-70.0,22.0],&self.account,15.0,FG));
-        sidebar.children.push(label([sx+59.0,sy+76.0,sw-70.0,19.0],"Local account",12.0,SECONDARY));
         let view=sidebar_view(l.sidebar);
-        let mut categories=LayerNode{clip:Some(view),..Default::default()};
+        let mut categories=LayerNode{clip:Some(sidebar_scroll_clip(l.sidebar)),..Default::default()};
+        let scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar,&self.query));
+        let avatar=Rect([sx+12.0,sy+54.0-scroll,38.0,38.0]);
+        categories.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-account".into(),rect:avatar,opacity:1.0}),..Default::default()});
+        categories.children.push(label([sx+59.0,sy+55.0-scroll,sw-70.0,22.0],&self.account,15.0,FG));
+        categories.children.push(label([sx+59.0,sy+76.0-scroll,sw-70.0,19.0],"Local account",12.0,SECONDARY));
         for (r,page) in category_rows(l.sidebar,self.sidebar_scroll,&self.query){
             let selected=page==self.page;
             let [x,y,w,h]=r.0;
@@ -1294,13 +1314,23 @@ impl Settings {
             sidebar.children.push(LayerNode{panel:Some(plate(Rect([vx+vw+2.0,vy+offset,3.0,thumb]),1.5,[0.28,0.34,0.39,0.30])),..Default::default()});
         }
 
+        let search=search_rect(l.sidebar);
+        let [x,y,_,h]=search.0;
+        sidebar.children.extend(search_glass_surface(search,self.search_focused,self.config.glass.liquid_glass_tinted));
+        sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
+        sidebar.children.push(search_label(search,&self.query,self.search_focused));
+        if !self.query.is_empty(){
+            let [cx,cy,_,_]=clear_rect(l.sidebar).0;
+            sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-clear".into(),rect:Rect([cx+3.0,cy+4.0,16.0,16.0]),opacity:if self.hover==Some(Hit::ClearSearch){1.0}else{0.65}}),..Default::default()});
+        }
+
         // The root backing supplies the content color. Keep controls opaque.
         let mut content=LayerNode{clip:Some(l.content),..Default::default()};
         let [_,y,_,_]=l.content.0;
         let [group_x,_,group_w,_]=group_rect(l.content,59.0,1).0;
         let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
         let nav=Rect([back.0[0],back.0[1],60.0,32.0]);
-        content.children.extend(nav_surface(nav));
+        content.children.extend(nav_surface(nav,self.config.glass.liquid_glass_tinted));
         for (r,target,enabled) in [(back,Hit::Back,self.can_back()),(forward,Hit::Forward,self.can_forward())]{
             if enabled && self.hover==Some(target){content.children.push(nav_hover(nav,r));}
             content.children.push(nav_arrow(r,target==Hit::Forward,enabled));
@@ -1352,8 +1382,18 @@ impl Settings {
                 let mut panel=plate(r,9.0,GROUP_FILL);panel.transition=0.0;
                 content.children.push(label([group_x+4.0,y+59.0,group_w-8.0,22.0],"Appearance",13.0,FG));
                 content.children.push(LayerNode{panel:Some(panel),..Default::default()});
-                let status=self.system_theme_status.as_deref().unwrap_or("Sets the system color scheme and hks-shell appearance. Apps with their own theme may not follow it.");
-                content.children.push(label([group_x+4.0,y+239.0,group_w-8.0,65.0],status,12.0,SECONDARY));
+                add_group(&mut content,l.content,249.0,"Material",&[("Liquid Glass","")],false,false);
+                let tinted=self.config.glass.liquid_glass_tinted;
+                for (value,name) in [(false,"Clear"),(true,"Tinted")]{
+                    let r=glass_style_rect(l.content,value);let selected=tinted==value;
+                    let mut p=plate(r,5.0,if selected{ACCENT}else if self.hover==Some(Hit::GlassStyle(value)){[0.93,0.93,0.94,1.0]}else{[0.985,0.985,0.99,1.0]});
+                    p.transition=0.0;content.children.push(LayerNode{panel:Some(p),..Default::default()});
+                    content.children.push(row_label(r.0,name,13.0,if selected{[255;4]}else{FG},2));
+                }
+                let description=if tinted{"Tinted increases material opacity and contrast."}else{"Clear preserves more of the content behind glass."};
+                content.children.push(label([group_x+4.0,y+318.0,group_w-8.0,35.0],description,12.0,SECONDARY));
+                let status=self.status.as_deref().or(self.system_theme_status.as_deref()).unwrap_or("Sets the system color scheme. Apps with their own theme may not follow it.");
+                content.children.push(label([group_x+4.0,y+360.0,group_w-8.0,55.0],status,12.0,SECONDARY));
             }
             Page::Displays=>self.display_scene(&mut content,l.content),
             Page::Notifications=>self.notification_scene(&mut content,l.content),
@@ -2000,20 +2040,21 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 }
 // Compact glass material for the two header controls only. Use one
 // continuous capsule so the arrows do not have individual reflective edges.
-fn glass_control(rect:Rect,focused:bool)->[LayerNode;2]{
+fn glass_control(rect:Rect,focused:bool,tinted:bool)->[LayerNode;2]{
     let radius=rect.0[3]*0.5;
-    let mut glass=plate(rect,radius,[1.0,1.0,1.0,0.64]);
+    let mut glass=plate(rect,radius,[1.0,1.0,1.0,if tinted{0.72}else{0.20}]);
     glass.transition=0.0;
     glass.glass=0.88;
     glass.outline=if focused{ACCENT}else{[0.0,0.0,0.0,0.12]};
     glass.outline_width=if focused{1.0}else{0.7};
-    [control_shadow(rect,radius),LayerNode{panel:Some(glass),..Default::default()}]
+    let mut shadow=control_shadow(rect,radius);if let Some(p)=shadow.panel.as_mut(){p.fill[3]=0.022;}
+    [shadow,LayerNode{panel:Some(glass),..Default::default()}]
 }
-fn search_glass_surface(rect:Rect,focused:bool)->[LayerNode;2]{
-    glass_control(rect,focused)
+fn search_glass_surface(rect:Rect,focused:bool,tinted:bool)->[LayerNode;2]{
+    glass_control(rect,focused,tinted)
 }
-fn nav_surface(rect:Rect)->[LayerNode;2]{
-    glass_control(rect,false)
+fn nav_surface(rect:Rect,tinted:bool)->[LayerNode;2]{
+    glass_control(rect,false,tinted)
 }
 fn control_shadow(rect:Rect,radius:f32)->LayerNode{
     let [x,y,w,h]=rect.0;
@@ -2259,20 +2300,21 @@ mod tests{
         let l=layout(INITIAL).unwrap();
         let r=nav_rect(l.content,false);
         let rect=Rect([r.0[0],r.0[1],60.0,32.0]);
-        let nodes=nav_surface(rect);
+        let nodes=nav_surface(rect,false);
         let shadow=nodes[0].panel.unwrap();
         let capsule=nodes[1].panel.unwrap();
         assert_eq!(shadow.shadow_softness,12.0);
-        assert_eq!(shadow.fill[3],0.03213);
+        assert_eq!(shadow.fill[3],0.022);
         assert_eq!(capsule.rect,rect.0);
         assert_eq!(capsule.outline,[0.0,0.0,0.0,0.12]);
         assert_eq!(capsule.outline_width,0.7);
         assert_eq!(capsule.glass,0.88);
-        assert_eq!(capsule.fill[3],0.64);
+        assert_eq!(capsule.fill[3],0.20);
+        assert_eq!(nav_surface(rect,true)[1].panel.unwrap().fill[3],0.72);
         assert_eq!(shadow.glass,0.0);
         let search=search_rect(l.sidebar);
         for focused in [false,true]{
-            let field=search_glass_surface(search,focused)[1].panel.unwrap();
+            let field=search_glass_surface(search,focused,false)[1].panel.unwrap();
             assert_eq!(field.rect,search.0);
             assert_eq!(field.glass,capsule.glass);
             assert_eq!(field.fill,capsule.fill);
@@ -2328,7 +2370,7 @@ mod tests{
         assert_eq!(page,Page::About);
         let [x,y,_,_]=r.0;
         assert_eq!(hit(size,Page::General,[(x+3.0)as f64,(y+3.0)as f64],limit,""),Some(Hit::Category(Page::About)));
-        let [vx,vy,_,_]=sidebar_view(l.sidebar).0;
+        let [vx,vy,_,_]=sidebar_scroll_clip(l.sidebar).0;
         assert_eq!(hit(size,Page::General,[(vx+3.0)as f64,(vy-1.0)as f64],limit,""),None);
     }
     #[test]fn search_placeholder_and_input_share_geometry(){
@@ -2486,6 +2528,22 @@ mod settings_structure_tests{
         for (i,page) in GENERAL_LINKS.into_iter().enumerate(){
             let [x,y,w,h]=general_link(l.content,i).0;
             assert_eq!(hit(INITIAL,Page::General,[(x+w*0.5) as f64,(y+h*0.5) as f64],0.0,""),Some(Hit::Category(page)));
+        }
+    }
+}
+
+#[cfg(test)]mod liquid_glass_settings_tests{
+    use super::*;
+    #[test]fn scroll_passes_under_search_without_stealing_clicks(){
+        let l=layout(MINIMUM).unwrap();
+        let scroll=sidebar_view(l.sidebar).0[1]-search_rect(l.sidebar).0[1];
+        let r=category_rows(l.sidebar,scroll,"")[0].0;
+        assert!(r.intersect(search_rect(l.sidebar)).is_some());
+        let [x,y,w,h]=search_rect(l.sidebar).0;
+        assert_eq!(hit(MINIMUM,Page::General,[(x+w*0.5)as f64,(y+h*0.5)as f64],scroll,""),Some(Hit::Search));
+        for tinted in [false,true]{
+            let [x,y,w,h]=glass_style_rect(l.content,tinted).0;
+            assert_eq!(hit(MINIMUM,Page::Appearance,[(x+w*0.5)as f64,(y+h*0.5)as f64],0.0,""),Some(Hit::GlassStyle(tinted)));
         }
     }
 }

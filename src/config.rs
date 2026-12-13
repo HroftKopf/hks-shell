@@ -68,6 +68,8 @@ pub struct Glass {
     pub reduce_transparency: bool,
     /// Explicit Appearance override; legacy opacity remains preset-owned.
     pub launcher_opacity: Option<u32>,
+    /// Clear by default; Tinted increases glass material opacity.
+    pub liquid_glass_tinted: bool,
     /// Legacy key, accepted but ignored. See CORNER_RADIUS.
     pub corner_radius: f32,
     pub edge_feather: f32,
@@ -112,6 +114,7 @@ impl Default for Glass {
             opacity: 0.30,
             reduce_transparency:false,
             launcher_opacity:None,
+            liquid_glass_tinted:false,
             corner_radius: CORNER_RADIUS, // total smoothed corner extent
             edge_feather: 0.75,
             material_fade_width: 20.0,
@@ -181,6 +184,7 @@ impl Config {
             corner_smoothing_card: self.glass.corner_smoothing_card,
             corner_smoothing_small: self.glass.corner_smoothing_small,
         });
+        if self.glass.liquid_glass_tinted{params.base_alpha=params.base_alpha.max(0.94);}
         if let Some(value)=self.glass.launcher_opacity{params.base_alpha=value.clamp(35,100) as f32/100.0;}
         if self.glass.reduce_transparency{params.base_alpha=1.0;}
         params
@@ -218,6 +222,9 @@ fn theme_text(text:&str,theme:Theme)->Result<String,String>{
     let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
 }
 pub(crate) fn set_theme(theme:Theme)->Result<(),String>{edit_config(|text|theme_text(text,theme))}
+pub(crate) fn set_liquid_glass_tinted(tinted:bool)->Result<(),String>{
+    edit_config(|text|update_setting_text(text,"glass","liquid_glass_tinted",toml_edit::value(tinted)))
+}
 pub(crate) fn set_launcher_opacity(percent:u32)->Result<(),String>{
     edit_config(|text|update_setting_text(text,"glass","launcher_opacity",toml_edit::value(i64::from(percent.clamp(35,100)))))
 }
@@ -411,5 +418,18 @@ mod notification_tests{
         let light=theme_text(&result,Theme::Light).unwrap();
         let config:Config=toml::from_str(&light).unwrap();
         assert_eq!(config.theme,Theme::Light);assert_eq!(config.glass_params().base_alpha,0.65);
+    }
+}
+
+#[cfg(test)]mod liquid_glass_tests{
+    use super::*;
+    #[test]fn preset_persists_without_changing_explicit_opacity(){
+        let clear:Config=toml::from_str("").unwrap();assert!(!clear.glass.liquid_glass_tinted);
+        let text=update_setting_text("# keep\n[glass]\n","glass","liquid_glass_tinted",toml_edit::value(true)).unwrap();
+        assert!(text.contains("# keep"));
+        let tinted:Config=toml::from_str(&text).unwrap();assert!(tinted.glass.liquid_glass_tinted);
+        assert!(tinted.glass_params().base_alpha>=0.94);
+        let text=update_setting_text(&text,"glass","launcher_opacity",toml_edit::value(70)).unwrap();
+        let custom:Config=toml::from_str(&text).unwrap();assert_eq!(custom.glass_params().base_alpha,0.70);
     }
 }

@@ -79,7 +79,7 @@ impl PanelUniform {
 }
 
 pub struct PreparedPanel {
-    uniform: wgpu::Buffer,
+    pub(super) uniform: wgpu::Buffer,
     snapshot: PanelUniform,
     bind_group: wgpu::BindGroup,
 }

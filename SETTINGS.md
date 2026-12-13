@@ -17,3 +17,5 @@ Next implementation phases: connectivity through NetworkManager / BlueZ; power t
 Mouse side buttons navigate Settings history like browser Back/Forward, using the same action as the header arrows. Both evdev SIDE/EXTRA and BACK/FORWARD are supported on button press; history does not wrap at either end. Navigation stays local to the Settings window and does not interrupt an active slider drag or modal wallpaper crop.
 
 Settings history also accepts evdev keyboard Back/Forward and Alt+Left/Right when a mouse reports navigation as keyboard input. To diagnose missing events, launch the installed Settings binary with HKS_SETTINGS_INPUT_DEBUG=1. The log shows received button/key codes and whether a history move occurred. A compositor binding can consume a button before it reaches the application; no global bindings are changed.
+
+The sidebar account and categories pass under the fixed glass search capsule on scroll. The search retains input priority; the region above its top is clipped. Right pane and the three stabilized pages retain their existing layouts.
