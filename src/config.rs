@@ -23,7 +23,12 @@ pub struct Config {
     pub launcher: Launcher,
     pub glass: Glass,
     pub sound: Sound,
+    pub notifications: Notifications,
 }
+#[derive(Debug,Clone,Deserialize,PartialEq,Eq)]
+#[serde(default,deny_unknown_fields)]
+pub struct Notifications{pub enabled:bool,pub sounds:bool}
+impl Default for Notifications{fn default()->Self{Self{enabled:true,sounds:true}}}
 #[derive(Debug,Clone,Deserialize,PartialEq,Eq)]
 #[serde(default,deny_unknown_fields)]
 pub struct Sound{pub interface_sounds:bool,pub alert_volume:u32,pub alert_sound:String}
@@ -193,6 +198,13 @@ pub(crate) fn save_position(percent:u32)->Result<(),String>{
 }
 pub(crate) fn toggle_reduce_transparency()->Result<(),String>{
     edit_config(toggle_transparency_text)
+}
+pub(crate) fn toggle_notification(sounds:bool)->Result<(),String>{
+    edit_config(|text|{
+        let config=toml::from_str::<Config>(text).map_err(|e|e.to_string())?;
+        let (key,value)=if sounds{("sounds",!config.notifications.sounds)}else{("enabled",!config.notifications.enabled)};
+        update_setting_text(text,"notifications",key,toml_edit::value(value))
+    })
 }
 pub(crate) fn save_sound(sound:&Sound)->Result<(),String>{
     edit_config(|text|{let text=update_setting_text(text,"sound","interface_sounds",toml_edit::value(sound.interface_sounds))?;let text=update_setting_text(&text,"sound","alert_volume",toml_edit::value(i64::from(sound.alert_volume.min(100))))?;update_setting_text(&text,"sound","alert_sound",toml_edit::value(sound.alert_sound.clone()))})

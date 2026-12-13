@@ -56,3 +56,8 @@ shadow_offset_y = 4.0
 corner_smoothing_row = 0.7     # selected-result plate (softer, more elongated)
 corner_smoothing_card = 0.8    # calculator card (most pronounced oval corners)
 corner_smoothing_small = 0.4   # chips, mode segments, icon tiles, caret, scrollbar
+
+[notifications]
+# Standard freedesktop notification banners and their alert sound.
+enabled = true
+sounds = true

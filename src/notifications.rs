@@ -22,6 +22,7 @@ pub fn start_bridge()->Option<Child>{
 struct Card{id:u32,app:String,icon:String,title:String,body:String,default:bool,actions:Vec<String>}
 #[derive(Debug)]
 struct Snapshot{sound:bool,cards:Vec<Card>}
+fn play_sound(){let cfg=crate::config::Config::load();if cfg.notifications.enabled&&cfg.notifications.sounds{crate::audio::play(&cfg.sound);}}
 fn unhex(s:&str)->Option<String>{
     if s.len()%2!=0||s.len()>10000{return None;}
     let bytes=s.as_bytes().chunks_exact(2).map(|b|std::str::from_utf8(b).ok().and_then(|b|u8::from_str_radix(b,16).ok())).collect::<Option<Vec<_>>>()?;
@@ -52,7 +53,7 @@ impl View{
         });
         let first=rx.recv().ok()?;
         if first.cards.is_empty(){return None;}
-        if first.sound{crate::audio::play(&crate::config::Config::load().sound);}
+        if first.sound{play_sound();}
         Some(Self{rx,cards:first.cards,started:Instant::now(),closing:None,disconnected:false,hover:None})
     }
     pub fn size(&self)->[u32;2]{[WIDTH,PAD*2+self.cards.len().max(1) as u32*CARD_H+(self.cards.len().saturating_sub(1) as u32)*GAP]}
@@ -60,7 +61,7 @@ impl View{
         let mut dirty=false;
         loop{match self.rx.try_recv(){
             Ok(s)=>{
-                if s.sound&&!s.cards.is_empty(){crate::audio::play(&crate::config::Config::load().sound);}
+                if s.sound&&!s.cards.is_empty(){play_sound();}
                 if s.cards.is_empty(){if self.closing.is_none(){self.closing=Some(Instant::now());dirty=true;}}
                 else if self.cards!=s.cards||self.closing.is_some(){
                     self.cards=s.cards;self.closing=None;self.hover=None;dirty=true;

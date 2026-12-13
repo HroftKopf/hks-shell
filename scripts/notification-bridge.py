@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 
 try:
     from gi.repository import Gio, GLib
@@ -72,6 +73,23 @@ class Server:
         self.view_retry = 0.0
         self.last_sound = 0.0
         self.last_snapshot = None
+        self.config_stamp = None
+        self.enabled = True
+
+    def preferences(self):
+        path = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'hks-shell', 'config.toml')
+        try:
+            st = os.stat(path)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+            if stamp != self.config_stamp:
+                with open(path, 'rb') as f:
+                    value = tomllib.load(f).get('notifications', {}).get('enabled', True)
+                self.enabled = value if isinstance(value, bool) else True
+                self.config_stamp = stamp
+        except (OSError, ValueError, AttributeError):
+            self.enabled = True
+            self.config_stamp = None
+        return self.enabled
 
     def emit(self, signal, signature, args):
         self.bus.emit_signal(None, PATH, NAME, signal, GLib.Variant(signature, args))
@@ -124,7 +142,7 @@ class Server:
             try:
                 self.view = subprocess.Popen([self.renderer, "--notification-view"],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
-                GLib.io_add_watch(self.view.stdout, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+                GLib.io_add_watch(self.view.stdout, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
                                   self.on_view, self.view)
                 self.last_snapshot = None
             except OSError as e:
@@ -132,13 +150,16 @@ class Server:
                 self.view_retry = now + 3
                 return
         plain = self.snapshot(False)
-        sound = bool(sound and now - self.last_sound >= 0.15)
+        visible = self.visible()
+        sound = bool(any(not item['shown'] and not item['silent'] for _, item in visible) and now - self.last_sound >= 0.15)
         if plain == self.last_snapshot and not sound:
             return
         try:
             self.view.stdin.write(self.snapshot(sound))
             self.view.stdin.flush()
             self.last_snapshot = plain
+            for _, item in visible:
+                item['shown'] = True
             if sound:
                 self.last_sound = now
         except (BrokenPipeError, OSError):
@@ -180,6 +201,9 @@ class Server:
 
     def tick(self):
         now = time.monotonic()
+        if self.items and not self.preferences():
+            for ident in list(self.items):
+                self.close(ident, 4)
         # Only start expiry for the three displayed notifications.
         for ident, item in self.visible():
             if item["deadline"] is None and item["timeout"] > 0:
@@ -216,6 +240,12 @@ class Server:
                 self.next_id = (ident % 4294967295) + 1
                 while self.next_id in self.items:
                     self.next_id = (self.next_id % 4294967295) + 1
+            if not self.preferences():
+                self.items.pop(ident, None)
+                invocation.return_value(GLib.Variant('(u)', (ident,)))
+                self.emit('NotificationClosed', '(uu)', (ident, 4))
+                self.update()
+                return
             urgency = hints.get("urgency", 1)
             duration = (0 if urgency == 2 else 5) if timeout < 0 else min(timeout / 1000, 3600)
             pairs = [(clean(k, 128), clean(v, 80)) for k, v in zip(actions[::2], actions[1::2])]
@@ -226,7 +256,8 @@ class Server:
             self.items[ident] = dict(app=clean(app or "Notification", 80),
                 icon=icon_hint(app, icon, hints), title=clean(title, 240), body=body_text(body),
                 default=any(k == "default" for k, _ in pairs), actions=explicit,
-                resident=bool(hints.get("resident", False)), timeout=duration, deadline=None)
+                resident=bool(hints.get("resident", False)), timeout=duration, deadline=None,
+                shown=False, silent=bool(hints.get('suppress-sound', False)))
             invocation.return_value(GLib.Variant("(u)", (ident,)))
             self.update(not bool(hints.get("suppress-sound", False)))
         except Exception as e:
@@ -244,7 +275,7 @@ class Server:
     def run(self):
         info = Gio.DBusNodeInfo.new_for_xml(XML)
         self.bus.register_object(PATH, info.interfaces[0], self.method, None, None)
-        GLib.io_add_watch(sys.stdin, GLib.IO_HUP | GLib.IO_ERR, self.parent_closed)
+        GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_HUP | GLib.IO_ERR, self.parent_closed)
         GLib.timeout_add(100, self.tick)
         try:
             self.loop.run()

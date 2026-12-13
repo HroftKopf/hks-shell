@@ -19,6 +19,9 @@ by ID, close signals, timeout, three visible cards, queued notifications,
 suppress-sound, current alert sound configuration, opening/closing fade,
 fractional scale and backdrop blur when compositor support is available.
 
+Settings → Notifications contains global enable and sound switches (saved in
+config.toml and read without restarting the daemon). Python 3.11+ is required.
+
 Not yet implemented: notification history/center, per-app settings, Focus/DND,
 inline image-data hints, rich markup, and per-card transitions for a live stack.
 The renderer is created when notifications arrive and exits when the stack

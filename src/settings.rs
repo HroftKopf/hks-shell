@@ -38,7 +38,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,WallpaperSpaces,CropPan,CropZoom,CropReset,CropCancel,CropApply,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,WallpaperSpaces,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const ALERT_ITEMS:[(&str,&str);4]=[("default","Default"),("glass","Glass"),("pop","Pop"),("none","None")];
@@ -178,6 +178,7 @@ fn position_rect(content:Rect,up:bool)->Rect{
     let [x,y,w,_]=group_rect(content,59.0,2).0;
     Rect([x+w-12.0-if up{26.0}else{58.0},y+ROW_H+5.0,26.0,26.0])
 }
+fn notification_toggle(c:Rect,i:usize)->Rect{let [x,y,w,_]=group_rect(c,59.0,2).0;toggle_rect(Rect([x,y+i as f32*ROW_H,w,ROW_H]))}
 fn transparency_row(content:Rect)->Rect{
     let [x,y,w,_]=group_rect(content,59.0,4).0;
     Rect([x,y+3.0*ROW_H,w,ROW_H])
@@ -193,6 +194,9 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     if contains(nav_rect(l.content,true),p){return Some(Hit::Forward);}
     if page==Page::General && contains(config_rect(l.content),p){return Some(Hit::OpenConfig);}
     if page==Page::Appearance && contains(toggle_rect(transparency_row(l.content)),p){return Some(Hit::ReduceTransparency);}
+    if page==Page::Notifications{
+        for (i,h) in [(0,Hit::NotificationEnabled),(1,Hit::NotificationSounds)]{if contains(notification_toggle(l.content,i),p){return Some(h);}}
+    }
     if page==Page::Launcher{
         if contains(position_rect(l.content,false),p){return Some(Hit::PositionDown);}
         if contains(position_rect(l.content,true),p){return Some(Hit::PositionUp);}
@@ -337,6 +341,11 @@ impl Settings {
             Some(Hit::PositionDown)=>self.change_position(false),
             Some(Hit::PositionUp)=>self.change_position(true),
             Some(Hit::ReduceTransparency)=>self.toggle_transparency(),
+            Some(Hit::NotificationEnabled|Hit::NotificationSounds)=>{
+                match crate::config::toggle_notification(target==Some(Hit::NotificationSounds)){
+                    Ok(())=>{self.config=crate::config::Config::load();self.status=None;},Err(e)=>self.status=Some(format!("Could not save: {e}")),
+                }
+            }
             Some(Hit::Audio(h))=>self.sound_activate(size,p,h),
             Some(Hit::WallpaperFile(i))=>self.wallpaper.select(i),
             Some(Hit::WallpaperAdd)=>self.wallpaper.add_photo(wallpaper_aspect(self.wallpaper_output)),
@@ -551,6 +560,15 @@ impl Settings {
                 add_group(&mut content,l.content,239.0,"Windows",&[("Launcher corner radius",&radius),("Corners","Continuous")],false,false);
                 if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+346.0,group_w-8.0,36.0],status,12.0,SECONDARY));}
             }
+            Page::Notifications=>{
+                let prefs=&self.config.notifications;
+                add_group(&mut content,l.content,59.0,"Notifications",&[("Allow notifications",""),("Play notification sounds","")],false,false);
+                add_toggle(&mut content,notification_toggle(l.content,0),prefs.enabled,self.hover==Some(Hit::NotificationEnabled));
+                add_toggle(&mut content,notification_toggle(l.content,1),prefs.sounds,self.hover==Some(Hit::NotificationSounds));
+                add_group(&mut content,l.content,173.0,"Banners",&[("Position","Top right"),("Default duration","5 seconds")],false,false);
+                let message=self.status.as_deref().unwrap_or("Per-app settings and notification history are not available yet.");
+                content.children.push(label([group_x+4.0,y+280.0,group_w-8.0,42.0],message,12.0,SECONDARY));
+            }
             Page::Wallpaper=>self.wallpaper_scene(&mut content,l.content),
             Page::Sound=>{let mut sound=LayerNode::default();self.sound_scene(&mut sound,sound_content(l.content));sound.transform.scale=SOUND_SCALE;content.children.push(sound);}
             Page::Language=>{
@@ -571,7 +589,7 @@ impl Settings {
                     Page::Wifi|Page::Bluetooth|Page::Network=>"Network integration is not implemented yet.",
                     Page::Battery=>"Power management integration is not implemented yet.",
                     Page::DesktopDock|Page::Displays|Page::MenuBar|Page::Wallpaper=>"Desktop integration is not implemented yet.",
-                    Page::Notifications|Page::Focus=>"System integration is not implemented yet.",
+                    Page::Focus=>"System integration is not implemented yet.",
                     _=>"This section is not implemented yet.",
                 };
                 content.children.push(label([group_x+4.0,y+66.0,group_w-8.0,30.0],message,14.0,SECONDARY));
