@@ -44,6 +44,8 @@ pub struct LayerNode {
     pub blur:f32,
     /// Soft top edge of an isolated viewport, in local design pixels.
     pub fade_top:f32,
+    /// A rounded header opening connected to an unmasked viewport below.
+    pub mask_extend_below:bool,
     pub children:Vec<LayerNode>,
 }
 impl LayerNode {
@@ -77,7 +79,7 @@ mod tests {
     #[test]
     fn child_inherits_transform_opacity_clip_and_order() {
         let root=LayerNode{transform:Transform{origin:[10.0,20.0],scale:2.0,opacity:0.5},
-            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,blur:0.0,fade_top:0.0,label:None,icon:None,
+            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,blur:0.0,fade_top:0.0,mask_extend_below:false,label:None,icon:None,
             children:vec![LayerNode{transform:Transform{origin:[5.0,6.0],scale:1.0,opacity:0.5},
                 panel:Some(panel()),..Default::default()}]};
         let mut out=Vec::new();
@@ -107,7 +109,7 @@ pub enum CompositeCommand {
     Draw(PositionedPanel, Rect),
     Text(Label,Rect),
     Icon(SceneIcon,Rect),
-    Begin {opacity:f32, mask:Option<PositionedPanel>, clip:Rect,blur:f32,fade_top:f32},
+    Begin {opacity:f32, mask:Option<PositionedPanel>, clip:Rect,blur:f32,fade_top:f32,mask_extend_below:bool},
     End,
 }
 impl LayerNode {
@@ -138,7 +140,7 @@ impl LayerNode {
         let blur=self.blur.max(0.0)*t.scale;
         let fade_top=self.fade_top.max(0.0)*t.scale;
         let isolate=mask.is_some() || blur>0.01 || fade_top>0.01 || (opacity<1.0 && (!self.children.is_empty() || ([self.panel.is_some(),self.label.is_some(),self.icon.is_some()].into_iter().filter(|v|*v).count()>1)));
-        if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip,blur,fade_top});}
+        if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip,blur,fade_top,mask_extend_below:self.mask_extend_below});}
         if let Some(mut p)=panel {
             if !isolate {p.panel.opacity*=opacity;}
             out.push(CompositeCommand::Draw(p,clip));

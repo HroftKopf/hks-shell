@@ -49,7 +49,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let logical = frag.xy / u.raster.xy;
     let d = sd_continuous_panel(logical-u.rect.xy-u.rect.zw*0.5);
     let aa = max(0.5*length(vec2<f32>(dpdx(d),dpdy(d))),0.0001);
-    let mask = select(1.0,1.0-smoothstep(-aa,aa,d),u.style.z>0.5);
+    var mask = select(1.0,1.0-smoothstep(-aa,aa,d),u.style.z>0.5);
+    // The search opening joins the full viewport directly below it.
+    if u.style.z>1.5 && logical.y>=u.rect.y+u.rect.w {mask=1.0;}
     let inside=all(logical>=u.clip.xy) && all(logical<u.clip.xy+u.clip.zw);
     if (!inside) {return vec4<f32>(0.0);}
     var rgba=textureLoad(source,vec2<i32>(frag.xy),0);

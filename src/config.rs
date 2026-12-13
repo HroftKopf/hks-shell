@@ -70,6 +70,8 @@ pub struct Glass {
     pub launcher_opacity: Option<u32>,
     /// Clear by default; Tinted increases glass material opacity.
     pub liquid_glass_tinted: bool,
+    /// Continuous material density, 0 (Clear) to 100 (Tinted).
+    pub liquid_glass_level: Option<u32>,
     /// Legacy key, accepted but ignored. See CORNER_RADIUS.
     pub corner_radius: f32,
     pub edge_feather: f32,
@@ -115,6 +117,7 @@ impl Default for Glass {
             reduce_transparency:false,
             launcher_opacity:None,
             liquid_glass_tinted:false,
+            liquid_glass_level:None,
             corner_radius: CORNER_RADIUS, // total smoothed corner extent
             edge_feather: 0.75,
             material_fade_width: 20.0,
@@ -184,7 +187,8 @@ impl Config {
             corner_smoothing_card: self.glass.corner_smoothing_card,
             corner_smoothing_small: self.glass.corner_smoothing_small,
         });
-        if self.glass.liquid_glass_tinted{params.base_alpha=params.base_alpha.max(0.94);}
+        if let Some(level)=self.glass.liquid_glass_level{params.base_alpha=0.82+0.12*(level.min(100) as f32/100.0);}
+        else if self.glass.liquid_glass_tinted{params.base_alpha=params.base_alpha.max(0.94);}
         if let Some(value)=self.glass.launcher_opacity{params.base_alpha=value.clamp(35,100) as f32/100.0;}
         if self.glass.reduce_transparency{params.base_alpha=1.0;}
         params
@@ -222,8 +226,15 @@ fn theme_text(text:&str,theme:Theme)->Result<String,String>{
     let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
 }
 pub(crate) fn set_theme(theme:Theme)->Result<(),String>{edit_config(|text|theme_text(text,theme))}
-pub(crate) fn set_liquid_glass_tinted(tinted:bool)->Result<(),String>{
-    edit_config(|text|update_setting_text(text,"glass","liquid_glass_tinted",toml_edit::value(tinted)))
+pub(crate) fn set_liquid_glass_level(level:u32)->Result<(),String>{
+    edit_config(|text|liquid_glass_level_text(text,level))
+}
+fn liquid_glass_level_text(text:&str,level:u32)->Result<String,String>{
+    let out=update_setting_text(text,"glass","liquid_glass_level",toml_edit::value(i64::from(level.min(100))))?;
+    let mut doc=out.parse::<toml_edit::DocumentMut>().map_err(|e|e.to_string())?;
+    // The shared Appearance slider takes priority over an old manual override.
+    if let Some(table)=doc.get_mut("glass").and_then(|i|i.as_table_like_mut()){table.remove("launcher_opacity");}
+    let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
 }
 pub(crate) fn set_launcher_opacity(percent:u32)->Result<(),String>{
     edit_config(|text|update_setting_text(text,"glass","launcher_opacity",toml_edit::value(i64::from(percent.clamp(35,100)))))
@@ -431,5 +442,16 @@ mod notification_tests{
         assert!(tinted.glass_params().base_alpha>=0.94);
         let text=update_setting_text(&text,"glass","launcher_opacity",toml_edit::value(70)).unwrap();
         let custom:Config=toml::from_str(&text).unwrap();assert_eq!(custom.glass_params().base_alpha,0.70);
+    }
+}
+
+#[cfg(test)]mod density_tests{
+    use super::*;
+    #[test]fn appearance_density_takes_priority_and_interpolates_launcher(){
+        let text=liquid_glass_level_text("[glass]\nlauncher_opacity=70\n",50).unwrap();
+        let config:Config=toml::from_str(&text).unwrap();
+        assert_eq!(config.glass.liquid_glass_level,Some(50));
+        assert_eq!(config.glass.launcher_opacity,None);
+        assert!((config.glass_params().base_alpha-0.88).abs()<0.00001);
     }
 }

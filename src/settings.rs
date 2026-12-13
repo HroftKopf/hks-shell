@@ -42,7 +42,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,SidebarScrollbar,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,ThemeChoice(bool),GlassStyle(bool),LauncherOpacity,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,DisplaySelect(usize),DisplayPicker(usize),DisplayItem(usize),DisplayDismiss,DisplayRefresh,DisplayKeep,DisplayRevert,DisplayCustomInput,DisplayCustomApply,DisplayCustomCancel,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,SidebarScrollbar,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,ThemeChoice(bool),GlassDensity,LauncherOpacity,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,DisplaySelect(usize),DisplayPicker(usize),DisplayItem(usize),DisplayDismiss,DisplayRefresh,DisplayKeep,DisplayRevert,DisplayCustomInput,DisplayCustomApply,DisplayCustomCancel,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const NOTIFICATION_POSITIONS:[(&str,&str);4]=[("top-right","Top right"),("top-left","Top left"),("bottom-right","Bottom right"),("bottom-left","Bottom left")];
@@ -106,6 +106,7 @@ pub struct Settings {
     wallpaper_output:Option<[u32;2]>,
     crop_drag:Option<(Hit,[f64;2])>,
     appearance_drag:Option<u32>,
+    glass_drag:Option<(u32,std::time::Instant)>,
     sound_scroll:f32,
     sound_input:bool,
     tab_visual:f32,
@@ -123,7 +124,7 @@ pub struct Settings {
     sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,glass_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -154,7 +155,7 @@ fn sidebar_scroll_clip(side:Rect)->Rect{
 fn sidebar_hit_view(side:Rect)->Rect{
     let [x,_,w,_]=sidebar_scroll_clip(side).0;
     let search=search_rect(side).0;
-    let top=search[1]+search[3]+4.0;
+    let top=search[1]+search[3];
     let bottom=side.0[1]+side.0[3]-12.0;
     Rect([x,top,w,(bottom-top).max(0.0)])
 }
@@ -324,10 +325,43 @@ fn notification_tab_rect(c:Rect,i:u8)->Rect{let [x,y,w,h]=notification_tabs(c).0
 fn notification_view(c:Rect)->Rect{let [x,y,w,h]=c.0;Rect([x,y+100.0,w,(h-100.0).max(0.0)])}
 fn notification_picker_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
 fn notification_action(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
-fn glass_style_rect(c:Rect,tinted:bool)->Rect{
-    let [x,y,w,h]=notification_row(c,249.0,0,0.0).0;
-    let width=(w*0.49).min(180.0).max(72.0);
-    Rect([x+w-12.0-width+if tinted{width*0.5}else{0.0},y+4.0,width*0.5,h-8.0])
+fn glass_preview_rect(c:Rect)->Rect{
+    let [x,y,w,_]=group_rect(c,219.0,4).0;
+    let width=(w*0.64).min(290.0).max(100.0);
+    Rect([x+w-12.0-width,y+8.0,width,86.0])
+}
+fn glass_density_rect(c:Rect)->Rect{
+    let [x,y,w,h]=glass_preview_rect(c).0;
+    Rect([x+19.0,y+h+4.0,w-38.0,24.0])
+}
+fn glass_density_at(c:Rect,p:[f64;2])->u32{
+    let [x,_,w,_]=glass_density_rect(c).0;
+    (((p[0] as f32-x)/w).clamp(0.0,1.0)*100.0).round() as u32
+}
+fn glass_material_preview(c:Rect,level:u32,path:Option<&std::path::Path>)->LayerNode{
+    let r=glass_preview_rect(c);let [x,y,w,h]=r.0;
+    let mut bg=plate(r,8.0,[0.39,0.59,0.77,1.0]);bg.transition=0.0;
+    let mut art=LayerNode{panel:Some(bg),mask_to_panel:true,..Default::default()};
+    if let Some(path)=path.and_then(|p|p.to_str()){
+        art.children.push(LayerNode{icon:Some(SceneIcon{name:format!("wallpaper-photo:{path}"),rect:r,opacity:1.0}),..Default::default()});
+    }else{
+        // Built-in neutral illustration; no screenshot or network asset.
+        for (i,color) in [[0.38,0.57,0.76,1.0],[0.69,0.78,0.82,1.0],[0.29,0.43,0.37,1.0],[0.46,0.59,0.44,1.0]].into_iter().enumerate(){
+            let shape=Rect([x+w*(i as f32*0.23)-w*0.08,y+h*(0.14+i as f32*0.15),w*0.64,h*0.85]);
+            art.children.push(LayerNode{panel:Some(plate(shape,16.0,color)),..Default::default()});
+        }
+    }
+    let size=(w*0.19).min(32.0);
+    let nav=Rect([x+8.0,y+8.0,size*1.6,24.0]);
+    art.children.extend(nav_surface(nav,level));
+    art.children.push(row_label(nav.0,"‹   ›",13.0,FG,2));
+    let search=Rect([x+size*1.6+15.0,y+8.0,(w-size*1.6-23.0).max(1.0),24.0]);
+    art.children.extend(search_glass_surface(search,false,level));
+    art.children.push(row_label(search.0,"⌕  Search",12.0,FG,2));
+    let card=Rect([x+w*0.17,y+h*0.58,w*0.66,26.0]);
+    art.children.extend(glass_control(card,false,level));
+    art.children.push(row_label(card.0,"Liquid Glass",12.0,FG,2));
+    art
 }
 fn theme_choice_rect(c:Rect,dark:bool)->Rect{
     let [x,y,w,_]=group_rect(c,59.0,4).0;
@@ -410,7 +444,7 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     }
     if page==Page::Appearance{
         for dark in [false,true]{if contains(theme_choice_rect(l.content,dark),p){return Some(Hit::ThemeChoice(dark));}}
-        for tinted in [false,true]{if contains(glass_style_rect(l.content,tinted),p){return Some(Hit::GlassStyle(tinted));}}
+        if contains(glass_density_rect(l.content),p){return Some(Hit::GlassDensity);}
     }
     if page==Page::Focus && contains(toggle_rect(notification_row(l.content,59.0,0,0.0)),p){return Some(Hit::NotificationFlag(0));}
     if page==Page::Launcher{if let Some(h)=launcher_hit(l.content,p,0.0){return Some(h);}}
@@ -435,7 +469,7 @@ impl Settings {
     }
     fn show_page(&mut self,page:Page){
         if self.page==Page::Displays&&page!=Page::Displays{self.displays.decide(false);}
-        self.page=page;self.sidebar_drag=None;self.appearance_drag=None;self.launcher_scroll=0.0;self.scroll_motion[5].cancel();
+        self.page=page;self.sidebar_drag=None;self.appearance_drag=None;self.glass_drag=None;self.launcher_scroll=0.0;self.scroll_motion[5].cancel();
         self.display_menu=None;self.display_motion=Default::default();self.display_custom=None;self.display_scroll=0.0;self.scroll_motion[4].cancel();
         if page==Page::Displays{self.displays.refresh();}
         self.scroll_motion[1].cancel();self.scroll_motion[2].cancel();self.scroll_motion[3].cancel();
@@ -465,7 +499,7 @@ impl Settings {
     }
     pub fn history_navigation(&mut self,forward:bool,size:[u32;2])->bool{
         // A modal crop or active drag must not be interrupted by side buttons.
-        if self.wallpaper.editor.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some()||self.sound_drag.is_some()||self.sidebar_drag.is_some(){return false;}
+        if self.wallpaper.editor.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some()||self.glass_drag.is_some()||self.sound_drag.is_some()||self.sidebar_drag.is_some(){return false;}
         if (forward&&!self.can_forward())||(!forward&&!self.can_back()){return false;}
         for motion in &mut self.scroll_motion{motion.cancel();}
         self.unfocus_search();
@@ -473,7 +507,27 @@ impl Settings {
         self.reveal_selected(size);
         true
     }
+    fn material_level(&self)->u32{
+        self.glass_drag.map(|(v,_)|v).unwrap_or_else(||self.config.glass.liquid_glass_level.unwrap_or(if self.config.glass.liquid_glass_tinted{100}else{0}).min(100))
+    }
+    fn save_glass_level(&mut self,value:u32){
+        match crate::config::set_liquid_glass_level(value){
+            Ok(())=>{self.config=crate::config::Config::load();self.status=None;},
+            Err(e)=>self.status=Some(format!("Could not save Liquid Glass: {e}")),
+        }
+    }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
+        if let Some((old,last))=self.glass_drag{
+            if let (Some(p),Some(l))=(p,layout(size)){
+                let value=glass_density_at(l.content,design_point(p));
+                let now=std::time::Instant::now();
+                let mut written=last;
+                if self.config.glass.liquid_glass_level!=Some(value)&&now.duration_since(last)>=std::time::Duration::from_millis(40){
+                    self.save_glass_level(value);written=now;
+                }
+                self.glass_drag=Some((value,written));return old!=value;
+            }else{return self.release();}
+        }
         if let Some(grab)=self.sidebar_drag{
             if let (Some(p),Some(l))=(p,layout(size)){
                 if let Some(bar)=sidebar_scrollbar(l.sidebar,self.sidebar_scroll,&self.query){
@@ -597,7 +651,7 @@ impl Settings {
         let Some(l)=layout(size) else{return false;};
         if !delta.is_finite(){return false;}
         if let Some(e)=self.wallpaper.editor.as_mut(){if contains(crop_image_rect(size,e),design_point(p)){e.set_zoom(e.zoom*(1.0-delta*0.002).clamp(0.8,1.2));return true;}return false;}
-        if self.sound_drag.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some()||self.sidebar_drag.is_some(){return false;}
+        if self.sound_drag.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some()||self.glass_drag.is_some()||self.sidebar_drag.is_some(){return false;}
         let c=sound_content(l.content);let now=std::time::Instant::now();
         if self.page==Page::Launcher&&contains(launcher_view(l.content),design_point(p)){return self.scroll_motion[5].wheel(self.launcher_scroll,delta/UI_SCALE,launcher_limit(l.content),now);}
         if self.page==Page::Displays&&contains(notification_view(l.content),design_point(p)){let limit=self.display_limit(l.content);return self.scroll_motion[4].wheel(self.display_scroll,delta/UI_SCALE,limit,now);}
@@ -657,12 +711,10 @@ impl Settings {
             Some(Hit::PositionUp)=>self.change_position(true),
             Some(Hit::ReduceTransparency)=>self.toggle_transparency(),
             Some(Hit::ThemeChoice(dark))=>self.set_system_theme(dark),
-            Some(Hit::GlassStyle(tinted))=>{
-                match crate::config::set_liquid_glass_tinted(tinted){
-                    Ok(())=>{self.config=crate::config::Config::load();self.status=None;},
-                    Err(e)=>self.status=Some(format!("Could not save Liquid Glass: {e}")),
-                }
-            }
+            Some(Hit::GlassDensity)=>{if let Some(l)=layout(size){
+                let value=glass_density_at(l.content,design_point(p));
+                self.save_glass_level(value);self.glass_drag=Some((value,std::time::Instant::now()));
+            }}
             Some(Hit::LauncherOpacity)=>{if let Some(l)=layout(size){self.appearance_drag=Some(appearance_opacity_at(launcher_scrolled(l.content,self.launcher_scroll),design_point(p)));}}
             Some(Hit::DisplaySelect(i))=>{self.displays.select(i);self.display_menu=None;self.display_motion=Default::default();}
             Some(Hit::DisplayPicker(i))=>self.open_display_menu(size,i),
@@ -1349,29 +1401,19 @@ impl Settings {
             categories.children.push(item);
         }
         if filtered_pages(&self.query).is_empty(){let [vx,vy,vw,_]=view.0;categories.children.push(label([vx+7.0,vy+6.0,vw-14.0,30.0],"No results",13.0,SECONDARY));}
-        // Paint normal rows only below the stationary search. The portion
-        // passing behind it is drawn separately, inside a rounded mask.
+        // One scrolling source. The rounded opening at the top connects
+        // directly to the rest of the viewport, with no fade or duplicate rows.
         let search=search_rect(l.sidebar);
-        let mut visible=categories.clone();
-        visible.clip=Some(sidebar_hit_view(l.sidebar));
-        // Fade normal content to zero before the hard clip. The separate
-        // refracted copy inside the search remains visible, but no sharp
-        // slivers of labels or icons emerge at the bottom of the capsule.
-        visible.fade_top=18.0;
-        sidebar.children.push(visible);
+        sidebar.children.push(sidebar_search_view(search,sidebar_scroll_clip(l.sidebar),categories));
         if let Some(bar)=sidebar_scrollbar(l.sidebar,self.sidebar_scroll,&self.query){
             let alpha=if self.sidebar_drag.is_some(){0.58}else if self.hover==Some(Hit::SidebarScrollbar){0.45}else{0.30};
             sidebar.children.push(LayerNode{panel:Some(plate(bar.thumb,1.5,[0.28,0.34,0.39,alpha])),..Default::default()});
         }
 
         let [x,y,_,h]=search.0;
-        let [shadow,glass]=search_glass_surface(search,self.search_focused,self.config.glass.liquid_glass_tinted);
+        let [shadow,glass]=search_glass_surface(search,self.search_focused,self.material_level());
         sidebar.children.push(shadow);
-        if scroll>0.0{
-            sidebar.children.push(masked_search_backdrop(search,categories,glass));
-        }else{
-            sidebar.children.push(glass);
-        }
+        sidebar.children.push(glass);
         sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
         sidebar.children.push(search_label(search,&self.query,self.search_focused));
         if !self.query.is_empty(){
@@ -1385,7 +1427,7 @@ impl Settings {
         let [group_x,_,group_w,_]=group_rect(l.content,59.0,1).0;
         let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
         let nav=Rect([back.0[0],back.0[1],60.0,32.0]);
-        content.children.extend(nav_surface(nav,self.config.glass.liquid_glass_tinted));
+        content.children.extend(nav_surface(nav,self.material_level()));
         for (r,target,enabled) in [(back,Hit::Back,self.can_back()),(forward,Hit::Forward,self.can_forward())]{
             if enabled && self.hover==Some(target){content.children.push(nav_hover(nav,r));}
             content.children.push(nav_arrow(r,target==Hit::Forward,enabled));
@@ -1437,18 +1479,24 @@ impl Settings {
                 let mut panel=plate(r,9.0,GROUP_FILL);panel.transition=0.0;
                 content.children.push(label([group_x+4.0,y+59.0,group_w-8.0,22.0],"Appearance",13.0,FG));
                 content.children.push(LayerNode{panel:Some(panel),..Default::default()});
-                add_group(&mut content,l.content,249.0,"Material",&[("Liquid Glass","")],false,false);
-                let tinted=self.config.glass.liquid_glass_tinted;
-                for (value,name) in [(false,"Clear"),(true,"Tinted")]{
-                    let r=glass_style_rect(l.content,value);let selected=tinted==value;
-                    let mut p=plate(r,5.0,if selected{ACCENT}else if self.hover==Some(Hit::GlassStyle(value)){[0.93,0.93,0.94,1.0]}else{[0.985,0.985,0.99,1.0]});
-                    p.transition=0.0;content.children.push(LayerNode{panel:Some(p),..Default::default()});
-                    content.children.push(row_label(r.0,name,13.0,if selected{[255;4]}else{FG},2));
+                let material=group_rect(l.content,219.0,4);
+                let [mx,my,mw,mh]=material.0;
+                let mut surface=plate(material,9.0,GROUP_FILL);surface.transition=0.0;
+                content.children.push(LayerNode{panel:Some(surface),..Default::default()});
+                let level=self.material_level();
+                let preview=glass_preview_rect(l.content);
+                content.children.push(label([mx+12.0,my+9.0,(preview.0[0]-mx-18.0).max(1.0),24.0],"Liquid Glass",13.0,FG));
+                let path=self.wallpaper.current.as_ref().and_then(|p|self.wallpaper.preview(p));
+                content.children.push(glass_material_preview(l.content,level,path));
+                let slider=glass_density_rect(l.content);let [sx,sy,sw,sh]=slider.0;
+                // Neutral slider like macOS; white thumb, no blue progress fill.
+                content.children.push(LayerNode{panel:Some(plate(Rect([sx,sy+sh*0.5-2.0,sw,4.0]),2.0,[0.78,0.79,0.81,1.0])),..Default::default()});
+                content.children.push(LayerNode{panel:Some(plate(Rect([sx+sw*level as f32/100.0-7.0,sy+sh*0.5-7.0,14.0,14.0]),7.0,crate::renderer::theme::CONTROL_THUMB)),..Default::default()});
+                content.children.push(row_label([preview.0[0],sy+sh-2.0,sw*0.5+19.0,19.0],"Clear",11.0,SECONDARY,1));
+                content.children.push(row_label([sx+sw*0.5,sy+sh-2.0,sw*0.5+19.0,19.0],"Tinted",11.0,SECONDARY,3));
+                if let Some(status)=self.status.as_deref().or(self.system_theme_status.as_deref()){
+                    content.children.push(label([mx+4.0,my+mh+8.0,mw-8.0,38.0],status,12.0,SECONDARY));
                 }
-                let description=if tinted{"Tinted increases material opacity and contrast."}else{"Clear preserves more of the content behind glass."};
-                content.children.push(label([group_x+4.0,y+318.0,group_w-8.0,35.0],description,12.0,SECONDARY));
-                let status=self.status.as_deref().or(self.system_theme_status.as_deref()).unwrap_or("Sets the system color scheme. Apps with their own theme may not follow it.");
-                content.children.push(label([group_x+4.0,y+360.0,group_w-8.0,55.0],status,12.0,SECONDARY));
             }
             Page::Displays=>self.display_scene(&mut content,l.content),
             Page::Notifications=>self.notification_scene(&mut content,l.content),
@@ -1802,6 +1850,7 @@ impl Settings{
         }
     }
     pub fn release(&mut self)->bool{
+        if let Some((value,_))=self.glass_drag.take(){if self.config.glass.liquid_glass_level!=Some(value){self.save_glass_level(value);}return true;}
         if self.sidebar_drag.take().is_some(){self.hover=None;return true;}
         if let Some(value)=self.appearance_drag.take(){match crate::config::set_launcher_opacity(value){Ok(())=>{self.config=crate::config::Config::load();self.status=None;},Err(e)=>self.status=Some(e)}return true;}
         if self.crop_drag.take().is_some(){return true;}
@@ -2096,9 +2145,9 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 }
 // Compact glass material for the two header controls only. Use one
 // continuous capsule so the arrows do not have individual reflective edges.
-fn glass_control(rect:Rect,focused:bool,tinted:bool)->[LayerNode;2]{
+fn glass_control(rect:Rect,focused:bool,level:u32)->[LayerNode;2]{
     let radius=rect.0[3]*0.5;
-    let mut glass=plate(rect,radius,[1.0,1.0,1.0,if tinted{0.72}else{0.20}]);
+    let mut glass=plate(rect,radius,[1.0,1.0,1.0,0.20+0.52*(level.min(100) as f32/100.0)]);
     glass.transition=0.0;
     glass.glass=0.88;
     glass.outline=if focused{ACCENT}else{[0.0,0.0,0.0,0.12]};
@@ -2106,33 +2155,18 @@ fn glass_control(rect:Rect,focused:bool,tinted:bool)->[LayerNode;2]{
     let mut shadow=control_shadow(rect,radius);if let Some(p)=shadow.panel.as_mut(){p.fill[3]=0.022;}
     [shadow,LayerNode{panel:Some(glass),..Default::default()}]
 }
-// An isolated source with transparent backing is composited over the
-// sidebar exactly once. Blur and refraction may sample beyond the capsule,
-// but the final group mask discards every pixel outside its rounded shape.
-// The foreground search label and icon are drawn after this group.
-fn masked_search_backdrop(rect:Rect,mut categories:LayerNode,glass:LayerNode)->LayerNode{
-    // Subdue moving glyphs before frosting; the fixed Search label is not
-    // part of this source. This avoids high-contrast ink under the input.
-    fn soften(node:&mut LayerNode){
-        if let Some(label)=node.label.as_mut(){label.color[3]=(label.color[3] as f32*0.55).round() as u8;}
-        if let Some(icon)=node.icon.as_mut(){icon.opacity*=0.55;}
-        if let Some(panel)=node.panel.as_mut(){panel.opacity*=0.55;}
-        for child in &mut node.children{soften(child);}
-    }
-    soften(&mut categories);
-    let [x,y,w,h]=rect.0;
-    let mut mask=plate(rect,h*0.5,[0.0;4]);
+// Clip the single scrolling layer to the search opening above the list.
+fn sidebar_search_view(rect:Rect,clip:Rect,categories:LayerNode)->LayerNode{
+    let mut mask=plate(rect,rect.0[3]*0.5,[0.0;4]);
     mask.transition=0.0;
-    let pad=40.0;
-    LayerNode{panel:Some(mask),mask_to_panel:true,
-        clip:Some(Rect([x-pad,y-pad,w+2.0*pad,h+2.0*pad])),
-        children:vec![categories,glass],..Default::default()}
+    LayerNode{panel:Some(mask),mask_to_panel:true,mask_extend_below:true,
+        clip:Some(clip),children:vec![categories],..Default::default()}
 }
-fn search_glass_surface(rect:Rect,focused:bool,tinted:bool)->[LayerNode;2]{
-    glass_control(rect,focused,tinted)
+fn search_glass_surface(rect:Rect,focused:bool,level:u32)->[LayerNode;2]{
+    glass_control(rect,focused,level)
 }
-fn nav_surface(rect:Rect,tinted:bool)->[LayerNode;2]{
-    glass_control(rect,false,tinted)
+fn nav_surface(rect:Rect,level:u32)->[LayerNode;2]{
+    glass_control(rect,false,level)
 }
 fn control_shadow(rect:Rect,radius:f32)->LayerNode{
     let [x,y,w,h]=rect.0;
@@ -2338,7 +2372,7 @@ mod tests{
         }
     }
     #[test]fn translucent_sidebar_and_opaque_content_have_no_divider(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,glass_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,[0.0;4]);
@@ -2364,7 +2398,7 @@ mod tests{
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,glass_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -2378,7 +2412,7 @@ mod tests{
         let l=layout(INITIAL).unwrap();
         let r=nav_rect(l.content,false);
         let rect=Rect([r.0[0],r.0[1],60.0,32.0]);
-        let nodes=nav_surface(rect,false);
+        let nodes=nav_surface(rect,0);
         let shadow=nodes[0].panel.unwrap();
         let capsule=nodes[1].panel.unwrap();
         assert_eq!(shadow.shadow_softness,12.0);
@@ -2388,11 +2422,11 @@ mod tests{
         assert_eq!(capsule.outline_width,0.7);
         assert_eq!(capsule.glass,0.88);
         assert_eq!(capsule.fill[3],0.20);
-        assert_eq!(nav_surface(rect,true)[1].panel.unwrap().fill[3],0.72);
+        assert!((nav_surface(rect,100)[1].panel.unwrap().fill[3]-0.72).abs()<0.00001);
         assert_eq!(shadow.glass,0.0);
         let search=search_rect(l.sidebar);
         for focused in [false,true]{
-            let field=search_glass_surface(search,focused,false)[1].panel.unwrap();
+            let field=search_glass_surface(search,focused,0)[1].panel.unwrap();
             assert_eq!(field.rect,search.0);
             assert_eq!(field.glass,capsule.glass);
             assert_eq!(field.fill,capsule.fill);
@@ -2476,7 +2510,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,glass_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         assert!(!s.history_navigation(false,INITIAL));
         assert!(!s.history_navigation(true,INITIAL));
@@ -2619,10 +2653,10 @@ mod settings_structure_tests{
         assert!(r.intersect(search_rect(l.sidebar)).is_some());
         let [x,y,w,h]=search_rect(l.sidebar).0;
         assert_eq!(hit(MINIMUM,Page::General,[(x+w*0.5)as f64,(y+h*0.5)as f64],scroll,""),Some(Hit::Search));
-        for tinted in [false,true]{
-            let [x,y,w,h]=glass_style_rect(l.content,tinted).0;
-            assert_eq!(hit(MINIMUM,Page::Appearance,[(x+w*0.5)as f64,(y+h*0.5)as f64],0.0,""),Some(Hit::GlassStyle(tinted)));
-        }
+        let [x,y,w,h]=glass_density_rect(l.content).0;
+        assert_eq!(hit(MINIMUM,Page::Appearance,[(x+w*0.5)as f64,(y+h*0.5)as f64],0.0,""),Some(Hit::GlassDensity));
+        assert_eq!(glass_density_at(l.content,[x as f64,y as f64]),0);
+        assert_eq!(glass_density_at(l.content,[(x+w)as f64,y as f64]),100);
     }
 }
 
@@ -2652,19 +2686,19 @@ mod search_mask_tests{
         let l=layout(MINIMUM).unwrap();
         let search=search_rect(l.sidebar);
         let view=sidebar_hit_view(l.sidebar);
-        assert!(view.0[1]>=search.0[1]+search.0[3]+4.0);
-        let [_,glass]=search_glass_surface(search,false,false);
-        let node=masked_search_backdrop(search,LayerNode::default(),glass);
+        assert_eq!(view.0[1],search.0[1]+search.0[3]);
+        let node=sidebar_search_view(search,sidebar_scroll_clip(l.sidebar),LayerNode::default());
         assert!(node.mask_to_panel);
         let mask=node.panel.unwrap();
         assert_eq!(mask.rect,search.0);
         assert_eq!(mask.radius,search.0[3]*0.5);
         assert_eq!(mask.fill,[0.0;4]);
-        assert_eq!(node.children.len(),2);
-        assert!(node.children[1].panel.unwrap().glass>0.0);
+        assert_eq!(node.children.len(),1);
+        assert!(node.mask_extend_below);
+        assert_eq!(node.fade_top,0.0);
         let plan=node.composition(Rect([0.0,0.0,1000.0,1000.0]));
         use crate::renderer::hierarchy::CompositeCommand;
-        assert!(matches!(plan.first(),Some(CompositeCommand::Begin{mask:Some(_),..})));
+        assert!(matches!(plan.first(),Some(CompositeCommand::Begin{mask:Some(_),mask_extend_below:true,..})));
         assert!(matches!(plan.last(),Some(CompositeCommand::End)));
     }
 }
