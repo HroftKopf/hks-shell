@@ -6,6 +6,7 @@ mod window;
 mod settings;
 mod audio;
 mod wallpaper;
+mod notifications;
 mod clipboard;
 mod config;
 mod geometry;
@@ -40,6 +41,7 @@ fn gpu_prewarm_enabled()->bool {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--notification-view") {window::run_notifications();return;}
     if std::env::args().any(|arg| arg == "--settings") {
         window::run_settings();
         return;
@@ -122,6 +124,9 @@ fn main() {
     event_queue
         .roundtrip(&mut app)
         .expect("initial Wayland roundtrip failed");
+
+    // The launcher owns the lifetime of the notification D-Bus bridge.
+    let mut notification_bridge=notifications::start_bridge();
 
     // Only the autostart daemon prewarms. A direct hotkey launch would simply
     // move the cold cost earlier on the same critical path.
@@ -235,5 +240,6 @@ fn main() {
             app.flush_render(&queue_handle);
         }
     }
+    if let Some(mut child)=notification_bridge.take(){drop(child.stdin.take());let _=child.wait();}
     crate::perf::report();
 }

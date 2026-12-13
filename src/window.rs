@@ -18,6 +18,7 @@ impl WindowSpec {
 // Standalone xdg-shell preview. Owns its connection and GPU surface; never
 // participates in launcher IPC and never changes launcher state.
 use std::ffi::c_void;
+use smithay_client_toolkit::{delegate_layer,shell::{WaylandSurface,wlr_layer::{Anchor,KeyboardInteractivity,Layer,LayerShell,LayerShellHandler,LayerSurface,LayerSurfaceConfigure}}};
 use std::ptr::NonNull;
 use raw_window_handle::{RawDisplayHandle,RawWindowHandle,WaylandDisplayHandle,WaylandWindowHandle};
 use wayland_client::{Connection,Dispatch,Proxy,QueueHandle,delegate_noop,globals::{registry_queue_init,GlobalListContents},protocol::{wl_compositor,wl_registry,wl_surface,wl_seat,wl_pointer,wl_keyboard,wl_output}};
@@ -33,6 +34,8 @@ struct Preview {
     size:[u32;2], pending:[u32;2], scale:f32, configured:bool, dirty:bool, closed:bool, blur_supported:bool,
     spec:WindowSpec,
     settings:Option<crate::settings::Settings>,
+    notification:Option<crate::notifications::View>,
+    layer:Option<LayerSurface>,
     surface:wl_surface::WlSurface,
     pointer:Option<wl_pointer::WlPointer>, keyboard:Option<wl_keyboard::WlKeyboard>,
     cursor_manager:Option<WpCursorShapeManagerV1>,cursor:Option<WpCursorShapeDeviceV1>,
@@ -53,6 +56,7 @@ impl Preview {
     }
     fn hover(&mut self,p:Option<[f64;2]>){
         self.pointer_position=p;
+        if let Some(n)=self.notification.as_mut(){if n.pointer(p){self.dirty=true;}if let Some(cursor)=&self.cursor&&p.is_some(){cursor.set_shape(self.pointer_serial,if n.hover.is_some(){Shape::Pointer}else{Shape::Default});}}
         if let Some(s)=self.settings.as_mut(){
             if s.pointer(self.size,p){self.dirty=true;}
             if let Some(cursor)=&self.cursor && p.is_some(){cursor.set_shape(self.pointer_serial,if s.text_cursor(){Shape::Text}else if s.clickable(){Shape::Pointer}else{Shape::Default});}
@@ -91,6 +95,7 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
                 s.hover(s.pointer_position);
             }
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Pressed),..}=>{
+                if let (Some(n),Some(pos))=(s.notification.as_ref(),s.pointer_position){n.click(pos);}
                 if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){settings.activate(s.size,pos);s.dirty=true;}
             }
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Released),..}=>{if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.release();}}
@@ -148,6 +153,11 @@ impl Dispatch<wl_registry::WlRegistry,GlobalListContents> for Preview {
             _=>{}
         }
     }
+}
+delegate_layer!(Preview);
+impl LayerShellHandler for Preview{
+    fn closed(&mut self,_:&Connection,_:&QueueHandle<Self>,_:&LayerSurface){self.closed=true;}
+    fn configure(&mut self,_:&Connection,_:&QueueHandle<Self>,_:&LayerSurface,_:LayerSurfaceConfigure,_:u32){self.configured=true;self.dirty=true;}
 }
 delegate_noop!(Preview: ignore wl_compositor::WlCompositor);
 delegate_noop!(Preview: ignore wl_region::WlRegion);
@@ -264,16 +274,20 @@ fn preview_scene(size:[u32;2])->LayerNode {
     root
 }
 
-pub fn run_preview(){run_window(false);}
-pub fn run_settings(){run_window(true);}
-fn run_window(settings:bool) {
+pub fn run_preview(){run_window(false,None);}
+pub fn run_settings(){run_window(true,None);}
+pub fn run_notifications(){if let Some(view)=crate::notifications::View::new(){run_window(false,Some(view));}}
+fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
+    let banner=notification.is_some();
     let mut spec=WindowSpec::settings();
+    if let Some(n)=notification.as_ref(){spec.initial=n.size();spec.minimum=[1,1];spec.resizable=false;}
     if settings{spec.initial=crate::settings::INITIAL;spec.minimum=crate::settings::MINIMUM;}
     let conn=Connection::connect_to_env().expect("Wayland connection");
     let (globals,mut events)=registry_queue_init::<Preview>(&conn).expect("registry");
     let qh=events.handle();
     let compositor:wl_compositor::WlCompositor=globals.bind(&qh,1..=6,()).expect("compositor");
-    let wm:xdg_wm_base::XdgWmBase=globals.bind(&qh,1..=6,()).expect("xdg shell");
+    let wm:Option<xdg_wm_base::XdgWmBase>=if banner{None}else{Some(globals.bind(&qh,1..=6,()).expect("xdg shell"))};
+    let layer_shell=if banner{Some(LayerShell::bind(&globals,&qh).expect("layer shell"))}else{None};
     let viewporter:wp_viewporter::WpViewporter=globals.bind(&qh,1..=1,()).expect("viewporter");
     let fs_manager:Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>=globals.bind(&qh,1..=1,()).ok();
     let bg_manager:Option<bg::ExtBackgroundEffectManagerV1>=if settings{None}else{globals.bind(&qh,1..=1,()).ok()};
@@ -281,17 +295,25 @@ fn run_window(settings:bool) {
     let viewport=viewporter.get_viewport(&surface,&qh,());
     let fractional=fs_manager.as_ref().map(|m|m.get_fractional_scale(&surface,&qh,()));
     if settings && fractional.is_none(){eprintln!("[settings-scale] fractional scale protocol unavailable; initial scale 1.0");}
-    let xdg=wm.get_xdg_surface(&surface,&qh,());
-    let top=xdg.get_toplevel(&qh,());
-    top.set_title(if settings{"hks-shell — Settings"}else{"hks-shell — Scene Preview"}.into());
-    top.set_app_id(if settings{"hks-shell-settings"}else{"hks-shell-scene-preview"}.into());
-    top.set_min_size(spec.minimum[0] as i32,spec.minimum[1] as i32);
-    let cursor_manager:Option<WpCursorShapeManagerV1>=if settings{globals.bind(&qh,1..=1,()).ok()}else{None};
-    let _seat:Option<wl_seat::WlSeat>=if settings{globals.bind(&qh,1..=8,()).ok()}else{None};
+    let xdg=wm.as_ref().map(|wm|wm.get_xdg_surface(&surface,&qh,()));
+    let top=xdg.as_ref().map(|xdg|xdg.get_toplevel(&qh,()));
+    if let Some(top)=top.as_ref(){
+        top.set_title(if settings{"hks-shell — Settings"}else{"hks-shell — Scene Preview"}.into());
+        top.set_app_id(if settings{"hks-shell-settings"}else{"hks-shell-scene-preview"}.into());
+        top.set_min_size(spec.minimum[0] as i32,spec.minimum[1] as i32);
+    }
+    let layer=layer_shell.as_ref().map(|shell|{
+        let layer=shell.create_layer_surface(&qh,surface.clone(),Layer::Overlay,Some("hks-shell-notifications"),None);
+        layer.set_anchor(Anchor::TOP|Anchor::RIGHT);layer.set_margin(6,6,0,0);
+        layer.set_exclusive_zone(0);layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.set_size(spec.initial[0],spec.initial[1]);layer
+    });
+    let cursor_manager:Option<WpCursorShapeManagerV1>=if settings||banner{globals.bind(&qh,1..=1,()).ok()}else{None};
+    let _seat:Option<wl_seat::WlSeat>=if settings||banner{globals.bind(&qh,1..=8,()).ok()}else{None};
     let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false,blur_supported:false,spec,
-        settings:settings.then(crate::settings::Settings::default),surface:surface.clone(),pointer:None,keyboard:None,cursor_manager,cursor:None,pointer_position:None,pointer_serial:0,keymap:None,monitors:Default::default(),entered_outputs:Vec::new()};
+        settings:settings.then(crate::settings::Settings::default),notification,layer,surface:surface.clone(),pointer:None,keyboard:None,cursor_manager,cursor:None,pointer_position:None,pointer_serial:0,keymap:None,monitors:Default::default(),entered_outputs:Vec::new()};
     for g in globals.contents().clone_list(){if g.interface=="wl_output"{state.bind_monitor(globals.registry(),g.name,g.version,&qh);}}
-    surface.commit();
+    if let Some(layer)=state.layer.as_ref(){layer.commit();}else{surface.commit();}
     while !state.configured && !state.closed {events.blocking_dispatch(&mut state).expect("initial configure");}
     if state.closed {return;}
     let instance=crate::renderer::gpu_instance();
@@ -326,7 +348,12 @@ fn run_window(settings:bool) {
     let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
         if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_wallpaper();}
-        let (opacity,settled)=if settings{(1.0,true)}else{intro.sample(std::time::Instant::now())};
+        if let Some(n)=state.notification.as_mut(){
+            state.dirty|=n.poll();if n.finished(){break;}
+            let size=n.size();
+            if size!=state.size{state.size=size;state.dirty=true;if let Some(layer)=state.layer.as_ref(){layer.set_size(size[0],size[1]);layer.commit();}}
+        }
+        let (opacity,settled)=if let Some(n)=state.notification.as_ref(){n.opacity()}else if settings{(1.0,true)}else{intro.sample(std::time::Instant::now())};
         if !settled {state.dirty=true;}
         if state.dirty {
             let frame_start=std::time::Instant::now();
@@ -367,6 +394,9 @@ fn run_window(settings:bool) {
                     region.add(radius,1,wi-2*radius,hi-2);
                     region.add(1,radius,wi-2,hi-2*radius);
                     surface.set_opaque_region(Some(&region));
+                } else if let Some(n)=state.notification.as_ref(){
+                    for [x,y,w,h] in n.regions(){region.add(x,y,w,h);}
+                    surface.set_input_region(Some(&region));
                 } else {
                     let curve=crate::geometry::Curve::for_height(1.0,27.0,h as f32);
                     for [x,y,w,h] in curve.region_padded_axes((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0,[0.0,0.0]) {region.add(x,y,w,h);}
@@ -375,12 +405,12 @@ fn run_window(settings:bool) {
                 region.destroy();blur_size=Some(state.size);
             }
             viewport.set_destination(state.size[0] as i32,state.size[1] as i32);
-            xdg.set_window_geometry(0,0,state.size[0] as i32,state.size[1] as i32);
+            if let Some(xdg)=xdg.as_ref(){xdg.set_window_geometry(0,0,state.size[0] as i32,state.size[1] as i32);}
             match gpu_surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(frame)|wgpu::CurrentSurfaceTexture::Suboptimal(frame)=>{
                     let view=frame.texture.create_view(&Default::default());
                     let mut encoder=device.create_command_encoder(&Default::default());
-                    let mut scene=if let Some(settings)=state.settings.as_ref(){settings.scene(state.size)}else{preview_scene(state.size)};
+                    let mut scene=if let Some(n)=state.notification.as_ref(){n.scene()}else if let Some(settings)=state.settings.as_ref(){settings.scene(state.size)}else{preview_scene(state.size)};
                     scene.transform.opacity=opacity;
                     renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);
                     queue.submit(Some(encoder.finish()));
@@ -394,7 +424,7 @@ fn run_window(settings:bool) {
             }
         }
         let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending());
-        if state.dirty || audio_active {
+        if state.dirty || audio_active || banner {
             events.dispatch_pending(&mut state).expect("preview dispatch");
             let _=conn.flush();
             // Read close/resize events even while continuously animating.
@@ -402,7 +432,7 @@ fn run_window(settings:bool) {
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else{100_000_000}};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {
@@ -417,10 +447,10 @@ fn run_window(settings:bool) {
     if let Some(pointer)=state.pointer.take(){if pointer.version()>=3{pointer.release();}}
     if let Some(keyboard)=state.keyboard.take(){if keyboard.version()>=3{keyboard.release();}}
     viewport.destroy();
-    top.destroy();
-    xdg.destroy();
-    surface.destroy();
-    wm.destroy();
+    if let Some(top)=top{top.destroy();}
+    if let Some(xdg)=xdg{xdg.destroy();}
+    if let Some(layer)=state.layer.take(){drop(layer);}else{surface.destroy();}
+    if let Some(wm)=wm{wm.destroy();}
     let _=conn.flush();
 }
 

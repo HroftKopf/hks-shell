@@ -69,6 +69,10 @@ else
     put 755 target/release/hks-shell "$bin/hks-shell"
 fi
 put 644 config/niri/hks-shell.kdl "$data/niri.kdl"
+put 644 scripts/notification-bridge.py "$data/notification-bridge.py"
+if ! python3 -c 'from gi.repository import Gio, GLib' >/dev/null 2>&1; then
+    echo 'Optional notification runtime missing: install python-gobject (Arch), python3-gi (Debian), or python3-gobject (Fedora).'
+fi
 if [[ ! -e "$config/config.toml" && ! -L "$config/config.toml" ]]; then
     (set -o noclobber; cat config/default.toml > "$config/config.toml")
 fi
