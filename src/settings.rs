@@ -8,6 +8,7 @@ pub const CORNER_RADIUS:f32=16.0;
 const MAX_GROUP_WIDTH:f32=720.0;
 // Independent interface zoom, applied before Wayland output scaling.
 const UI_SCALE:f32=1.15;
+const SOUND_SCALE:f32=1.15;
 const SIDEBAR:f32=210.0;
 const PADDING:f32=8.0;
 const GAP:f32=10.0;
@@ -39,7 +40,7 @@ impl Page {
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,Mixer,Refresh,MenuItem(usize),DismissMenu}
+enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),Refresh,MenuItem(usize),DismissMenu}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundMenuKind{Alert}
 struct SoundMenu{kind:SoundMenuKind,items:Vec<(String,String)>,selected:String,first:usize}
@@ -79,6 +80,8 @@ pub fn panels(size:[u32;2])->Vec<Rect>{
     layout(size).map(|l|vec![l.sidebar,l.content].into_iter().map(|r|Rect(r.0.map(|v|v*UI_SCALE))).collect()).unwrap_or_default()
 }
 fn design_point(point:[f64;2])->[f64;2]{point.map(|v|v/f64::from(UI_SCALE))}
+fn sound_content(c:Rect)->Rect{Rect(c.0.map(|v|v/SOUND_SCALE))}
+fn sound_point(p:[f64;2])->[f64;2]{design_point(p).map(|v|v/f64::from(SOUND_SCALE))}
 fn contains(rect:Rect,p:[f64;2])->bool{
     let [x,y,w,h]=rect.0;let [px,py]=p.map(|v|v as f32);
     px>=x && px<x+w && py>=y && py<y+h
@@ -159,7 +162,7 @@ impl Settings {
     fn can_back(&self)->bool{self.history_index>0}
     fn can_forward(&self)->bool{self.history_index+1<self.history.len()}
     fn active_hit(&self,size:[u32;2],p:[f64;2])->Option<Hit>{
-        if self.page==Page::Sound{if let Some(l)=layout(size){if let Some(h)=self.sound_hit(l.content,design_point(p)){return Some(Hit::Audio(h));}}}
+        if self.page==Page::Sound{if let Some(l)=layout(size){if let Some(h)=self.sound_hit(sound_content(l.content),sound_point(p)){return Some(Hit::Audio(h));}}}
         hit(size,self.page,design_point(p),self.sidebar_scroll,&self.query).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,_=>true})
     }
     fn show_page(&mut self,page:Page){
@@ -185,7 +188,7 @@ impl Settings {
         let page=self.history[self.history_index];self.show_page(page);
     }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
-        if let Some((h,old))=self.sound_drag{if let (Some(pos),Some(l))=(p,layout(size)){let v=self.sound_fraction(l.content,h,design_point(pos));self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);return (old-v).abs()>0.0001;}else{return self.release();}}
+        if let Some((h,old))=self.sound_drag{if let (Some(pos),Some(l))=(p,layout(size)){let v=self.sound_fraction(sound_content(l.content),h,sound_point(pos));self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);return (old-v).abs()>0.0001;}else{return self.release();}}
         let previous=self.sidebar_scroll;
         if let Some(l)=layout(size){self.sidebar_scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar,&self.query));}
         let next=p.and_then(|p|self.active_hit(size,p));let changed=next!=self.hover||previous!=self.sidebar_scroll;self.hover=next;changed
@@ -196,9 +199,9 @@ impl Settings {
         if self.sound_menu.is_none(){return false;}
         if key==1{self.close_sound_menu();return true;}
         let Some(l)=layout(size)else{return true;};
-        let scroll=self.sound_scroll.min(sound_limit(l.content,self.sound_device_count(),self.sound_input));
+        let c=sound_content(l.content);let scroll=self.sound_scroll.min(self.sound_max_scroll(c));
         let menu=self.sound_menu.as_mut().unwrap();
-        let (_,count)=menu_layout(l.content,scroll,menu);
+        let (_,count)=menu_layout(c,scroll,menu);
         let selected=menu.items.iter().position(|(id,_)|id==&menu.selected).unwrap_or(0);
         let current=match self.hover{Some(Hit::Audio(SoundHit::MenuItem(i)))=>i,_=>selected};
         if menu.items.is_empty(){return true;}
@@ -249,16 +252,16 @@ impl Settings {
     pub fn scroll_sidebar(&mut self,size:[u32;2],p:[f64;2],delta:f32)->bool{
         let Some(l)=layout(size) else{return false;};
         if !delta.is_finite(){return false;}
-        let scroll=self.sound_scroll.min(sound_limit(l.content,self.sound_device_count(),self.sound_input));
+        let c=sound_content(l.content);let scroll=self.sound_scroll.min(self.sound_max_scroll(c));
         if let Some(menu)=self.sound_menu.as_mut(){
-            let (rect,count)=menu_layout(l.content,scroll,menu);
-            if contains(rect,design_point(p)){
+            let (rect,count)=menu_layout(c,scroll,menu);
+            if contains(rect,sound_point(p)){
                 let old=menu.first;let max=menu.items.len().saturating_sub(count);
                 menu.first=if delta>0.0{old.saturating_add(1).min(max)}else if delta<0.0{old.saturating_sub(1)}else{old};return old!=menu.first;
             }
             return false;
         }
-        if self.page==Page::Sound&&contains(sound_view(l.content),design_point(p)){let old=self.sound_scroll;self.sound_scroll=(old+delta/UI_SCALE).clamp(0.0,sound_limit(l.content,self.sound_device_count(),self.sound_input));return old!=self.sound_scroll;}
+        if self.page==Page::Sound&&contains(sound_view(c),sound_point(p)){let old=self.sound_scroll;self.sound_scroll=(old+delta/(UI_SCALE*SOUND_SCALE)).clamp(0.0,self.sound_max_scroll(c));return old!=self.sound_scroll;}
         if !contains(sidebar_view(l.sidebar),design_point(p)){return false;}
         let old=self.sidebar_scroll;
         self.sidebar_scroll=(old+delta/UI_SCALE).clamp(0.0,scroll_limit(l.sidebar,&self.query));
@@ -365,7 +368,7 @@ impl Settings {
         }
         // Keep the subtle divider above hover fills.
         content.children.push(nav_divider(nav));
-        content.children.push(label([group_x+72.0,y+14.0,group_w-72.0,31.0],self.page.title(),18.0,FG));
+        content.children.push(label([group_x+72.0,y+14.0,group_w-72.0,31.0],self.page.title(),if self.page==Page::Sound{18.0*SOUND_SCALE}else{18.0},FG));
 
         match self.page{
             Page::General=>{
@@ -406,7 +409,7 @@ impl Settings {
                 add_group(&mut content,l.content,239.0,"Windows",&[("Launcher corner radius",&radius),("Corners","Continuous")],false,false);
                 if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+346.0,group_w-8.0,36.0],status,12.0,SECONDARY));}
             }
-            Page::Sound=>self.sound_scene(&mut content,l.content),
+            Page::Sound=>{let mut sound=LayerNode::default();self.sound_scene(&mut sound,sound_content(l.content));sound.transform.scale=SOUND_SCALE;content.children.push(sound);}
             Page::Language=>{
                 add_group(&mut content,l.content,59.0,"Language",&[("Interface language","English")],false,false);
                 content.children.push(label([group_x+4.0,y+135.0,group_w-8.0,44.0],"Additional translations are not available yet.",12.0,SECONDARY));
@@ -498,7 +501,11 @@ fn sound_view(content:Rect)->Rect{let [x,y,w,h]=content.0;Rect([x,y+52.0,w,(h-52
 fn device_rows(count:usize)->usize{count.max(1)}
 fn controls_top(count:usize)->f32{DEVICES_TOP+23.0+ROW_H*device_rows(count) as f32+15.0}
 fn advanced_top(count:usize,input:bool)->f32{controls_top(count)+ROW_H*(if input{3.0}else{4.0})+36.0}
-fn sound_limit(content:Rect,count:usize,input:bool)->f32{(advanced_top(count,input)+23.0+ROW_H*3.0+58.0-content.0[3]).max(0.0)}
+fn mixer_top(count:usize,input:bool)->f32{advanced_top(count,input)+23.0+ROW_H*2.0+50.0}
+fn sound_limit(content:Rect,count:usize,input:bool,streams:usize)->f32{(mixer_top(count,input)+23.0+ROW_H*streams.max(1) as f32+20.0-content.0[3]).max(0.0)}
+fn mixer_row(c:Rect,count:usize,input:bool,index:usize,scroll:f32)->Rect{sound_row(c,mixer_top(count,input),index,scroll)}
+fn mixer_volume(r:Rect)->Rect{let [x,y,w,h]=r.0;let left=x+w*0.49;Rect([left,y+(h-18.0)*0.5,(x+w-106.0-left).max(16.0),18.0])}
+fn mixer_mute(r:Rect)->Rect{toggle_rect(r)}
 fn sound_row(content:Rect,top:f32,index:usize,scroll:f32)->Rect{let [x,y,w,_]=group_rect(content,top-scroll,1).0;Rect([x,y+index as f32*ROW_H,w,ROW_H])}
 fn tabs_rect(content:Rect,scroll:f32)->Rect{
     let [x,_,w,_]=group_rect(content,0.0,1).0;
@@ -512,7 +519,7 @@ fn device_row(content:Rect,index:usize,scroll:f32)->Rect{
     let [x,y,w,h]=sound_row(content,DEVICES_TOP,index,scroll).0;
     Rect([x+4.0,y+2.0,w-8.0,h-4.0])
 }
-fn slider_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;let left=x+w*0.52;Rect([left,y+(h-18.0)*0.5,(x+w-58.0-left).max(20.0),18.0])}
+fn slider_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;let left=x+w*0.49;Rect([left,y+(h-18.0)*0.5,(x+w-76.0-left).max(16.0),18.0])}
 fn sound_target(content:Rect,h:SoundHit,scroll:f32,count:usize,input:bool)->Rect{
     let (top,i)=match h{
         SoundHit::Tab(i)=>return tab_rect(content,scroll,i),
@@ -523,11 +530,11 @@ fn sound_target(content:Rect,h:SoundHit,scroll:f32,count:usize,input:bool)->Rect
         SoundHit::TestChannel(_) if !input=>(controls_top(count),3),
         SoundHit::Meter if input=>(controls_top(count),2),
         SoundHit::Effects=>(EFFECTS_TOP,0),SoundHit::AlertVolume=>(EFFECTS_TOP,1),SoundHit::AlertSound=>(EFFECTS_TOP,2),SoundHit::Preview=>(EFFECTS_TOP,3),
-        SoundHit::Mixer=>(advanced_top(count,input),1),SoundHit::Refresh=>(advanced_top(count,input),2),
+        SoundHit::Refresh=>(advanced_top(count,input),1),
         _=>return Rect([0.0;4]),
     };
     let r=sound_row(content,top,i,scroll);let [x,y,w,hgt]=r.0;
-    match h{SoundHit::AlertSound=>Rect([x+w*0.43,y+4.0,w*0.57-12.0,ROW_H-8.0]),SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume=>slider_rect(r),SoundHit::ResetBalance=>Rect([x+w-53.0,y+4.0,41.0,ROW_H-8.0]),SoundHit::TestChannel(right)=>Rect([x+w-if right{72.0}else{136.0},y+5.0,60.0,ROW_H-10.0]),SoundHit::Mute(_)|SoundHit::Effects=>toggle_rect(r),_=>Rect([x+w*0.5,y,w*0.5,hgt])}
+    match h{SoundHit::AlertSound=>Rect([x+w*0.43,y+4.0,w*0.57-12.0,ROW_H-8.0]),SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume=>slider_rect(r),SoundHit::ResetBalance=>Rect([x+w-68.0,y+4.0,56.0,ROW_H-8.0]),SoundHit::TestChannel(right)=>Rect([x+w-if right{72.0}else{136.0},y+5.0,60.0,ROW_H-10.0]),SoundHit::Mute(_)|SoundHit::Effects=>toggle_rect(r),_=>Rect([x+w*0.5,y,w*0.5,hgt])}
 }
 fn add_slider(root:&mut LayerNode,r:Rect,v:f32,enabled:bool){
     let [x,y,w,h]=r.0;let v=v.clamp(0.0,1.0);let mid=y+h*0.5;
@@ -540,6 +547,14 @@ impl Settings{
     pub fn sound_active(&self)->bool{self.audio.is_some()}
     fn sound_devices(&self)->&[crate::audio::Device]{self.audio.as_ref().map_or(&[] as &[crate::audio::Device],|a|if self.sound_input{a.state.inputs.as_slice()}else{a.state.outputs.as_slice()})}
     fn sound_device_count(&self)->usize{self.sound_devices().len()}
+    fn stream_count(&self)->usize{self.audio.as_ref().map_or(0,|a|a.state.streams.len())}
+    fn sound_max_scroll(&self,c:Rect)->f32{sound_limit(c,self.sound_device_count(),self.sound_input,self.stream_count())}
+    fn stream_target(&self,c:Rect,h:SoundHit,scroll:f32)->Option<Rect>{
+        let id=match h{SoundHit::StreamVolume(id)|SoundHit::StreamMute(id)=>id,_=>return None};
+        let i=self.audio.as_ref()?.state.streams.iter().position(|d|d.name.parse::<u32>().ok()==Some(id))?;
+        let r=mixer_row(c,self.sound_device_count(),self.sound_input,i,scroll);
+        Some(if matches!(h,SoundHit::StreamVolume(_)){mixer_volume(r)}else{mixer_mute(r)})
+    }
     pub fn poll_sound(&mut self)->bool{
         let Some(a)=self.audio.as_mut()else{return false;};let changed=a.poll();let level=a.level();
         let now=std::time::Instant::now();
@@ -569,41 +584,46 @@ impl Settings{
         let action=match h{
             SoundHit::Volume(input)=>crate::audio::Action::Volume(input,d.name.clone(),d.channels.clone(),value),
             SoundHit::Balance=>crate::audio::Action::Balance(d.name.clone(),d.volume(),value as f32/100.0),
+            SoundHit::StreamVolume(id)=>{
+                if self.audio.as_ref().and_then(|a|a.display_stream(id)).is_none(){return;}
+                crate::audio::Action::StreamVolume(d.name.clone(),d.channels.clone(),value)
+            },
             _=>return,
         };
         if let Some(a)=self.audio.as_mut(){a.send(action);self.drag_sent=Some((now,value));}
     }
     fn sound_hit(&self,c:Rect,p:[f64;2])->Option<SoundHit>{
         if let Some(menu)=&self.sound_menu{
-            let (rect,count)=menu_layout(c,self.sound_scroll.min(sound_limit(c,self.sound_device_count(),self.sound_input)),menu);
+            let (rect,count)=menu_layout(c,self.sound_scroll.min(self.sound_max_scroll(c)),menu);
             for i in 0..count{if contains(menu_row(rect,i),p){return Some(SoundHit::MenuItem(menu.first.min(menu.items.len().saturating_sub(count))+i));}}
             return Some(SoundHit::DismissMenu);
         }
         if !contains(sound_view(c),p){return None;}
         let a=self.audio.as_ref()?;
         let count=self.sound_device_count();let input=self.sound_input;
-        let scroll=self.sound_scroll.min(sound_limit(c,count,input));
+        let scroll=self.sound_scroll.min(self.sound_max_scroll(c));
+        for (i,d) in a.state.streams.iter().enumerate(){if let Ok(id)=d.name.parse::<u32>(){let r=mixer_row(c,count,input,i,scroll);if !d.channels.is_empty()&&contains(mixer_volume(r),p){return Some(SoundHit::StreamVolume(id));}if contains(mixer_mute(r),p){return Some(SoundHit::StreamMute(id));}}}
         for tab in [false,true]{if contains(tab_rect(c,scroll,tab),p){return Some(SoundHit::Tab(tab));}}
         for i in 0..count{if contains(device_row(c,i,scroll),p){return Some(SoundHit::DeviceRow(i));}}
-        let controls=[SoundHit::Volume(input),SoundHit::Balance,SoundHit::ResetBalance,SoundHit::Mute(input),SoundHit::TestChannel(false),SoundHit::TestChannel(true),SoundHit::Meter,SoundHit::Effects,SoundHit::AlertVolume,SoundHit::AlertSound,SoundHit::Preview,SoundHit::Mixer,SoundHit::Refresh];
+        let controls=[SoundHit::Volume(input),SoundHit::Balance,SoundHit::ResetBalance,SoundHit::Mute(input),SoundHit::TestChannel(false),SoundHit::TestChannel(true),SoundHit::Meter,SoundHit::Effects,SoundHit::AlertVolume,SoundHit::AlertSound,SoundHit::Preview,SoundHit::Refresh];
         controls.into_iter().find(|&h|contains(sound_target(c,h,scroll,count,input),p)&&match h{
             SoundHit::Volume(input)|SoundHit::Mute(input)=>!a.device_pending(input)&&a.state.device(input).is_some(),
             SoundHit::Balance|SoundHit::ResetBalance=>!a.device_pending(false)&&a.state.device(false).is_some_and(|d|d.stereo()),
             SoundHit::TestChannel(_)=>!a.device_pending(false)&&!a.muted(false)&&a.state.device(false).is_some_and(|d|d.stereo()&&d.volume()>0),
             SoundHit::Meter=>a.measuring||(!a.device_pending(true)&&a.state.device(true).is_some()&&!a.muted(true)),_=>true})
     }
-    fn sound_fraction(&self,c:Rect,h:SoundHit,p:[f64;2])->f32{let [x,_,w,_]=sound_target(c,h,self.sound_scroll.min(sound_limit(c,self.sound_device_count(),self.sound_input)),self.sound_device_count(),self.sound_input).0;((p[0] as f32-x)/w).clamp(0.0,1.0)}
+    fn sound_fraction(&self,c:Rect,h:SoundHit,p:[f64;2])->f32{let scroll=self.sound_scroll.min(self.sound_max_scroll(c));let r=self.stream_target(c,h,scroll).unwrap_or_else(||sound_target(c,h,scroll,self.sound_device_count(),self.sound_input));let [x,_,w,_]=r.0;if w<=0.0{return self.sound_drag.map_or(0.0,|(_,v)|v);}((p[0] as f32-x)/w).clamp(0.0,1.0)}
     fn save_sound(&mut self,prefs:crate::config::Sound){match crate::config::save_sound(&prefs){Ok(())=>{self.config.sound=prefs;self.status=None;},Err(e)=>self.status=Some(e)}}
     fn sound_activate(&mut self,size:[u32;2],p:[f64;2],h:SoundHit){
         use crate::audio::Action;
-        if matches!(h,SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume){if let Some(l)=layout(size){let v=self.sound_fraction(l.content,h,design_point(p));self.drag_device=self.audio.as_ref().and_then(|a|a.display_device(matches!(h,SoundHit::Volume(true))));self.drag_sent=None;self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);}return;}
+        if matches!(h,SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume|SoundHit::StreamVolume(_)){if let Some(l)=layout(size){let v=self.sound_fraction(sound_content(l.content),h,sound_point(p));self.drag_device=self.audio.as_ref().and_then(|a|match h{SoundHit::StreamVolume(id)=>a.display_stream(id),_=>a.display_device(matches!(h,SoundHit::Volume(true)))});self.drag_sent=None;self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);}return;}
         match h{
             SoundHit::Tab(input)=>{
                 if self.sound_input!=input{
                     self.release();
                     if !input{if let Some(a)=self.audio.as_mut(){if a.measuring{a.toggle_meter();}}}
                     self.sound_input=input;self.hover=None;
-                    if let Some(l)=layout(size){self.sound_scroll=self.sound_scroll.min(sound_limit(l.content,self.sound_device_count(),input));}
+                    if let Some(l)=layout(size){self.sound_scroll=self.sound_scroll.min(self.sound_max_scroll(sound_content(l.content)));}
                 }
             }
             SoundHit::DeviceRow(index)=>{
@@ -622,9 +642,9 @@ impl Settings{
             SoundHit::Effects=>{let mut s=self.config.sound.clone();s.interface_sounds=!s.interface_sounds;self.save_sound(s);}
             SoundHit::AlertSound=>{self.sound_menu=Some(SoundMenu{kind:SoundMenuKind::Alert,items:[("default","Default"),("glass","Glass"),("pop","Pop"),("none","None")].into_iter().map(|(k,v)|(k.into(),v.into())).collect(),selected:self.config.sound.alert_sound.clone(),first:0});self.reveal_menu_selection(size);}
             SoundHit::Preview=>crate::audio::play(&self.config.sound),
-            SoundHit::Mixer=>{match std::process::Command::new("pavucontrol").spawn(){Ok(child)=>{crate::reap::reap(child);self.status=None;},Err(e)=>self.status=Some(format!("Install pavucontrol: {e}"))}}
             _=>{let Some(a)=self.audio.as_mut()else{return;};match h{
                 SoundHit::Mute(input)=>a.toggle_mute(input),
+                SoundHit::StreamMute(id)=>{if let Some(d)=a.display_stream(id){a.send(Action::StreamMute(d.name,!d.muted));}}
                 SoundHit::ResetBalance=>{if let Some(d)=a.display_device(false){a.send(Action::Balance(d.name.clone(),d.volume(),0.5));}}
                 SoundHit::TestChannel(right)=>{if let Some(d)=a.display_device(false){a.send(Action::TestChannel(d.name.clone(),right));}}
                 SoundHit::Meter=>a.toggle_meter(),
@@ -640,7 +660,7 @@ impl Settings{
     fn sound_scene(&self,root:&mut LayerNode,c:Rect){
         let Some(a)=self.audio.as_ref()else{return;};
         let count=self.sound_device_count();let is_input=self.sound_input;
-        let scroll=self.sound_scroll.min(sound_limit(c,count,is_input));let mut body=LayerNode{clip:Some(sound_view(c)),..Default::default()};
+        let scroll=self.sound_scroll.min(self.sound_max_scroll(c));let mut body=LayerNode{clip:Some(sound_view(c)),..Default::default()};
         let target=|h|sound_target(c,h,scroll,count,is_input);
         let output_device=if a.device_pending(false){None}else{a.display_device(false)};let input_device=if a.device_pending(true){None}else{a.display_device(true)};
         let output=output_device.as_ref();let input=input_device.as_ref();
@@ -691,7 +711,7 @@ impl Settings{
         if is_input{add_group(&mut body,c,ctrl,"Input settings",&[("Input volume",""),("Mute input",""),("Input level","")],false,false);}
         else{add_group(&mut body,c,ctrl,"Output settings",&[("Output volume",""),("Balance",""),("Mute output",""),("Test output","")],false,false);}
         let server=if a.state.server.contains("PipeWire"){"PipeWire"}else if a.state.server.is_empty(){"Unavailable"}else{"PulseAudio"};
-        add_group(&mut body,c,advanced_top(count,is_input)-scroll,"Advanced",&[("Audio backend",server),("Audio mixer","Open ›"),("Devices","Refresh ›")],false,false);
+        add_group(&mut body,c,advanced_top(count,is_input)-scroll,"Advanced",&[("Audio backend",server),("Devices","Refresh ›")],false,false);
         let mute=SoundHit::Mute(is_input);
         add_toggle_progress(&mut body,target(mute),self.toggle_progress(usize::from(is_input),a.muted(is_input)),self.hover==Some(Hit::Audio(mute)));
         for (h,v,enabled) in [(SoundHit::Volume(false),out_v,output.is_some()),(SoundHit::Balance,balance,output.is_some_and(|d|d.stereo())),(SoundHit::Volume(true),in_v,input.is_some()),(SoundHit::AlertVolume,alert,true)]{
@@ -723,9 +743,28 @@ impl Settings{
         let mic_label=if muted{"Muted"}else if input.is_none(){"N/A"}else if a.measuring{"Stop"}else{"Test mic"};
         add_sound_button(&mut body,Rect([x+meter_w+4.0,y+4.0,70.0,h-8.0]),mic_label,!muted&&input.is_some(),self.hover==Some(Hit::Audio(SoundHit::Meter)));
         }
-        if let Some(err)=self.status.as_ref().or(a.command_error.as_ref()).or(a.state.error.as_ref()){let [x,y,w,_]=sound_row(c,advanced_top(count,is_input),3,scroll).0;body.children.push(label([x,y+5.0,w,38.0],err,12.0,SECONDARY));}
+        if let Some(err)=self.status.as_ref().or(a.command_error.as_ref()).or(a.state.error.as_ref()){let [x,y,w,_]=sound_row(c,advanced_top(count,is_input),2,scroll).0;body.children.push(label([x,y+5.0,w,38.0],err,12.0,SECONDARY));}
+        let streams=&a.state.streams;
+        let mixer=mixer_top(count,is_input);
+        let empty=if a.state.stream_error.is_some(){"Audio mixer unavailable"}else{"No active playback streams"};
+        if streams.is_empty(){add_group(&mut body,c,mixer-scroll,"Audio Mixer",&[(empty,"")],false,false);}
+        else{
+            let labels=streams.iter().map(|d|(d.description.as_str(),"")).collect::<Vec<_>>();
+            add_group(&mut body,c,mixer-scroll,"Audio Mixer",&labels,false,false);
+            for (i,d) in streams.iter().enumerate(){
+                let Ok(id)=d.name.parse::<u32>()else{continue;};
+                let row=mixer_row(c,count,is_input,i,scroll);
+                if row.intersect(sound_view(c)).is_none(){continue;}
+                let Some(d)=a.display_stream(id)else{continue;};
+                let h=SoundHit::StreamVolume(id);let v=value(h,d.volume() as f32/100.0);
+                let r=mixer_volume(row);add_slider(&mut body,r,v,!d.channels.is_empty());
+                let [x,y,w,_]=r.0;
+                body.children.push(right_label([x+w+5.0,y-3.0,42.0,25.0],&format!("{:.0}%",v*100.0),11.0,SECONDARY));
+                add_toggle(&mut body,mixer_mute(row),d.muted,self.hover==Some(Hit::Audio(SoundHit::StreamMute(id))));
+            }
+        }
         root.children.push(body);
-        let limit=sound_limit(c,count,is_input);
+        let limit=self.sound_max_scroll(c);
         if limit>0.0{
             let [x,y,w,h]=sound_view(c).0;
             let thumb=(h*h/(h+limit)).max(20.0).min(h);
@@ -755,9 +794,9 @@ impl Settings{
     }
     fn reveal_menu_selection(&mut self,size:[u32;2]){
         let Some(l)=layout(size)else{return;};
-        let scroll=self.sound_scroll.min(sound_limit(l.content,self.sound_device_count(),self.sound_input));
+        let c=sound_content(l.content);let scroll=self.sound_scroll.min(self.sound_max_scroll(c));
         let Some(menu)=self.sound_menu.as_mut()else{return;};
-        let (_,count)=menu_layout(l.content,scroll,menu);
+        let (_,count)=menu_layout(c,scroll,menu);
         let selected=menu.items.iter().position(|(key,_)|key==&menu.selected).unwrap_or(0);
         menu.first=selected.saturating_sub(count.saturating_sub(1)).min(menu.items.len().saturating_sub(count));
     }
@@ -791,7 +830,7 @@ fn add_sound_button(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool
     let mut surface=plate(r,5.0,if hover&&enabled{[0.88,0.91,0.96,1.0]}else{[0.985,0.985,0.99,1.0]});
     surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.065];surface.outline_width=0.6;
     root.children.push(LayerNode{panel:Some(surface),..Default::default()});
-    root.children.push(right_label([x+4.0,y+3.0,w-8.0,h],name,11.0,if enabled{FG}else{MUTED}));
+    root.children.push(right_label([x+3.0,y+3.0,w-6.0,h],name,11.0,if enabled{FG}else{MUTED}));
 }
 fn add_select(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool,icon:Option<&str>){
     let [x,y,w,h]=r.0;
@@ -891,12 +930,23 @@ mod tests{
             let list=group_rect(c,DEVICES_TOP,device_rows(count));
             let ctrl=group_rect(c,controls_top(count),4);
             assert!(list.0[1]+list.0[3]<ctrl.0[1]);
-            assert!(sound_limit(c,count,false)>=sound_limit(c,count,true));
+            assert!(sound_limit(c,count,false,0)>=sound_limit(c,count,true,0));
             assert_eq!(sound_target(c,SoundHit::Volume(true),0.0,count,false).0,[0.0;4]);
             assert_eq!(sound_target(c,SoundHit::Balance,0.0,count,true).0,[0.0;4]);
         }
         let a=tab_rect(c,0.0,false);let b=tab_rect(c,0.0,true);
         assert!(a.0[0]+a.0[2]<=b.0[0]);
+    }
+    #[test]fn mixer_controls_and_zoom_geometry(){
+        for size in [MINIMUM,INITIAL,[1800,1000]]{
+            let original=layout(size).unwrap().content;let c=sound_content(original);
+            assert!((c.0[2]*SOUND_SCALE-original.0[2]).abs()<0.001);
+            let r=mixer_row(c,3,false,0,0.0);let v=mixer_volume(r);let m=mixer_mute(r);
+            assert!(v.0[0]+v.0[2]+47.0<=m.0[0]);
+            assert!(sound_limit(c,3,false,20)>sound_limit(c,3,false,1));
+            let reset=sound_target(c,SoundHit::ResetBalance,0.0,1,false);
+            assert!(reset.0[2]>=56.0);
+        }
     }
     #[test]fn sound_meter_and_balance_reset_geometry(){
         assert_eq!(meter_count(0),0);assert_eq!(meter_count(50),10);assert_eq!(meter_count(100),20);
