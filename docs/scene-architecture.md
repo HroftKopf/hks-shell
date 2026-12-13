@@ -717,3 +717,12 @@ and AA support; analytic shaders no longer run across the entire window for
 every tiny control. Select fields do not need isolated group textures. A small
 high-water pool prevents hover-induced allocation churn. HKS_SETTINGS_PROFILE=1
 reports CPU wall time and pass/draw/pixel counts for diagnosis.
+
+Sound controls now send live volume/balance values during drag, at most one
+update per 33ms plus the final value. Consecutive superseded slider commands
+are coalesced by the worker, with optimistic display and acknowledgement.
+External sink/source/server/card changes trigger refresh through pactl subscribe
+with a 2s fallback. Sound toggle knobs and fills animate with a short
+exponential ease-out; the mic meter polls at 16ms while explicitly active.
+Sidebar shadow uses a 62px Gaussian-like falloff plus 5px offset, with a
+smooth finite-support taper; peak alpha is unchanged.

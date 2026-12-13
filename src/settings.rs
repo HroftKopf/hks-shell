@@ -60,9 +60,13 @@ pub struct Settings {
     sound_drag:Option<(SoundHit,f32)>,
     sound_menu:Option<SoundMenu>,
     last_level:u8,
+    drag_device:Option<crate::audio::Device>,
+    drag_sent:Option<(std::time::Instant,u32)>,
+    toggle_visual:Option<[f32;3]>,
+    sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -158,7 +162,7 @@ impl Settings {
     fn show_page(&mut self,page:Page){
         self.page=page;
         self.audio=if page==Page::Sound{Some(crate::audio::Audio::new())}else{None};
-        self.sound_scroll=0.0;self.sound_drag=None;self.sound_menu=None;self.last_level=0;
+        self.sound_scroll=0.0;self.sound_drag=None;self.sound_menu=None;self.last_level=0;self.drag_device=None;self.drag_sent=None;self.toggle_visual=None;self.sound_tick=None;
         self.hover=None;
         self.status=None;
         self.config=crate::config::Config::load();
@@ -178,7 +182,7 @@ impl Settings {
         let page=self.history[self.history_index];self.show_page(page);
     }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
-        if let Some((h,_))=self.sound_drag{if let (Some(pos),Some(l))=(p,layout(size)){let v=self.sound_fraction(l.content,h,design_point(pos));self.sound_drag=Some((h,v));return true;}else{self.sound_drag=None;}}
+        if let Some((h,old))=self.sound_drag{if let (Some(pos),Some(l))=(p,layout(size)){let v=self.sound_fraction(l.content,h,design_point(pos));self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);return (old-v).abs()>0.0001;}else{return self.release();}}
         let previous=self.sidebar_scroll;
         if let Some(l)=layout(size){self.sidebar_scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar,&self.query));}
         let next=p.and_then(|p|self.active_hit(size,p));let changed=next!=self.hover||previous!=self.sidebar_scroll;self.hover=next;changed
@@ -206,7 +210,7 @@ impl Settings {
         }
         true
     }
-    pub fn sound_pending(&self)->bool{self.audio.as_ref().is_some_and(|a|a.pending())}
+    pub fn sound_pending(&self)->bool{self.audio.as_ref().is_some_and(|a|a.pending()||a.measuring)||self.sound_drag.is_some()||self.toggle_visual.is_some_and(|v|v.iter().any(|x|*x>0.0&&*x<1.0))}
     pub fn text_cursor(&self)->bool{self.hover==Some(Hit::Search)}
     pub fn search_focused(&self)->bool{self.search_focused}
     pub fn unfocus_search(&mut self)->bool{let was=self.search_focused;self.search_focused=false;was}
@@ -453,17 +457,15 @@ fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&s
     group.clip=Some(Rect([gx,gy,gw,gh]));
     root.children.push(group);
 }
-fn add_toggle(root:&mut LayerNode,rect:Rect,on:bool,hover:bool){
-    let [x,y,w,h]=rect.0;
-    let fill=match (on,hover){
-        (true,true)=>[0.18,0.36,0.66,1.0],
-        (true,false)=>ACCENT,
-        (false,true)=>[0.43,0.48,0.52,0.52],
-        (false,false)=>[0.43,0.48,0.52,0.34],
-    };
+fn add_toggle(root:&mut LayerNode,rect:Rect,on:bool,hover:bool){add_toggle_progress(root,rect,if on{1.0}else{0.0},hover);}
+fn add_toggle_progress(root:&mut LayerNode,rect:Rect,t:f32,hover:bool){
+    let [x,y,w,h]=rect.0;let t=t.clamp(0.0,1.0);
+    let off=[0.43,0.48,0.52,if hover{0.52}else{0.34}];
+    let on=if hover{[0.18,0.36,0.66,1.0]}else{ACCENT};
+    let fill=std::array::from_fn(|i|off[i]+(on[i]-off[i])*t);
     root.children.push(LayerNode{panel:Some(plate(rect,h*0.5,fill)),..Default::default()});
     let diameter=h-4.0;
-    let left=x+if on{w-diameter-2.0}else{2.0};
+    let left=x+2.0+(w-diameter-4.0)*t;
     root.children.push(LayerNode{panel:Some(plate(Rect([left,y+2.0,diameter,diameter]),diameter*0.5,[1.0;4])),..Default::default()});
 }
 // Sound uses the same group layout as other pages, with its own scrolling
@@ -487,7 +489,35 @@ fn add_slider(root:&mut LayerNode,r:Rect,v:f32,enabled:bool){
 }
 impl Settings{
     pub fn sound_active(&self)->bool{self.audio.is_some()}
-    pub fn poll_sound(&mut self)->bool{let Some(a)=self.audio.as_mut()else{return false;};let changed=a.poll();let level=a.level();let diff=self.last_level!=level;self.last_level=level;changed||diff}
+    pub fn poll_sound(&mut self)->bool{
+        let Some(a)=self.audio.as_mut()else{return false;};let changed=a.poll();let level=a.level();
+        let now=std::time::Instant::now();
+        let dt=self.sound_tick.replace(now).map_or(0.016,|last|now.duration_since(last).as_secs_f32()).min(0.1);
+        let targets=[a.muted(false),a.muted(true),self.config.sound.interface_sounds].map(|v|if v{1.0}else{0.0});
+        let visual=self.toggle_visual.get_or_insert(targets);
+        let mut animated=false;
+        for (v,target) in visual.iter_mut().zip(targets){
+            let next=if (*v-target).abs()<0.005{target}else{target+(*v-target)*(-dt/0.033).exp()};
+            animated|=next!=*v;*v=next;
+        }
+        let diff=self.last_level!=level;self.last_level=level;
+        if let Some((h,v))=self.sound_drag{self.send_live_slider(h,v,false);}
+        changed||diff||animated
+    }
+    fn toggle_progress(&self,i:usize,on:bool)->f32{self.toggle_visual.map_or(if on{1.0}else{0.0},|v|v[i])}
+    fn send_live_slider(&mut self,h:SoundHit,v:f32,final_value:bool){
+        if h==SoundHit::AlertVolume{return;}
+        let value=(v.clamp(0.0,1.0)*100.0).round() as u32;
+        let now=std::time::Instant::now();
+        if self.drag_sent.is_some_and(|(last,old)|old==value||(!final_value&&now.duration_since(last).as_millis()<33)){return;}
+        let Some(d)=self.drag_device.as_ref()else{return;};
+        let action=match h{
+            SoundHit::Volume(input)=>crate::audio::Action::Volume(input,d.name.clone(),d.channels.clone(),value),
+            SoundHit::Balance=>crate::audio::Action::Balance(d.name.clone(),d.volume(),value as f32/100.0),
+            _=>return,
+        };
+        if let Some(a)=self.audio.as_mut(){a.send(action);self.drag_sent=Some((now,value));}
+    }
     fn sound_hit(&self,c:Rect,p:[f64;2])->Option<SoundHit>{
         if let Some(menu)=&self.sound_menu{
             let (rect,count)=menu_layout(c,self.sound_scroll,menu);
@@ -508,7 +538,7 @@ impl Settings{
     fn save_sound(&mut self,prefs:crate::config::Sound){match crate::config::save_sound(&prefs){Ok(())=>{self.config.sound=prefs;self.status=None;},Err(e)=>self.status=Some(e)}}
     fn sound_activate(&mut self,size:[u32;2],p:[f64;2],h:SoundHit){
         use crate::audio::Action;
-        if matches!(h,SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume){if let Some(l)=layout(size){self.sound_drag=Some((h,self.sound_fraction(l.content,h,design_point(p))));}return;}
+        if matches!(h,SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume){if let Some(l)=layout(size){let v=self.sound_fraction(l.content,h,design_point(p));self.drag_device=self.audio.as_ref().and_then(|a|a.display_device(matches!(h,SoundHit::Volume(true))));self.drag_sent=None;self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);}return;}
         match h{
             SoundHit::Device(input)=>{
                 let Some(a)=self.audio.as_ref()else{return;};let (list,current)=if input{(&a.state.inputs,&a.state.input)}else{(&a.state.outputs,&a.state.output)};
@@ -537,16 +567,13 @@ impl Settings{
     pub fn release(&mut self)->bool{
         let Some((h,v))=self.sound_drag.take()else{return false;};
         if h==SoundHit::AlertVolume{let mut s=self.config.sound.clone();s.alert_volume=(v*100.0).round() as u32;self.save_sound(s);return true;}
-        if let Some(a)=self.audio.as_mut(){match h{
-            SoundHit::Volume(input)=>{if let Some(d)=a.state.device(input){let (name,channels)=(d.name.clone(),d.channels.clone());a.send(crate::audio::Action::Volume(input,name,channels,(v*100.0).round() as u32));}}
-            SoundHit::Balance=>{if let Some(d)=a.state.device(false){let (name,volume)=(d.name.clone(),d.volume());a.send(crate::audio::Action::Balance(name,volume,v));}}
-            _=>{}
-        }}true
+        self.send_live_slider(h,v,true);self.drag_device=None;self.drag_sent=None;true
     }
     fn sound_scene(&self,root:&mut LayerNode,c:Rect){
         let Some(a)=self.audio.as_ref()else{return;};
         let scroll=self.sound_scroll.min(sound_limit(c));let mut body=LayerNode{clip:Some(sound_view(c)),..Default::default()};
-        let output=a.state.device(false);let input=a.state.device(true);
+        let output_device=a.display_device(false);let input_device=a.display_device(true);
+        let output=output_device.as_ref();let input=input_device.as_ref();
         let desc=|d:Option<&crate::audio::Device>|d.map(|d|if d.description.is_empty(){d.name.clone()}else{d.description.clone()}).unwrap_or_else(||"Unavailable".into());
         let value=|h:SoundHit,v:f32|self.sound_drag.filter(|(target,_)|*target==h).map_or(v,|(_,v)|v);
         let out_v=value(SoundHit::Volume(false),output.map_or(0.0,|d|d.volume() as f32/100.0));
@@ -563,13 +590,13 @@ impl Settings{
             let h=SoundHit::Device(input_flag);
             let enabled=if input_flag{!a.state.inputs.is_empty()}else{!a.state.outputs.is_empty()};
             add_select(&mut body,sound_target(c,h,scroll),&desc(d),enabled,self.hover==Some(Hit::Audio(h)));
-            let h=SoundHit::Mute(input_flag);add_toggle(&mut body,sound_target(c,h,scroll),a.muted(input_flag),self.hover==Some(Hit::Audio(h)));
+            let h=SoundHit::Mute(input_flag);add_toggle_progress(&mut body,sound_target(c,h,scroll),self.toggle_progress(usize::from(input_flag),a.muted(input_flag)),self.hover==Some(Hit::Audio(h)));
         }
         add_select(&mut body,sound_target(c,SoundHit::AlertSound,scroll),tone,true,self.hover==Some(Hit::Audio(SoundHit::AlertSound)));
         for (h,v,enabled) in [(SoundHit::Volume(false),out_v,output.is_some()),(SoundHit::Balance,balance,output.is_some_and(|d|d.stereo())),(SoundHit::Volume(true),in_v,input.is_some()),(SoundHit::AlertVolume,alert,true)]{
             let r=sound_target(c,h,scroll);add_slider(&mut body,r,v,enabled);let [x,y,w,_]=r.0;let text=if h==SoundHit::Balance{if !enabled{"N/A".into()}else if (v-0.5).abs()<0.03{"Center".into()}else if v<0.5{"Left".into()}else{"Right".into()}}else{format!("{:.0}%",v*100.0)};body.children.push(right_label([x+w+5.0,y-3.0,41.0,25.0],&text,11.0,SECONDARY));
         }
-        add_toggle(&mut body,sound_target(c,SoundHit::Effects,scroll),self.config.sound.interface_sounds,self.hover==Some(Hit::Audio(SoundHit::Effects)));
+        add_toggle_progress(&mut body,sound_target(c,SoundHit::Effects,scroll),self.toggle_progress(2,self.config.sound.interface_sounds),self.hover==Some(Hit::Audio(SoundHit::Effects)));
         let r=sound_target(c,SoundHit::Meter,scroll);let [x,y,w,h]=r.0;
         let meter_w=(w-85.0).max(12.0);for i in 0..12{let seg=meter_w/12.0;body.children.push(LayerNode{panel:Some(plate(Rect([x+i as f32*seg,y+h*0.5-4.0,(seg-2.0).max(0.5),8.0]),2.0,if self.last_level as usize*12/100>i{ACCENT}else{[0.80,0.81,0.82,1.0]})),..Default::default()});}
         body.children.push(right_label([x+meter_w+4.0,y+8.0,70.0,24.0],if a.measuring{"Stop"}else{"Test mic"},12.0,ACCENT_TEXT));
@@ -695,7 +722,7 @@ fn sidebar_surface(rect:Rect)->LayerNode{
 }
 // One analytic draw. The window mask clips the top, bottom and left
 // falloff at its narrow inset; the right falloff extends into the content.
-const SHADOW_SOFTNESS:f32=49.0;
+const SHADOW_SOFTNESS:f32=62.0;
 const SHADOW_OFFSET_X:f32=5.0;
 fn sidebar_shadow(rect:Rect)->LayerNode{
     let [x,y,w,h]=rect.0;
@@ -727,7 +754,7 @@ mod tests{
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
     #[test]fn opaque_light_window_and_sidebar_outline(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,WINDOW_FILL);
@@ -741,13 +768,13 @@ mod tests{
         let shadow=root.children[0].panel.unwrap();
         assert!((shadow.shadow_softness*UI_SCALE-SHADOW_SOFTNESS).abs()<0.001);
         assert!(SHADOW_SOFTNESS-SHADOW_OFFSET_X>PADDING);
-        assert_eq!(SHADOW_SOFTNESS+SHADOW_OFFSET_X,54.0);
+        assert_eq!(SHADOW_SOFTNESS+SHADOW_OFFSET_X,67.0);
         assert_eq!(shadow.fill[3],0.0595);
         assert!(root.children[1].panel.is_none());
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -845,7 +872,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         s.select(Page::Appearance);s.select(Page::Language);
         s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());

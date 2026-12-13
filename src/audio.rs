@@ -1,5 +1,5 @@
 //! Pulse-compatible sound controls. All server I/O runs off the Wayland thread.
-use std::{io::{Read,Write},process::{Child,Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,AtomicU64,Ordering},mpsc::{self,Receiver,Sender}},time::Duration};
+use std::{io::{BufRead,BufReader,Read,Write},process::{Child,Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,AtomicU64,Ordering},mpsc::{self,Receiver,Sender}},time::Duration};
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
 pub struct Device {pub name:String,pub description:String,pub channels:Vec<(String,u32)>,pub muted:bool}
 impl Device {
@@ -40,20 +40,39 @@ fn snapshot()->Result<Snapshot,String>{
 }
 #[derive(Clone,Debug)]
 pub enum Action{Device(bool,String),Volume(bool,String,Vec<(String,u32)>,u32),Mute(bool,String,bool),Balance(String,u32,f32),Meter(Option<String>),Refresh}
+fn scaled_channels(channels:&[(String,u32)],v:u32)->Vec<(String,u32)>{
+    let peak=channels.iter().map(|(_,v)|*v).max().unwrap_or(0);
+    let target=v.min(100)*65536/100;
+    channels.iter().map(|(name,v)|(name.clone(),if peak==0{target}else{((u64::from(*v)*u64::from(target)+u64::from(peak)/2)/u64::from(peak)) as u32})).collect()
+}
+fn balance_channels(volume:u32,b:f32)->[u32;2]{
+    let b=b.clamp(0.0,1.0);let v=volume.min(100) as f32;
+    [(v*(2.0*(1.0-b)).min(1.0)).round() as u32,(v*(2.0*b).min(1.0)).round() as u32]
+}
+fn same_slider(a:&Action,b:&Action)->bool{match (a,b){
+    (Action::Volume(i,n,_,_),Action::Volume(j,m,_,_))=>i==j&&n==m,
+    (Action::Balance(n,_,_),Action::Balance(m,_,_))=>n==m,_=>false
+}}
+fn slider(a:&Action)->bool{matches!(a,Action::Volume(..)|Action::Balance(..))}
+fn apply_display(d:&mut Device,input:bool,action:&Action){
+    match action{
+        Action::Volume(i,name,channels,v) if *i==input&&*name==d.name=>{d.channels=scaled_channels(channels,*v);}
+        Action::Balance(name,v,b) if !input&&*name==d.name&&d.stereo()=>{let [l,r]=balance_channels(*v,*b);d.channels[0].1=l*65536/100;d.channels[1].1=r*65536/100;}
+        _=>{}
+    }
+}
 fn apply(action:Action)->Result<(),String>{
     let kind=|input|if input{"source"}else{"sink"};
     match action{
         Action::Device(input,name)=>{run(&[&format!("set-default-{}",kind(input)),&name])?;}
         Action::Volume(input,name,channels,v)=>{
-            let peak=channels.iter().map(|(_,v)|*v).max().unwrap_or(0);
-            let target=v.min(100)*65536/100;
             let mut args=vec![format!("set-{}-volume",kind(input)),name];
-            if peak==0||channels.is_empty(){args.push(target.to_string());}
-            else{args.extend(channels.iter().map(|(_,v)|((u64::from(*v)*u64::from(target)+u64::from(peak)/2)/u64::from(peak)).to_string()));}
+            if channels.is_empty(){args.push((v.min(100)*65536/100).to_string());}
+            else{args.extend(scaled_channels(&channels,v).into_iter().map(|(_,v)|v.to_string()));}
             let refs=args.iter().map(String::as_str).collect::<Vec<_>>();run(&refs)?;
         }
         Action::Mute(input,name,on)=>{run(&[&format!("set-{}-mute",kind(input)),&name,if on{"1"}else{"0"}])?;}
-        Action::Balance(name,volume,b)=>{let b=b.clamp(0.0,1.0);let l=(volume as f32*(2.0*(1.0-b)).min(1.0)).round() as u32;let r=(volume as f32*(2.0*b).min(1.0)).round() as u32;run(&["set-sink-volume",&name,&format!("{l}%"),&format!("{r}%")])?;}
+        Action::Balance(name,volume,b)=>{let [l,r]=balance_channels(volume,b);run(&["set-sink-volume",&name,&format!("{l}%"),&format!("{r}%")])?;}
         _=>{}
     } Ok(())
 }
@@ -74,6 +93,7 @@ pub struct Audio{
     active:Arc<Mutex<Option<Meter>>>,wanted:Arc<AtomicBool>,alive:Arc<AtomicBool>,
     meter_source:Option<String>,next:u64,confirmed:u64,snapshot_revision:u64,
     pending_mutes:Vec<(bool,String,u64,bool)>,
+    pending_sliders:Vec<(u64,Action)>,
 }
 impl Drop for Audio{fn drop(&mut self){
     self.alive.store(false,Ordering::Release);
@@ -89,21 +109,44 @@ impl Audio{
         let active=Arc::new(Mutex::new(None::<Meter>));let wanted=Arc::new(AtomicBool::new(false));let alive=Arc::new(AtomicBool::new(true));
         let revision=Arc::new(AtomicU64::new(0));
         let reader_revision=revision.clone();let reader_alive=alive.clone();let reader_updates=updates.clone();
+        let subscription_refresh=refresh.clone();
         std::thread::spawn(move||{
+            // Event-driven external changes, with a slow fallback if the
+            // server disappears or subscribe is unavailable.
+            let mut subscriber=Command::new("pactl").arg("subscribe").env("LC_ALL","C").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok();
+            if let Some(stdout)=subscriber.as_mut().and_then(|c|c.stdout.take()){
+                std::thread::spawn(move||{
+                    for line in BufReader::new(stdout).lines().map_while(Result::ok){
+                        if [" on sink #"," on source #"," on server #"," on card #"].iter().any(|kind|line.contains(kind)){let _=subscription_refresh.try_send(());}
+                    }
+                });
+            }
             while reader_alive.load(Ordering::Acquire){
                 let before=reader_revision.load(Ordering::Acquire);
                 let state=snapshot().unwrap_or_else(|e|Snapshot{error:Some(e),..Default::default()});
                 if !reader_alive.load(Ordering::Acquire){break;}
                 if before==reader_revision.load(Ordering::Acquire)&&reader_updates.send(Update::Snapshot(before,state)).is_err(){break;}
-                match refresh_rx.recv_timeout(Duration::from_secs(1)){
-                    Ok(())|Err(mpsc::RecvTimeoutError::Timeout)=>{},Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+                match refresh_rx.recv_timeout(Duration::from_secs(2)){
+                    Ok(())=>{std::thread::sleep(Duration::from_millis(45));while refresh_rx.try_recv().is_ok(){}},
+                    Err(mpsc::RecvTimeoutError::Timeout)=>{},Err(mpsc::RecvTimeoutError::Disconnected)=>break,
                 }
             }
+            if let Some(mut child)=subscriber{let _=child.kill();let _=child.wait();}
         });
         let worker_active=active.clone();let worker_wanted=wanted.clone();let worker_alive=alive.clone();
         std::thread::spawn(move||{
-            while let Ok((id,action))=commands.recv(){
+            let mut deferred=None;
+            loop{
+                let Some((mut id,mut action))=deferred.take().or_else(||commands.recv().ok())else{break;};
                 if !worker_alive.load(Ordering::Acquire){break;}
+                // Collapse superseded slider values, without reordering mute,
+                // device selection, or different slider controls.
+                if slider(&action){
+                    while let Ok((next_id,next_action))=commands.try_recv(){
+                        if same_slider(&action,&next_action){id=next_id;action=next_action;}
+                        else{deferred=Some((next_id,next_action));break;}
+                    }
+                }
                 let error=match &action{
                     Action::Meter(name)=>{
                         let mut active=worker_active.lock().unwrap();active.take();thread_peak.store(0,Ordering::Relaxed);
@@ -122,9 +165,18 @@ impl Audio{
             }
             worker_active.lock().unwrap().take();
         });
-        Self{tx,rx,state:Snapshot::default(),command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new()}
+        Self{tx,rx,state:Snapshot::default(),command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new()}
     }
-    pub fn send(&mut self,a:Action)->u64{self.next+=1;let id=self.next;let _=self.tx.send((id,a));id}
+    pub fn send(&mut self,a:Action)->u64{
+        self.next+=1;let id=self.next;
+        if slider(&a){self.pending_sliders.retain(|(_,old)|!same_slider(old,&a));self.pending_sliders.push((id,a.clone()));}
+        let _=self.tx.send((id,a));id
+    }
+    pub fn display_device(&self,input:bool)->Option<Device>{
+        let mut d=self.state.device(input)?.clone();
+        for (_,a) in &self.pending_sliders{apply_display(&mut d,input,a);}
+        Some(d)
+    }
     pub fn muted(&self,input:bool)->bool{
         self.state.device(input).is_some_and(|d|self.pending_mutes.iter().rev().find(|(i,name,_,_)|*i==input&&name==&d.name).map_or(d.muted,|(_,_,_,v)|*v))
     }
@@ -152,6 +204,14 @@ impl Audio{
             Update::Snapshot(_,_)=>{}
             Update::Ack(id,action,error)=>{
                 self.confirmed=self.confirmed.max(id);changed=true;
+                if slider(&action){
+                    if error.is_none()&&self.snapshot_revision<=id{
+                        for d in &mut self.state.outputs{apply_display(d,false,&action);}
+                        for d in &mut self.state.inputs{apply_display(d,true,&action);}
+                    }
+                    self.pending_sliders.retain(|(seq,_)|*seq>id);
+                }
+                if let Action::Device(input,name)=&action{if error.is_none()&&self.snapshot_revision<=id{if *input{self.state.input=name.clone();}else{self.state.output=name.clone();}}}
                 if let Action::Mute(input,name,on)=&action{
                     // Successful acknowledgements update the confirmed value
                     // immediately. Failed ones remove the optimistic overlay.
@@ -190,7 +250,7 @@ mod mute_tests{
         let (tx,commands)=mpsc::channel();let (updates,rx)=mpsc::channel();
         let device=Device{name:"sink".into(),..Default::default()};
         let snapshot=Snapshot{outputs:vec![device],output:"sink".into(),..Default::default()};
-        let mut audio=Audio{tx,rx,state:snapshot.clone(),command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new()};
+        let mut audio=Audio{tx,rx,state:snapshot.clone(),command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new()};
         audio.toggle_mute(false);assert!(audio.muted(false));
         audio.toggle_mute(false);assert!(!audio.muted(false));
         let (id,action)=commands.recv().unwrap();
@@ -201,5 +261,16 @@ mod mute_tests{
         assert!(audio.muted(false));
         updates.send(Update::Snapshot(0,snapshot)).unwrap();audio.poll();
         assert!(audio.muted(false));
+    }
+}
+
+#[cfg(test)]mod live_slider_tests{
+    use super::*;
+    #[test]fn updates_preserve_channel_ratio_and_coalesce_only_same_control(){
+        let c=vec![("front-left".into(),32768),("front-right".into(),65536)];
+        let a=Action::Volume(false,"sink".into(),c.clone(),50);
+        let b=Action::Volume(false,"sink".into(),c.clone(),80);
+        assert!(same_slider(&a,&b));assert!(!same_slider(&a,&Action::Mute(false,"sink".into(),true)));
+        let v=scaled_channels(&c,50);assert_eq!(v[0].1,16384);assert_eq!(v[1].1,32768);
     }
 }

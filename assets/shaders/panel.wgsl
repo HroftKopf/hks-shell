@@ -50,8 +50,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Analytic soft silhouette: continuous falloff in logical coordinates,
     // with finite support. Used only for the settings sidebar.
     if (u.style.w > 0.0) {
-        let alpha = (1.0 - smoothstep(0.0, u.style.w, d))
-            * clamp(u.fill.a * u.style.y, 0.0, 1.0);
+        let t = clamp(d / u.style.w, 0.0, 1.0);
+        // Gaussian-like penumbra, smoothly tapered to zero at finite support.
+        let falloff = exp(-3.0 * t * t) * (1.0 - smoothstep(0.65, 1.0, t));
+        let alpha = falloff * clamp(u.fill.a * u.style.y, 0.0, 1.0);
         return vec4<f32>(u.fill.rgb * alpha, alpha);
     }
     let coverage = select(1.0 - smoothstep(-aa, aa, d), 1.0, u.style.z > 0.5);
