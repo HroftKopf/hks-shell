@@ -191,3 +191,11 @@ For rendering history and the current performance checkpoint see
 [docs/scene-architecture.md](docs/scene-architecture.md). Earlier contour
 experiments are recorded in the Git history, including
 [the previous installation notes](https://github.com/HroftKopf/hks-shell/blob/5886dda2ac88017a5d81bd6e20bd256cf0555fdd/INSTALL.md).
+
+### Sound settings (optional runtime tools)
+
+Install `libpulse` on Arch (`sudo pacman -S --needed libpulse`) or
+`pulseaudio-utils` on Debian/Ubuntu, plus a running PulseAudio or
+PipeWire-Pulse server. `pavucontrol` is optional for the external mixer.
+Microphone testing is opt-in. The Sound page does not alter other apps'
+alert preferences; effects apply to hks-shell itself.

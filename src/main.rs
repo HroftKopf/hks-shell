@@ -4,6 +4,7 @@ mod perf;
 mod frame;
 mod window;
 mod settings;
+mod audio;
 mod clipboard;
 mod config;
 mod geometry;

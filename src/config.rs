@@ -22,7 +22,12 @@ pub struct Config {
     pub theme: Theme,
     pub launcher: Launcher,
     pub glass: Glass,
+    pub sound: Sound,
 }
+#[derive(Debug,Clone,Deserialize,PartialEq,Eq)]
+#[serde(default,deny_unknown_fields)]
+pub struct Sound{pub interface_sounds:bool,pub alert_volume:u32,pub alert_sound:String}
+impl Default for Sound{fn default()->Self{Self{interface_sounds:false,alert_volume:50,alert_sound:"default".into()}}}
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -188,6 +193,9 @@ pub(crate) fn save_position(percent:u32)->Result<(),String>{
 }
 pub(crate) fn toggle_reduce_transparency()->Result<(),String>{
     edit_config(toggle_transparency_text)
+}
+pub(crate) fn save_sound(sound:&Sound)->Result<(),String>{
+    edit_config(|text|{let text=update_setting_text(text,"sound","interface_sounds",toml_edit::value(sound.interface_sounds))?;let text=update_setting_text(&text,"sound","alert_volume",toml_edit::value(i64::from(sound.alert_volume.min(100))))?;update_setting_text(&text,"sound","alert_sound",toml_edit::value(sound.alert_sound.clone()))})
 }
 fn edit_config(edit:impl FnOnce(&str)->Result<String,String>)->Result<(),String>{
     use std::io::Write;

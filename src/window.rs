@@ -81,6 +81,7 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Pressed),..}=>{
                 if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){settings.activate(s.size,pos);s.dirty=true;}
             }
+            wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Released),..}=>{if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.release();}}
             _=>{}
         }
     }
@@ -272,6 +273,7 @@ fn run_window(settings:bool) {
     let mut applied=None;
     let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
+        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();}
         let (opacity,settled)=if settings{(1.0,true)}else{intro.sample(std::time::Instant::now())};
         if !settled {state.dirty=true;}
         if state.dirty {
@@ -337,7 +339,8 @@ fn run_window(settings:bool) {
                 _=>{std::thread::sleep(std::time::Duration::from_millis(16));}
             }
         }
-        if state.dirty {
+        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active());
+        if state.dirty || audio_active {
             events.dispatch_pending(&mut state).expect("preview dispatch");
             let _=conn.flush();
             // Read close/resize events even while continuously animating.
@@ -345,7 +348,7 @@ fn run_window(settings:bool) {
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:0};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {

@@ -553,6 +553,8 @@ impl App {
     pub fn show(&mut self, queue_handle: &QueueHandle<Self>) {
         if self.window_phase!=WindowPhase::Hidden || self.ui.is_some() {return;}
         self.window_phase=WindowPhase::Opening;
+        let sound=crate::config::Config::load().sound;
+        if sound.interface_sounds{crate::audio::play(&sound);}
         self.dirty=false;
         self.held_key=None;
         self.pointer_serial=0;

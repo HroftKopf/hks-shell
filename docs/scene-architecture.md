@@ -693,3 +693,9 @@ The launcher settings category is named Launcher. Sidebar search uses a
 shared vertically centered single-line layout for placeholder and typed
 text, an independently rendered caret based on shaped text advance, and
 measured horizontal scrolling for long queries. No character-count truncation.
+
+Sound settings use an isolated Pulse-compatible worker with bounded pactl
+calls, polling only while the page is active, draggable sliders committed
+on release, explicit mic testing via parec, and separate scrollable content.
+Window radius is 16 logical px, inset 8, concentric circular sidebar 8.
+Sound effects preferences are saved atomically to the existing config.
