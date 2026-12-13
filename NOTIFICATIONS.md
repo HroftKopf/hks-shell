@@ -16,13 +16,28 @@ daemon owns the name, stop it explicitly before restarting hks-shell.
 
 Supported: text, app icons, default action, up to three action buttons, replace
 by ID, close signals, timeout, three visible cards, queued notifications,
-suppress-sound, current alert sound configuration, opening/closing fade,
-fractional scale and backdrop blur when compositor support is available.
+suppress-sound, current alert sound configuration, independent opening (180 ms),
+closing (120 ms), stack reflow (160 ms) and hover (80 ms) animations,
+fractional scale and contour-scoped backdrop blur when supported.
 
 Settings → Notifications contains global enable and sound switches (saved in
 config.toml and read without restarting the daemon). Python 3.11+ is required.
 
 Not yet implemented: notification history/center, per-app settings, Focus/DND,
-inline image-data hints, rich markup, and per-card transitions for a live stack.
+inline image-data hints and rich markup.
 The renderer is created when notifications arrive and exits when the stack
 empties; GPU startup latency and memory need measurement on real Wayland.
+
+## Appearance
+
+The banner material and motion are inspired by Apple's Human Interface Guidelines:
+https://developer.apple.com/design/human-interface-guidelines/notifications
+https://developer.apple.com/design/human-interface-guidelines/materials
+https://developer.apple.com/design/human-interface-guidelines/motion
+The numerical timings and geometry are original approximations, not measured macOS constants.
+Set `[notifications] reduce_motion = true` to remove sliding; the existing
+`[glass] reduce_transparency = true` uses the more opaque material. Without
+compositor blur the material falls back to a denser fill for legibility.
+If Niri applies a generic layer shadow or rectangular blur, use the notification
+namespace rule in the installed niri.kdl fragment. The installer does not modify
+user compositor configuration.

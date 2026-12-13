@@ -32,3 +32,13 @@ layer-rule {
         xray false
     }
 }
+
+// Notifications have client-rendered, individually moving shadows and blur.
+// A compositor shadow or forced blur would reveal the rectangular layer bounds.
+layer-rule {
+    match namespace="^hks-shell-notifications$"
+    shadow { off; }
+    background-effect {
+        xray false
+    }
+}

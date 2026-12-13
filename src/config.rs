@@ -27,8 +27,8 @@ pub struct Config {
 }
 #[derive(Debug,Clone,Deserialize,PartialEq,Eq)]
 #[serde(default,deny_unknown_fields)]
-pub struct Notifications{pub enabled:bool,pub sounds:bool}
-impl Default for Notifications{fn default()->Self{Self{enabled:true,sounds:true}}}
+pub struct Notifications{pub enabled:bool,pub sounds:bool,pub reduce_motion:bool}
+impl Default for Notifications{fn default()->Self{Self{enabled:true,sounds:true,reduce_motion:false}}}
 #[derive(Debug,Clone,Deserialize,PartialEq,Eq)]
 #[serde(default,deny_unknown_fields)]
 pub struct Sound{pub interface_sounds:bool,pub alert_volume:u32,pub alert_sound:String}

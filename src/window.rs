@@ -56,7 +56,7 @@ impl Preview {
     }
     fn hover(&mut self,p:Option<[f64;2]>){
         self.pointer_position=p;
-        if let Some(n)=self.notification.as_mut(){if n.pointer(p){self.dirty=true;}if let Some(cursor)=&self.cursor&&p.is_some(){cursor.set_shape(self.pointer_serial,if n.hover.is_some(){Shape::Pointer}else{Shape::Default});}}
+        if let Some(n)=self.notification.as_mut(){if n.pointer(p){self.dirty=true;}if let Some(cursor)=&self.cursor&&p.is_some(){cursor.set_shape(self.pointer_serial,if n.clickable(){Shape::Pointer}else{Shape::Default});}}
         if let Some(s)=self.settings.as_mut(){
             if s.pointer(self.size,p){self.dirty=true;}
             if let Some(cursor)=&self.cursor && p.is_some(){cursor.set_shape(self.pointer_serial,if s.text_cursor(){Shape::Text}else if s.clickable(){Shape::Pointer}else{Shape::Default});}
@@ -304,7 +304,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
     }
     let layer=layer_shell.as_ref().map(|shell|{
         let layer=shell.create_layer_surface(&qh,surface.clone(),Layer::Overlay,Some("hks-shell-notifications"),None);
-        layer.set_anchor(Anchor::TOP|Anchor::RIGHT);layer.set_margin(6,6,0,0);
+        layer.set_anchor(Anchor::TOP|Anchor::RIGHT);layer.set_margin(0,0,0,0);
         layer.set_exclusive_zone(0);layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.set_size(spec.initial[0],spec.initial[1]);layer
     });
@@ -340,10 +340,12 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
     let mut config=gpu_surface.get_default_config(&adapter,1,1).expect("surface configuration");
     config.format=format;
     config.alpha_mode=caps.alpha_modes.iter().copied().find(|m|*m==wgpu::CompositeAlphaMode::PreMultiplied).unwrap_or(caps.alpha_modes[0]);
+    if banner{eprintln!("[notifications] surface alpha mode {:?}; available {:?}",config.alpha_mode,caps.alpha_modes);surface.set_opaque_region(None);}
     config.present_mode=wgpu::PresentMode::Fifo;
     let mut renderer=GroupRenderer::new(&device,&queue,format);
     let mut effect=None;
     let mut blur_size=None;
+    let mut banner_regions:Option<(Vec<[i32;4]>,Vec<[i32;4]>)>=None;
     let mut applied=None;
     let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
@@ -372,13 +374,21 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
             }
             if !settings && state.blur_supported && effect.is_none() {
                 effect=bg_manager.as_ref().map(|m|m.get_background_effect(&surface,&qh,()));
-                blur_size=None;
+                blur_size=None;banner_regions=None;
             }
             if !state.blur_supported {
                 if let Some(e)=effect.take() {e.destroy();}
                 if !settings{blur_size=None;}
             }
-            if blur_size!=Some(state.size){
+            if let Some(n)=state.notification.as_ref(){
+                let next=(n.regions(false),n.regions(true));
+                if banner_regions.as_ref()!=Some(&next){
+                    let input=compositor.create_region(&qh,());for &[x,y,w,h] in &next.0{input.add(x,y,w,h);}
+                    surface.set_input_region(Some(&input));input.destroy();
+                    if let Some(e)=effect.as_ref(){let blur=compositor.create_region(&qh,());for &[x,y,w,h] in &next.1{blur.add(x,y,w,h);}e.set_blur_region(Some(&blur));blur.destroy();}
+                    banner_regions=Some(next);
+                }
+            }else if blur_size!=Some(state.size){
                 let [w,h]=state.size;
                 let region=compositor.create_region(&qh,());
                 if settings {
@@ -394,9 +404,6 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                     region.add(radius,1,wi-2*radius,hi-2);
                     region.add(1,radius,wi-2,hi-2*radius);
                     surface.set_opaque_region(Some(&region));
-                } else if let Some(n)=state.notification.as_ref(){
-                    for [x,y,w,h] in n.regions(){region.add(x,y,w,h);}
-                    surface.set_input_region(Some(&region));
                 } else {
                     let curve=crate::geometry::Curve::for_height(1.0,27.0,h as f32);
                     for [x,y,w,h] in curve.region_padded_axes((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0,[0.0,0.0]) {region.add(x,y,w,h);}
@@ -410,7 +417,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 wgpu::CurrentSurfaceTexture::Success(frame)|wgpu::CurrentSurfaceTexture::Suboptimal(frame)=>{
                     let view=frame.texture.create_view(&Default::default());
                     let mut encoder=device.create_command_encoder(&Default::default());
-                    let mut scene=if let Some(n)=state.notification.as_ref(){n.scene()}else if let Some(settings)=state.settings.as_ref(){settings.scene(state.size)}else{preview_scene(state.size)};
+                    let mut scene=if let Some(n)=state.notification.as_ref(){n.scene(effect.is_some()&&n.wants_blur())}else if let Some(settings)=state.settings.as_ref(){settings.scene(state.size)}else{preview_scene(state.size)};
                     scene.transform.opacity=opacity;
                     renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);
                     queue.submit(Some(encoder.finish()));
@@ -432,7 +439,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else{100_000_000}};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{if banner{2_000_000}else{0}}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {
