@@ -177,3 +177,37 @@ mod smooth_scroll_tests{
         assert!((x-y).abs()<0.001);
     }
 }
+
+
+/// Shared switch motion: exact endpoints, reversible from the displayed value.
+#[derive(Clone,Copy,Debug)]
+pub struct ToggleMotion{pub value:f32,target:bool,track:Option<Track>}
+impl ToggleMotion{
+    pub fn new(on:bool)->Self{Self{value:if on{1.0}else{0.0},target:on,track:None}}
+    pub fn active(&self)->bool{self.track.is_some()}
+    pub fn update(&mut self,on:bool,now:std::time::Instant)->bool{
+        let mut changed=false;
+        if let Some(track)=self.track{
+            let (value,done)=track.sample(now);changed|=value!=self.value;
+            self.value=value;if done{self.track=None;}
+        }
+        if on!=self.target{
+            self.target=on;let to=if on{1.0}else{0.0};
+            self.track=Some(Track::new(self.value,to,now,std::time::Duration::from_secs_f32(0.14*(to-self.value).abs().max(0.2))));
+            changed=true;
+        }
+        changed
+    }
+}
+#[cfg(test)]mod toggle_motion_tests{
+    use super::*;
+    #[test]fn reversible_and_exact(){
+        let now=std::time::Instant::now();let mut t=ToggleMotion::new(false);
+        assert!(t.update(true,now));assert_eq!(t.value,0.0);
+        let mid=now+std::time::Duration::from_millis(70);
+        t.update(true,mid);assert!((t.value-0.5).abs()<0.001);
+        let before=t.value;t.update(false,mid);assert_eq!(t.value,before);
+        t.update(false,mid+std::time::Duration::from_millis(140));
+        assert_eq!(t.value,0.0);assert!(!t.active());
+    }
+}
