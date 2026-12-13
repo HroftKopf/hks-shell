@@ -95,6 +95,7 @@ pub struct Audio{
     meter_source:Option<String>,next:u64,confirmed:u64,snapshot_revision:u64,
     pending_mutes:Vec<(bool,String,u64,bool)>,
     pending_sliders:Vec<(u64,Action)>,
+    pending_devices:Vec<(bool,u64,String)>,
 }
 impl Drop for Audio{fn drop(&mut self){
     self.alive.store(false,Ordering::Release);
@@ -166,13 +167,16 @@ impl Audio{
             }
             worker_active.lock().unwrap().take();
         });
-        Self{tx,rx,state:Snapshot::default(),command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new()}
+        Self{tx,rx,state:Snapshot::default(),command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new()}
     }
     pub fn send(&mut self,a:Action)->u64{
         self.next+=1;let id=self.next;
         if slider(&a){self.pending_sliders.retain(|(_,old)|!same_slider(old,&a));self.pending_sliders.push((id,a.clone()));}
+        if let Action::Device(input,name)=&a{self.pending_devices.retain(|(i,_,_)|i!=input);self.pending_devices.push((*input,id,name.clone()));}
         let _=self.tx.send((id,a));id
     }
+    pub fn requested_device(&self,input:bool)->&str{self.pending_devices.iter().find(|(i,_,_)|*i==input).map(|(_,_,name)|name.as_str()).unwrap_or(if input{self.state.input.as_str()}else{self.state.output.as_str()})}
+    pub fn device_pending(&self,input:bool)->bool{self.pending_devices.iter().any(|(i,_,_)|*i==input)}
     pub fn display_device(&self,input:bool)->Option<Device>{
         let mut d=self.state.device(input)?.clone();
         for (_,a) in &self.pending_sliders{apply_display(&mut d,input,a);}
@@ -212,7 +216,7 @@ impl Audio{
                     }
                     self.pending_sliders.retain(|(seq,_)|*seq>id);
                 }
-                if let Action::Device(input,name)=&action{if error.is_none()&&self.snapshot_revision<=id{if *input{self.state.input=name.clone();}else{self.state.output=name.clone();}}}
+                if let Action::Device(input,name)=&action{if error.is_none()&&self.snapshot_revision<=id{if *input{self.state.input=name.clone();}else{self.state.output=name.clone();}}self.pending_devices.retain(|(_,seq,_)|*seq!=id);}
                 if let Action::Mute(input,name,on)=&action{
                     // Successful acknowledgements update the confirmed value
                     // immediately. Failed ones remove the optimistic overlay.
@@ -272,7 +276,7 @@ mod mute_tests{
         let (tx,commands)=mpsc::channel();let (updates,rx)=mpsc::channel();
         let device=Device{name:"sink".into(),..Default::default()};
         let snapshot=Snapshot{outputs:vec![device],output:"sink".into(),..Default::default()};
-        let mut audio=Audio{tx,rx,state:snapshot.clone(),command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new()};
+        let mut audio=Audio{tx,rx,state:snapshot.clone(),command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new()};
         audio.toggle_mute(false);assert!(audio.muted(false));
         audio.toggle_mute(false);assert!(!audio.muted(false));
         let (id,action)=commands.recv().unwrap();

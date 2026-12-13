@@ -196,8 +196,9 @@ impl Settings {
         if self.sound_menu.is_none(){return false;}
         if key==1{self.close_sound_menu();return true;}
         let Some(l)=layout(size)else{return true;};
+        let scroll=self.sound_scroll.min(sound_limit(l.content,self.sound_device_count(),self.sound_input));
         let menu=self.sound_menu.as_mut().unwrap();
-        let (_,count)=menu_layout(l.content,self.sound_scroll,menu);
+        let (_,count)=menu_layout(l.content,scroll,menu);
         let selected=menu.items.iter().position(|(id,_)|id==&menu.selected).unwrap_or(0);
         let current=match self.hover{Some(Hit::Audio(SoundHit::MenuItem(i)))=>i,_=>selected};
         if menu.items.is_empty(){return true;}
@@ -248,8 +249,9 @@ impl Settings {
     pub fn scroll_sidebar(&mut self,size:[u32;2],p:[f64;2],delta:f32)->bool{
         let Some(l)=layout(size) else{return false;};
         if !delta.is_finite(){return false;}
+        let scroll=self.sound_scroll.min(sound_limit(l.content,self.sound_device_count(),self.sound_input));
         if let Some(menu)=self.sound_menu.as_mut(){
-            let (rect,count)=menu_layout(l.content,self.sound_scroll,menu);
+            let (rect,count)=menu_layout(l.content,scroll,menu);
             if contains(rect,design_point(p)){
                 let old=menu.first;let max=menu.items.len().saturating_sub(count);
                 menu.first=if delta>0.0{old.saturating_add(1).min(max)}else if delta<0.0{old.saturating_sub(1)}else{old};return old!=menu.first;
@@ -495,7 +497,7 @@ const METER_SEGMENTS:usize=20;
 fn sound_view(content:Rect)->Rect{let [x,y,w,h]=content.0;Rect([x,y+52.0,w,(h-52.0).max(0.0)])}
 fn device_rows(count:usize)->usize{count.max(1)}
 fn controls_top(count:usize)->f32{DEVICES_TOP+23.0+ROW_H*device_rows(count) as f32+15.0}
-fn advanced_top(count:usize,input:bool)->f32{controls_top(count)+ROW_H*if input{3.0}else{4.0}+36.0}
+fn advanced_top(count:usize,input:bool)->f32{controls_top(count)+ROW_H*(if input{3.0}else{4.0})+36.0}
 fn sound_limit(content:Rect,count:usize,input:bool)->f32{(advanced_top(count,input)+23.0+ROW_H*3.0+58.0-content.0[3]).max(0.0)}
 fn sound_row(content:Rect,top:f32,index:usize,scroll:f32)->Rect{let [x,y,w,_]=group_rect(content,top-scroll,1).0;Rect([x,y+index as f32*ROW_H,w,ROW_H])}
 fn tabs_rect(content:Rect,scroll:f32)->Rect{
@@ -536,7 +538,7 @@ fn add_slider(root:&mut LayerNode,r:Rect,v:f32,enabled:bool){
 }
 impl Settings{
     pub fn sound_active(&self)->bool{self.audio.is_some()}
-    fn sound_devices(&self)->&[crate::audio::Device]{self.audio.as_ref().map_or(&[],|a|if self.sound_input{a.state.inputs.as_slice()}else{a.state.outputs.as_slice()})}
+    fn sound_devices(&self)->&[crate::audio::Device]{self.audio.as_ref().map_or(&[] as &[crate::audio::Device],|a|if self.sound_input{a.state.inputs.as_slice()}else{a.state.outputs.as_slice()})}
     fn sound_device_count(&self)->usize{self.sound_devices().len()}
     pub fn poll_sound(&mut self)->bool{
         let Some(a)=self.audio.as_mut()else{return false;};let changed=a.poll();let level=a.level();
@@ -573,7 +575,7 @@ impl Settings{
     }
     fn sound_hit(&self,c:Rect,p:[f64;2])->Option<SoundHit>{
         if let Some(menu)=&self.sound_menu{
-            let (rect,count)=menu_layout(c,self.sound_scroll,menu);
+            let (rect,count)=menu_layout(c,self.sound_scroll.min(sound_limit(c,self.sound_device_count(),self.sound_input)),menu);
             for i in 0..count{if contains(menu_row(rect,i),p){return Some(SoundHit::MenuItem(menu.first.min(menu.items.len().saturating_sub(count))+i));}}
             return Some(SoundHit::DismissMenu);
         }
@@ -585,10 +587,10 @@ impl Settings{
         for i in 0..count{if contains(device_row(c,i,scroll),p){return Some(SoundHit::DeviceRow(i));}}
         let controls=[SoundHit::Volume(input),SoundHit::Balance,SoundHit::ResetBalance,SoundHit::Mute(input),SoundHit::TestChannel(false),SoundHit::TestChannel(true),SoundHit::Meter,SoundHit::Effects,SoundHit::AlertVolume,SoundHit::AlertSound,SoundHit::Preview,SoundHit::Mixer,SoundHit::Refresh];
         controls.into_iter().find(|&h|contains(sound_target(c,h,scroll,count,input),p)&&match h{
-            SoundHit::Volume(input)|SoundHit::Mute(input)=>a.state.device(input).is_some(),
-            SoundHit::Balance|SoundHit::ResetBalance=>a.state.device(false).is_some_and(|d|d.stereo()),
-            SoundHit::TestChannel(_)=>!a.muted(false)&&a.state.device(false).is_some_and(|d|d.stereo()&&d.volume()>0),
-            SoundHit::Meter=>a.measuring||(a.state.device(true).is_some()&&!a.muted(true)),_=>true})
+            SoundHit::Volume(input)|SoundHit::Mute(input)=>!a.device_pending(input)&&a.state.device(input).is_some(),
+            SoundHit::Balance|SoundHit::ResetBalance=>!a.device_pending(false)&&a.state.device(false).is_some_and(|d|d.stereo()),
+            SoundHit::TestChannel(_)=>!a.device_pending(false)&&!a.muted(false)&&a.state.device(false).is_some_and(|d|d.stereo()&&d.volume()>0),
+            SoundHit::Meter=>a.measuring||(!a.device_pending(true)&&a.state.device(true).is_some()&&!a.muted(true)),_=>true})
     }
     fn sound_fraction(&self,c:Rect,h:SoundHit,p:[f64;2])->f32{let [x,_,w,_]=sound_target(c,h,self.sound_scroll.min(sound_limit(c,self.sound_device_count(),self.sound_input)),self.sound_device_count(),self.sound_input).0;((p[0] as f32-x)/w).clamp(0.0,1.0)}
     fn save_sound(&mut self,prefs:crate::config::Sound){match crate::config::save_sound(&prefs){Ok(())=>{self.config.sound=prefs;self.status=None;},Err(e)=>self.status=Some(e)}}
@@ -608,8 +610,7 @@ impl Settings{
                 let input=self.sound_input;
                 let Some(name)=self.sound_devices().get(index).map(|d|d.name.clone())else{return;};
                 if let Some(a)=self.audio.as_mut(){
-                    let current=if input{&a.state.input}else{&a.state.output};
-                    if current!=&name{if input&&a.measuring{a.toggle_meter();}a.send(Action::Device(input,name));}
+                    if a.requested_device(input)!=name.as_str(){if input&&a.measuring{a.toggle_meter();}a.send(Action::Device(input,name));}
                 }
             }
             SoundHit::MenuItem(index)=>{
@@ -641,7 +642,7 @@ impl Settings{
         let count=self.sound_device_count();let is_input=self.sound_input;
         let scroll=self.sound_scroll.min(sound_limit(c,count,is_input));let mut body=LayerNode{clip:Some(sound_view(c)),..Default::default()};
         let target=|h|sound_target(c,h,scroll,count,is_input);
-        let output_device=a.display_device(false);let input_device=a.display_device(true);
+        let output_device=if a.device_pending(false){None}else{a.display_device(false)};let input_device=if a.device_pending(true){None}else{a.display_device(true)};
         let output=output_device.as_ref();let input=input_device.as_ref();
         let value=|h:SoundHit,v:f32|self.sound_drag.filter(|(target,_)|*target==h).map_or(v,|(_,v)|v);
         let out_v=value(SoundHit::Volume(false),output.map_or(0.0,|d|d.volume() as f32/100.0));
@@ -670,12 +671,12 @@ impl Settings{
         body.children.push(label([lx+4.0,ly-23.0,lw-8.0,22.0],if is_input{"Input devices"}else{"Output devices"},13.0,FG));
         let mut list_surface=plate(list,9.0,GROUP_FILL);list_surface.transition=0.0;
         body.children.push(LayerNode{panel:Some(list_surface),..Default::default()});
-        let current=if is_input{&a.state.input}else{&a.state.output};
+        let current=a.requested_device(is_input);
         if count==0{body.children.push(label([lx+12.0,ly+8.0,lw-24.0,24.0],"No devices available",13.0,SECONDARY));}
         let mut rows=LayerNode{clip:Some(Rect([lx,ly,lw,lh])),..Default::default()};
         for (i,d) in self.sound_devices().iter().enumerate(){
             let r=device_row(c,i,scroll);if r.intersect(sound_view(c)).is_none(){continue;}
-            let [x,y,w,h]=r.0;let selected=&d.name==current;let hovered=self.hover==Some(Hit::Audio(SoundHit::DeviceRow(i)));
+            let [x,y,w,h]=r.0;let selected=d.name.as_str()==current;let hovered=self.hover==Some(Hit::Audio(SoundHit::DeviceRow(i)));
             if selected||hovered{
                 let mut fill=plate(r,5.0,if selected{[0.87,0.88,0.90,1.0]}else{[0.92,0.92,0.93,1.0]});fill.transition=0.0;
                 rows.children.push(LayerNode{panel:Some(fill),..Default::default()});
@@ -683,7 +684,7 @@ impl Settings{
             rows.children.push(LayerNode{icon:Some(SceneIcon{name:audio_icon(is_input,Some(d)).into(),rect:Rect([x+9.0,y+(h-18.0)*0.5,18.0,18.0]),opacity:1.0}),..Default::default()});
             let name=if d.description.is_empty(){&d.name}else{&d.description};
             rows.children.push(label([x+36.0,y+6.0,(w-66.0).max(1.0),24.0],name,13.0,FG));
-            if selected{rows.children.push(right_label([x+w-27.0,y+5.0,18.0,24.0],"✓",14.0,ACCENT_TEXT));}
+            if selected{rows.children.push(right_label([x+w-27.0,y+5.0,18.0,24.0],if a.device_pending(is_input){"…"}else{"✓"},14.0,ACCENT_TEXT));}
         }
         body.children.push(rows);
         let ctrl=controls_top(count)-scroll;
@@ -753,8 +754,10 @@ impl Settings{
         }
     }
     fn reveal_menu_selection(&mut self,size:[u32;2]){
-        let Some(l)=layout(size)else{return;};let Some(menu)=self.sound_menu.as_mut()else{return;};
-        let (_,count)=menu_layout(l.content,self.sound_scroll,menu);
+        let Some(l)=layout(size)else{return;};
+        let scroll=self.sound_scroll.min(sound_limit(l.content,self.sound_device_count(),self.sound_input));
+        let Some(menu)=self.sound_menu.as_mut()else{return;};
+        let (_,count)=menu_layout(l.content,scroll,menu);
         let selected=menu.items.iter().position(|(key,_)|key==&menu.selected).unwrap_or(0);
         menu.first=selected.saturating_sub(count.saturating_sub(1)).min(menu.items.len().saturating_sub(count));
     }
