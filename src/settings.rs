@@ -882,7 +882,7 @@ impl Settings{
         let a=self.audio.as_ref()?;
         let count=self.sound_device_count();let input=self.sound_input;
         let after=scroll;
-        // Only fixed controls are interactive while device rows are crossfading.
+        // Only fixed controls are interactive while section geometry is moving.
         if self.tab_motion.is_some(){
             for tab in [false,true]{if contains(tab_rect(c,after,tab),p){return Some(SoundHit::Tab(tab));}}
             return [SoundHit::Effects,SoundHit::AlertVolume,SoundHit::AlertSound,SoundHit::Preview].into_iter().find(|&h|contains(sound_target(c,h,scroll,count,input),p));
@@ -1030,7 +1030,7 @@ impl Settings{
             let r=tab_rect(c,after,i);
             body.children.push(row_label(r.0,name,13.0,FG,2));
         }
-        // Stable surfaces resize while only the mode-specific contents crossfade.
+        // Animate geometry only; show the selected mode at full opacity immediately.
         let visual=self.tab_layout();
         let mut list=group_rect(c,DEVICES_TOP-scroll,1);list.0[3]=visual.device_height;
         let device_clip=device_list_surface(list);
@@ -1039,11 +1039,10 @@ impl Settings{
         let mut ctrl_rect=group_rect(c,visual.controls_top-scroll,1);ctrl_rect.0[3]=visual.controls_height;
         let mut plate_bg=plate(ctrl_rect,9.0,GROUP_FILL);plate_bg.transition=0.0;
         body.children.push(LayerNode{panel:Some(plate_bg),..Default::default()});
-        for (is_input,alpha) in [(false,1.0-self.tab_visual),(true,self.tab_visual)]{
-            if alpha<=0.0{continue;}
+        {
             let count=self.devices_for(is_input).len();
             let after=scroll;
-            let mut variant=LayerNode{transform:crate::renderer::hierarchy::Transform{opacity:alpha,..Default::default()},..Default::default()};
+            let mut variant=LayerNode::default();
             {
                 let body=&mut variant;
         let list=group_rect(c,DEVICES_TOP-after,device_rows(count));let [lx,ly,lw,_]=list.0;
@@ -1070,8 +1069,8 @@ impl Settings{
         }
         body.children.push(rows);
             }
-            // Both variants use the interpolated top. Clip their contents to
-            // the interpolated height so a departing row cannot overlap Advanced.
+            // Keep the selected controls at the interpolated top and clip to
+            // the animated height so they cannot overlap Advanced.
             let after=scroll+controls_top(count)-visual.controls_top;
             let target=|h|sound_target(c,h,after,count,is_input);
             let mut controls_layer=LayerNode{clip:Some(Rect([ctrl_rect.0[0],ctrl_rect.0[1]-23.0,ctrl_rect.0[2],ctrl_rect.0[3]+23.0])),..Default::default()};
