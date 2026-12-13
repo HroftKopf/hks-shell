@@ -208,7 +208,7 @@ impl View{
             let mut group=LayerNode{transform:Transform{opacity,..Default::default()},..Default::default()};
             // A broad faint penumbra plus a small contact shadow. The padding
             // leaves both shadows room before the layer-surface boundary.
-            for (offset,softness,alpha) in [(5.0,20.0,0.13),(1.0,5.0,0.035)]{
+            for (offset,softness,alpha) in [(3.0,14.0,0.09),(0.5,3.5,0.022)]{
                 let mut shadow=panel(Rect([x,y+offset,w,h]),RADIUS,[0.0,0.0,0.0,alpha]);shadow.shadow_softness=softness;
                 group.children.push(LayerNode{panel:Some(shadow),..Default::default()});
             }
@@ -216,8 +216,8 @@ impl View{
             bg.outline=[1.0,1.0,1.0,0.50];bg.outline_width=0.8;
             let mut card=LayerNode{panel:Some(bg),mask_to_panel:true,..Default::default()};
             let icon=if c.icon.starts_with('/') {c.icon.clone()}else{format!("mixer-app:{}\n{}",c.icon,c.app)};
-            card.children.push(LayerNode{icon:Some(SceneIcon{name:icon,rect:Rect([x+12.0,y+15.0,34.0,34.0]),opacity:1.0}),..Default::default()});
-            let tx=x+56.0;let tw=w-72.0;
+            card.children.push(LayerNode{icon:Some(SceneIcon{name:icon,rect:Rect([x+12.0,y+12.0,42.0,42.0]),opacity:1.0}),..Default::default()});
+            let tx=x+66.0;let tw=w-82.0;
             card.children.push(text(Rect([tx,y+8.0,tw-45.0,15.0]),&c.app,10.5,SECONDARY,1));
             card.children.push(text(Rect([tx,y+23.0,tw-12.0,18.0]),if c.title.is_empty(){&c.app}else{&c.title},14.0,FG,1));
             let bh=h-46.0-if c.actions.is_empty(){10.0}else{39.0};
@@ -244,8 +244,8 @@ fn stack_height<'a>(cards:impl Iterator<Item=&'a Card>)->u32{
 fn close_rect(r:Rect)->Rect{let [x,y,w,_]=r.0;Rect([x+w-32.0,y+8.0,20.0,20.0])}
 fn action_rects(r:Rect,n:usize)->Vec<Rect>{
     if n==0{return Vec::new();}
-    let [x,y,w,h]=r.0;let aw=(w-68.0-(n-1) as f32*6.0)/n as f32;
-    (0..n).map(|i|Rect([x+56.0+i as f32*(aw+6.0),y+h-30.0,aw,22.0])).collect()
+    let [x,y,w,h]=r.0;let aw=(w-78.0-(n-1) as f32*6.0)/n as f32;
+    (0..n).map(|i|Rect([x+66.0+i as f32*(aw+6.0),y+h-30.0,aw,22.0])).collect()
 }
 fn inside(r:Rect,p:[f64;2])->bool{let [x,y,w,h]=r.0.map(f64::from);p[0]>=x&&p[0]<x+w&&p[1]>=y&&p[1]<y+h}
 fn panel(r:Rect,radius:f32,fill:[f32;4])->Panel{Panel{rect:r.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0}}
