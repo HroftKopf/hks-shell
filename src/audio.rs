@@ -8,7 +8,7 @@ impl Device {
     pub fn balance(&self)->f32{if !self.stereo(){return 0.5;}let l=self.channels[0].1 as f32;let r=self.channels[1].1 as f32;let m=l.max(r);if m==0.0{0.5}else{(1.0+(r-l)/m)*0.5}}
 }
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
-pub struct Snapshot{pub outputs:Vec<Device>,pub inputs:Vec<Device>,pub output:String,pub input:String,pub server:String,pub error:Option<String>}
+pub struct Snapshot{pub outputs:Vec<Device>,pub inputs:Vec<Device>,pub streams:Vec<Device>,pub stream_error:Option<String>,pub output:String,pub input:String,pub server:String,pub error:Option<String>}
 impl Snapshot{
     pub fn device(&self,input:bool)->Option<&Device>{let (list,name)=if input{(&self.inputs,&self.input)}else{(&self.outputs,&self.output)};list.iter().find(|d|&d.name==name)}
 }
@@ -32,14 +32,37 @@ fn parse_devices(text:&str,input:bool)->Vec<Device>{
     }
     finish(&mut d,&mut list);list
 }
+// Stream names are numeric Pulse sink-input IDs, not device names.
+fn parse_streams(text:&str)->Vec<Device>{
+    let mut list=Vec::new();let mut d=Device::default();
+    let mut app=String::new();let mut media=String::new();
+    fn finish(list:&mut Vec<Device>,d:&mut Device,app:&mut String,media:&mut String){
+        if !d.name.is_empty(){
+            d.description=if !app.is_empty(){std::mem::take(app)}else if !media.is_empty(){std::mem::take(media)}else{format!("Audio stream {}",d.name)};
+            list.push(std::mem::take(d));
+        }
+        app.clear();media.clear();
+    }
+    for line in text.lines(){
+        let t=line.trim();
+        if let Some(id)=t.strip_prefix("Sink Input #"){finish(&mut list,&mut d,&mut app,&mut media);if id.parse::<u32>().is_ok(){d.name=id.into();}}
+        else if let Some(v)=t.strip_prefix("Mute: "){d.muted=v=="yes";}
+        else if let Some(v)=t.strip_prefix("Volume: "){d.channels=v.split(',').filter_map(|s|{let (name,value)=s.trim().split_once(':')?;Some((name.into(),value.split_whitespace().next()?.parse().ok()?))}).collect();}
+        else if let Some(v)=t.strip_prefix("application.name = "){app=v.trim_matches('"').into();}
+        else if let Some(v)=t.strip_prefix("media.name = "){media=v.trim_matches('"').into();}
+    }
+    finish(&mut list,&mut d,&mut app,&mut media);
+    list.sort_by_key(|d|d.name.parse::<u32>().unwrap_or(0));list
+}
 fn snapshot()->Result<Snapshot,String>{
     let info=run(&["info"])?;
     let value=|key:&str|info.lines().find_map(|l|l.strip_prefix(key)).unwrap_or("").trim().to_owned();
-    Ok(Snapshot{outputs:parse_devices(&run(&["list","sinks"])?,false),inputs:parse_devices(&run(&["list","sources"])?,true),
+    let (streams,stream_error)=match run(&["list","sink-inputs"]){Ok(s)=>(parse_streams(&s),None),Err(e)=>(Vec::new(),Some(e))};
+    Ok(Snapshot{streams,stream_error,outputs:parse_devices(&run(&["list","sinks"])?,false),inputs:parse_devices(&run(&["list","sources"])?,true),
         output:value("Default Sink:"),input:value("Default Source:"),server:value("Server Name:"),error:None})
 }
 #[derive(Clone,Debug)]
-pub enum Action{Device(bool,String),Volume(bool,String,Vec<(String,u32)>,u32),Mute(bool,String,bool),Balance(String,u32,f32),TestChannel(String,bool),Meter(Option<String>),Refresh}
+pub enum Action{Device(bool,String),Volume(bool,String,Vec<(String,u32)>,u32),Mute(bool,String,bool),StreamVolume(String,Vec<(String,u32)>,u32),StreamMute(String,bool),Balance(String,u32,f32),TestChannel(String,bool),Meter(Option<String>),Refresh}
 fn scaled_channels(channels:&[(String,u32)],v:u32)->Vec<(String,u32)>{
     let peak=channels.iter().map(|(_,v)|*v).max().unwrap_or(0);
     let target=v.min(100)*65536/100;
@@ -51,13 +74,21 @@ fn balance_channels(volume:u32,b:f32)->[u32;2]{
 }
 fn same_slider(a:&Action,b:&Action)->bool{match (a,b){
     (Action::Volume(i,n,_,_),Action::Volume(j,m,_,_))=>i==j&&n==m,
-    (Action::Balance(n,_,_),Action::Balance(m,_,_))=>n==m,_=>false
+    (Action::Balance(n,_,_),Action::Balance(m,_,_))=>n==m,
+    (Action::StreamVolume(n,_,_),Action::StreamVolume(m,_,_))=>n==m,_=>false
 }}
-fn slider(a:&Action)->bool{matches!(a,Action::Volume(..)|Action::Balance(..))}
+fn slider(a:&Action)->bool{matches!(a,Action::Volume(..)|Action::Balance(..)|Action::StreamVolume(..))}
 fn apply_display(d:&mut Device,input:bool,action:&Action){
     match action{
         Action::Volume(i,name,channels,v) if *i==input&&*name==d.name=>{d.channels=scaled_channels(channels,*v);}
         Action::Balance(name,v,b) if !input&&*name==d.name&&d.stereo()=>{let [l,r]=balance_channels(*v,*b);d.channels[0].1=l*65536/100;d.channels[1].1=r*65536/100;}
+        _=>{}
+    }
+}
+fn apply_stream(d:&mut Device,action:&Action){
+    match action{
+        Action::StreamVolume(id,channels,v) if id==&d.name=>d.channels=scaled_channels(channels,*v),
+        Action::StreamMute(id,on) if id==&d.name=>d.muted=*on,
         _=>{}
     }
 }
@@ -73,6 +104,13 @@ fn apply(action:Action)->Result<(),String>{
         }
         Action::Mute(input,name,on)=>{run(&[&format!("set-{}-mute",kind(input)),&name,if on{"1"}else{"0"}])?;}
         Action::Balance(name,volume,b)=>{let [l,r]=balance_channels(volume,b);run(&["set-sink-volume",&name,&format!("{l}%"),&format!("{r}%")])?;}
+        Action::StreamVolume(id,channels,v)=>{
+            let mut args=vec!["set-sink-input-volume".to_owned(),id];
+            if channels.is_empty(){args.push(format!("{}%",v.min(100)));}
+            else{args.extend(scaled_channels(&channels,v).into_iter().map(|(_,v)|v.to_string()));}
+            let refs=args.iter().map(String::as_str).collect::<Vec<_>>();run(&refs)?;
+        }
+        Action::StreamMute(id,on)=>{run(&["set-sink-input-mute",&id,if on{"1"}else{"0"}])?;}
         Action::TestChannel(name,right)=>play_channel(name,right)?,
         _=>{}
     } Ok(())
@@ -96,6 +134,7 @@ pub struct Audio{
     pending_mutes:Vec<(bool,String,u64,bool)>,
     pending_sliders:Vec<(u64,Action)>,
     pending_devices:Vec<(bool,u64,String)>,
+    pending_stream_mutes:Vec<(u64,Action)>,
 }
 impl Drop for Audio{fn drop(&mut self){
     self.alive.store(false,Ordering::Release);
@@ -119,7 +158,7 @@ impl Audio{
             if let Some(stdout)=subscriber.as_mut().and_then(|c|c.stdout.take()){
                 std::thread::spawn(move||{
                     for line in BufReader::new(stdout).lines().map_while(Result::ok){
-                        if [" on sink #"," on source #"," on server #"," on card #"].iter().any(|kind|line.contains(kind)){let _=subscription_refresh.try_send(());}
+                        if [" on sink #"," on source #"," on server #"," on card #"," on sink-input #"].iter().any(|kind|line.contains(kind)){let _=subscription_refresh.try_send(());}
                     }
                 });
             }
@@ -167,16 +206,22 @@ impl Audio{
             }
             worker_active.lock().unwrap().take();
         });
-        Self{tx,rx,state:Snapshot::default(),command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new()}
+        Self{tx,rx,state:Snapshot::default(),command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new(),pending_stream_mutes:Vec::new()}
     }
     pub fn send(&mut self,a:Action)->u64{
         self.next+=1;let id=self.next;
         if slider(&a){self.pending_sliders.retain(|(_,old)|!same_slider(old,&a));self.pending_sliders.push((id,a.clone()));}
         if let Action::Device(input,name)=&a{self.pending_devices.retain(|(i,_,_)|i!=input);self.pending_devices.push((*input,id,name.clone()));}
+        if let Action::StreamMute(name,_)=&a{self.pending_stream_mutes.retain(|(_,old)|!matches!(old,Action::StreamMute(n,_) if n==name));self.pending_stream_mutes.push((id,a.clone()));}
         let _=self.tx.send((id,a));id
     }
     pub fn requested_device(&self,input:bool)->&str{self.pending_devices.iter().find(|(i,_,_)|*i==input).map(|(_,_,name)|name.as_str()).unwrap_or(if input{self.state.input.as_str()}else{self.state.output.as_str()})}
     pub fn device_pending(&self,input:bool)->bool{self.pending_devices.iter().any(|(i,_,_)|*i==input)}
+    pub fn display_stream(&self,id:u32)->Option<Device>{
+        let mut d=self.state.streams.iter().find(|d|d.name.parse::<u32>().ok()==Some(id))?.clone();
+        for (_,a) in self.pending_sliders.iter().chain(self.pending_stream_mutes.iter()){apply_stream(&mut d,a);}
+        Some(d)
+    }
     pub fn display_device(&self,input:bool)->Option<Device>{
         let mut d=self.state.device(input)?.clone();
         for (_,a) in &self.pending_sliders{apply_display(&mut d,input,a);}
@@ -213,8 +258,13 @@ impl Audio{
                     if error.is_none()&&self.snapshot_revision<=id{
                         for d in &mut self.state.outputs{apply_display(d,false,&action);}
                         for d in &mut self.state.inputs{apply_display(d,true,&action);}
+                        for d in &mut self.state.streams{apply_stream(d,&action);}
                     }
                     self.pending_sliders.retain(|(seq,_)|*seq>id);
+                }
+                if matches!(&action,Action::StreamMute(..)){
+                    if error.is_none()&&self.snapshot_revision<=id{for d in &mut self.state.streams{apply_stream(d,&action);}}
+                    self.pending_stream_mutes.retain(|(seq,_)|*seq!=id);
                 }
                 if let Action::Device(input,name)=&action{if error.is_none()&&self.snapshot_revision<=id{if *input{self.state.input=name.clone();}else{self.state.output=name.clone();}}self.pending_devices.retain(|(_,seq,_)|*seq!=id);}
                 if let Action::Mute(input,name,on)=&action{
@@ -276,7 +326,7 @@ mod mute_tests{
         let (tx,commands)=mpsc::channel();let (updates,rx)=mpsc::channel();
         let device=Device{name:"sink".into(),..Default::default()};
         let snapshot=Snapshot{outputs:vec![device],output:"sink".into(),..Default::default()};
-        let mut audio=Audio{tx,rx,state:snapshot.clone(),command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new()};
+        let mut audio=Audio{tx,rx,state:snapshot.clone(),command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new(),pending_stream_mutes:Vec::new()};
         audio.toggle_mute(false);assert!(audio.muted(false));
         audio.toggle_mute(false);assert!(!audio.muted(false));
         let (id,action)=commands.recv().unwrap();
@@ -300,3 +350,9 @@ mod mute_tests{
         let v=scaled_channels(&c,50);assert_eq!(v[0].1,16384);assert_eq!(v[1].1,32768);
     }
 }
+
+#[cfg(test)]mod mixer_tests{use super::*;
+#[test]fn parses_playback_stream_and_optimistic_controls(){
+ let mut d=parse_streams("Sink Input #42\n Mute: no\n Volume: front-left: 65536 / 100% / 0 dB, front-right: 32768 / 50% / 0 dB\n Properties:\n application.name = \"Firefox\"\n media.name = \"Music\"\n");
+ assert_eq!(d[0].name,"42");assert_eq!(d[0].description,"Firefox");let c=d[0].channels.clone();apply_stream(&mut d[0],&Action::StreamVolume("42".into(),c,50));assert_eq!(d[0].volume(),50);apply_stream(&mut d[0],&Action::StreamMute("42".into(),true));assert!(d[0].muted);
+}}
