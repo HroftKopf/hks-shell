@@ -738,3 +738,7 @@ Sound polish: 20-segment microphone meter with 400ms peak hold, muted state,
 40ms PCM sampling, balance reset, device-type glyphs and quiet per-channel
 stereo probes. Channel probes use the selected output and do not unmute or
 change volume. Existing live slider and optimistic mute paths are preserved.
+
+Integrated sidebar boundary refinement: opaque #EFEFF0 sidebar against
+#FAFAFA content, a 1 logical-pixel separator and only a 6px faint edge shadow.
+Outer window geometry remains 16px.

@@ -16,8 +16,8 @@ const SECONDARY:[u8;4]=[100,100,105,255];
 const MUTED:[u8;4]=[150,150,155,255];
 const ACCENT:[f32;4]=[44.0/255.0,111.0/255.0,225.0/255.0,1.0];
 const ACCENT_TEXT:[u8;4]=[0,92,190,255];
-const WINDOW_FILL:[f32;4]=[252.0/255.0,252.0/255.0,252.0/255.0,1.0];
-const SIDEBAR_FILL:[f32;4]=[242.0/255.0,242.0/255.0,243.0/255.0,1.0];
+const WINDOW_FILL:[f32;4]=[250.0/255.0,250.0/255.0,250.0/255.0,1.0];
+const SIDEBAR_FILL:[f32;4]=[239.0/255.0,239.0/255.0,240.0/255.0,1.0];
 const GROUP_FILL:[f32;4]=[246.0/255.0,246.0/255.0,247.0/255.0,1.0];
 const ROW_H:f32=36.0;
 const HISTORY_MAX:usize=64;
@@ -434,7 +434,7 @@ impl Settings {
         background.transition=0.0;
         let mut root=LayerNode{panel:Some(background),mask_to_panel:true,..Default::default()};
         root.children.push(sidebar_shadow(l.sidebar));
-        root.children.extend([content,sidebar]);
+        root.children.extend([content,sidebar_divider(l.sidebar),sidebar]);
         // Transform every interactive subtree together; the outer window
         // contour stays in unscaled compositor logical coordinates.
         for child in &mut root.children{child.transform.scale=UI_SCALE;}
@@ -786,8 +786,14 @@ fn sidebar_surface(rect:Rect)->LayerNode{
 }
 // A narrow analytic edge shadow rather than a second floating window.
 // The root mask clips the top and bottom; only the right tail is visible.
-const SHADOW_SOFTNESS:f32=62.0;
-const SHADOW_ALPHA:f32=0.045;
+const SHADOW_SOFTNESS:f32=6.0;
+const SHADOW_ALPHA:f32=0.025;
+fn sidebar_divider(rect:Rect)->LayerNode{
+    let [_,_,right,h]=sidebar_backing(rect).0;
+    let mut line=plate(Rect([right,0.0,1.0/UI_SCALE,h]),0.0,[0.0,0.0,0.0,0.085]);
+    line.transition=0.0;
+    LayerNode{panel:Some(line),..Default::default()}
+}
 fn sidebar_shadow(rect:Rect)->LayerNode{
     let [_,_,right,h]=sidebar_backing(rect).0;
     let mut shadow=plate(Rect([right-2.0,0.0,2.0,h]),0.0,[0.0,0.0,0.0,SHADOW_ALPHA]);
@@ -853,6 +859,9 @@ mod tests{
         assert_eq!(shadow.fill[3],SHADOW_ALPHA);
         assert_eq!(shadow.rect[0]+shadow.rect[2],sidebar.rect[2]);
         assert!(root.children[1].panel.is_none());
+        let divider=root.children[2].panel.unwrap();
+        assert_eq!(divider.rect[0],sidebar.rect[2]);
+        assert!((divider.rect[2]*UI_SCALE-1.0).abs()<0.001);
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
