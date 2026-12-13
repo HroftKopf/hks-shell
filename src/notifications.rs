@@ -53,7 +53,7 @@ struct AnimatedCard{
 }
 fn duration(ms:u64)->Duration{Duration::from_millis(ms)}
 fn height(c:&Card)->f32{
-    let body_rows=if c.body.is_empty(){0.0}else if c.body.contains('\n')||c.body.chars().count()>40{2.0}else{1.0};
+    let body_rows:f32=if c.body.is_empty(){0.0}else if c.body.contains('\n')||c.body.chars().count()>40{2.0}else{1.0};
     (57.0+body_rows*16.0).max(68.0)+if c.actions.is_empty(){0.0}else{29.0}
 }
 impl AnimatedCard{

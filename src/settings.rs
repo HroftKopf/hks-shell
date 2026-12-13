@@ -466,7 +466,7 @@ impl Settings {
         let mut sidebar=sidebar_surface(l.sidebar);
         let [sx,sy,sw,_]=l.sidebar.0;
         let search=search_rect(l.sidebar);
-        let [x,y,w,h]=search.0;
+        let [x,y,_,h]=search.0;
         let mut field=plate(search,h*0.5,[1.0;4]);
         field.transition=0.0;
         field.outline=[0.0,0.0,0.0,0.035];field.outline_width=0.6;
