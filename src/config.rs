@@ -27,8 +27,19 @@ pub struct Config {
 }
 #[derive(Debug,Clone,Deserialize,PartialEq,Eq)]
 #[serde(default,deny_unknown_fields)]
-pub struct Notifications{pub enabled:bool,pub sounds:bool,pub reduce_motion:bool}
-impl Default for Notifications{fn default()->Self{Self{enabled:true,sounds:true,reduce_motion:false}}}
+pub struct Notifications{
+    pub enabled:bool,pub sounds:bool,pub reduce_motion:bool,pub dnd:bool,
+    pub history:bool,pub previews:bool,pub position:String,pub duration:u32,pub max_visible:u32,
+    pub apps:std::collections::BTreeMap<String,NotificationApp>,
+}
+impl Default for Notifications{fn default()->Self{Self{enabled:true,sounds:true,reduce_motion:false,dnd:false,history:true,previews:true,position:"top-right".into(),duration:5,max_visible:3,apps:Default::default()}}}
+#[derive(Debug,Clone,Deserialize,PartialEq,Eq)]
+#[serde(default,deny_unknown_fields)]
+pub struct NotificationApp{pub enabled:bool,pub sounds:bool,pub banners:bool,pub history:bool}
+impl Default for NotificationApp{fn default()->Self{Self{enabled:true,sounds:true,banners:true,history:true}}}
+impl Notifications{
+    pub fn position(&self)->&str{match self.position.as_str(){"top-left"|"bottom-left"|"bottom-right"=>&self.position,_=>"top-right"}}
+}
 #[derive(Debug,Clone,Deserialize,PartialEq,Eq)]
 #[serde(default,deny_unknown_fields)]
 pub struct Sound{pub interface_sounds:bool,pub alert_volume:u32,pub alert_sound:String}
@@ -199,11 +210,21 @@ pub(crate) fn save_position(percent:u32)->Result<(),String>{
 pub(crate) fn toggle_reduce_transparency()->Result<(),String>{
     edit_config(toggle_transparency_text)
 }
-pub(crate) fn toggle_notification(sounds:bool)->Result<(),String>{
+pub(crate) fn set_notification(key:&str,value:toml_edit::Item)->Result<(),String>{
+    edit_config(|text|update_setting_text(text,"notifications",key,value))
+}
+pub(crate) fn set_notification_app(key:&str,field:&str,on:bool)->Result<(),String>{
+    if key.is_empty()||key.len()>320||!matches!(field,"enabled"|"sounds"|"banners"|"history"){return Err("Invalid application setting".into());}
     edit_config(|text|{
-        let config=toml::from_str::<Config>(text).map_err(|e|e.to_string())?;
-        let (key,value)=if sounds{("sounds",!config.notifications.sounds)}else{("enabled",!config.notifications.enabled)};
-        update_setting_text(text,"notifications",key,toml_edit::value(value))
+        toml::from_str::<Config>(text).map_err(|e|e.to_string())?;
+        let mut doc=text.parse::<toml_edit::DocumentMut>().map_err(|e|e.to_string())?;
+        let mut table=doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+        for part in ["notifications","apps",key]{
+            if table.get(part).is_none(){table.insert(part,toml_edit::Item::Table(toml_edit::Table::new()));}
+            table=table.get_mut(part).and_then(|i|i.as_table_like_mut()).ok_or("Invalid application settings table")?;
+        }
+        table.insert(field,toml_edit::value(on));
+        let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
     })
 }
 pub(crate) fn save_sound(sound:&Sound)->Result<(),String>{

@@ -26,8 +26,8 @@ pub fn start_bridge()->Option<Child>{
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Card{id:u32,app:String,icon:String,title:String,body:String,default:bool,actions:Vec<String>}
 #[derive(Debug)]
-struct Snapshot{sound:bool,cards:Vec<Card>}
-fn play_sound(){let cfg=crate::config::Config::load();if cfg.notifications.enabled&&cfg.notifications.sounds{crate::audio::play(&cfg.sound);}}
+struct Snapshot{sound:bool,position:String,cards:Vec<Card>}
+fn play_sound(){let cfg=crate::config::Config::load();if cfg.notifications.enabled&&cfg.notifications.sounds&&!cfg.notifications.dnd{crate::audio::play(&cfg.sound);}}
 fn unhex(s:&str)->Option<String>{
     if s.len()%2!=0||s.len()>10000{return None;}
     let bytes=s.as_bytes().chunks_exact(2).map(|b|std::str::from_utf8(b).ok().and_then(|b|u8::from_str_radix(b,16).ok())).collect::<Option<Vec<_>>>()?;
@@ -35,13 +35,16 @@ fn unhex(s:&str)->Option<String>{
 }
 fn parse(line:&str)->Option<Snapshot>{
     let mut parts=line.trim_end_matches(['\r','\n']).split('|');
-    let sound=match parts.next()?{"0"=>false,"1"=>true,_=>return None};
+    let (_,position)=parts.next()?.split_once(':').unwrap_or(("0","top-right"));
+    // Legacy snapshots (unit tests and older bridge) also accept a bare flag.
+    let sound=match line.split('|').next()?.split(':').next()?{"0"=>false,"1"=>true,_=>return None};
+    let position=match position{"top-left"|"bottom-left"|"bottom-right"=>position,_=>"top-right"}.to_owned();
     let mut cards=Vec::new();
     for row in parts.filter(|s|!s.is_empty()).take(3){
         let f=row.split('\t').collect::<Vec<_>>();if f.len()<6||f.len()>9{return None;}
         cards.push(Card{id:f[0].parse().ok()?,app:unhex(f[1])?,icon:unhex(f[2])?,title:unhex(f[3])?,body:unhex(f[4])?,default:f[5]=="1",actions:f[6..].iter().map(|s|unhex(s)).collect::<Option<_>>()?});
     }
-    Some(Snapshot{sound,cards})
+    Some(Snapshot{sound,position,cards})
 }
 // Tracks are retargeted from their sampled pose, so replacements and removals
 // in the middle of an animation never snap the remaining cards into place.
@@ -90,7 +93,7 @@ impl AnimatedCard{
 pub struct View{
     rx:Receiver<Snapshot>,cards:Vec<AnimatedCard>,initial:Option<Vec<Card>>,disconnected:bool,
     now:Instant,was_animating:bool,surface_height:u32,reduced:bool,opaque:bool,
-    outline:[f32;4],outline_width:f32,
+    outline:[f32;4],outline_width:f32,position:String,
     pub hover:Option<(u32,i32)>,
 }
 impl View{
@@ -113,8 +116,9 @@ impl View{
         // Start animation only after the GPU/window is ready, not during cold startup.
         Some(Self{rx,cards:Vec::new(),initial:Some(first.cards),disconnected:false,now:Instant::now(),
             was_animating:false,surface_height,reduced:prefs.notifications.reduce_motion,
-            opaque:prefs.glass.reduce_transparency,outline,outline_width:material.outline_width,hover:None})
+            opaque:prefs.glass.reduce_transparency,outline,outline_width:material.outline_width,position:first.position,hover:None})
     }
+    pub fn position(&self)->&str{&self.position}
     pub fn size(&self)->[u32;2]{[WIDTH,self.surface_height]}
     fn reconcile(&mut self,cards:Vec<Card>,now:Instant){
         let required=stack_height(cards.iter());
@@ -141,6 +145,7 @@ impl View{
         loop{match self.rx.try_recv(){
             Ok(s)=>{
                 if s.sound&&!s.cards.is_empty(){play_sound();}
+                if self.position!=s.position{self.position=s.position.clone();dirty=true;}
                 let unchanged=self.cards.iter().filter(|a|!a.leaving).map(|a|&a.card).eq(s.cards.iter());
                 if !unchanged{self.reconcile(s.cards,now);dirty=true;}
             }

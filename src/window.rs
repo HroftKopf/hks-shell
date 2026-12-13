@@ -276,6 +276,7 @@ fn preview_scene(size:[u32;2])->LayerNode {
 
 pub fn run_preview(){run_window(false,None);}
 pub fn run_settings(){run_window(true,None);}
+fn notification_anchor(p:&str)->Anchor{match p{"top-left"=>Anchor::TOP|Anchor::LEFT,"bottom-left"=>Anchor::BOTTOM|Anchor::LEFT,"bottom-right"=>Anchor::BOTTOM|Anchor::RIGHT,_=>Anchor::TOP|Anchor::RIGHT}}
 pub fn run_notifications(){if let Some(view)=crate::notifications::View::new(){run_window(false,Some(view));}}
 fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
     let banner=notification.is_some();
@@ -304,7 +305,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
     }
     let layer=layer_shell.as_ref().map(|shell|{
         let layer=shell.create_layer_surface(&qh,surface.clone(),Layer::Overlay,Some("hks-shell-notifications"),None);
-        layer.set_anchor(Anchor::TOP|Anchor::RIGHT);layer.set_margin(0,0,0,0);
+        layer.set_anchor(notification_anchor(notification.as_ref().map_or("top-right",|n|n.position())));layer.set_margin(0,0,0,0);
         layer.set_exclusive_zone(0);layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.set_size(spec.initial[0],spec.initial[1]);layer
     });
@@ -353,7 +354,8 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
         if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_toggles();state.dirty|=s.poll_wallpaper();scrolled=s.poll_scroll(state.size);state.dirty|=scrolled;}
         if scrolled{state.hover(state.pointer_position);}
         if let Some(n)=state.notification.as_mut(){
-            state.dirty|=n.poll();if n.finished(){break;}
+            let previous=n.position().to_owned();state.dirty|=n.poll();if n.finished(){break;}
+            if previous!=n.position(){if let Some(layer)=state.layer.as_ref(){layer.set_anchor(notification_anchor(n.position()));layer.commit();}}
             let size=n.size();
             if size!=state.size{state.size=size;state.dirty=true;if let Some(layer)=state.layer.as_ref(){layer.set_size(size[0],size[1]);layer.commit();}}
         }

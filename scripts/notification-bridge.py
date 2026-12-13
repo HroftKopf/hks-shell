@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 import tomllib
+import sqlite3
+import tempfile
 
 try:
     from gi.repository import Gio, GLib
@@ -62,6 +64,66 @@ def icon_hint(app, icon, hints):
         icon = desktop
     return icon
 
+def app_key(app, hints):
+    value = hints.get("desktop-entry", "")
+    if not isinstance(value, str) or not value.strip():
+        value = app or "Notification"
+    return clean(value.strip(), 80).lower().removesuffix(".desktop") or "notification"
+
+def state_dir():
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "hks-shell")
+
+class Store:
+    """Only the bridge writes the private SQLite history and UI snapshot."""
+    def __init__(self):
+        self.root = state_dir()
+        os.makedirs(self.root, mode=0o700, exist_ok=True)
+        path = os.path.join(self.root, "notifications.sqlite3")
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+        os.chmod(path, 0o600)
+        self.db = sqlite3.connect(path)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS apps (key TEXT PRIMARY KEY, name TEXT, icon TEXT, seen INTEGER);
+            CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, app TEXT, title TEXT, body TEXT, stamp INTEGER);
+        """)
+        self.db.commit()
+        self.publish()
+
+    def remember(self, key, item, save):
+        stamp = int(time.time())
+        with self.db:
+            self.db.execute("INSERT INTO apps VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET name=excluded.name, icon=excluded.icon, seen=excluded.seen",
+                            (key,item["app"],item["icon"],stamp))
+            self.db.execute("DELETE FROM apps WHERE key IN (SELECT key FROM apps ORDER BY seen DESC,key LIMIT -1 OFFSET 128)")
+            if save:
+                self.db.execute("INSERT INTO history(app,title,body,stamp) VALUES (?,?,?,?)",
+                                (item["app"],item["title"],item["body"],stamp))
+                self.db.execute("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 100)")
+        self.publish()
+
+    def publish(self):
+        fd,path = tempfile.mkstemp(prefix=".notification-index-",dir=self.root)
+        try:
+            with os.fdopen(fd,"w",encoding="utf-8") as f:
+                for key,name,icon in self.db.execute("SELECT key,name,icon FROM apps ORDER BY lower(name),key"):
+                    f.write("A\t"+"\t".join(map(enc,(key,name,icon)))+"\n")
+                for app,title,body,stamp in self.db.execute("SELECT app,title,body,stamp FROM history ORDER BY id DESC"):
+                    when=time.strftime("%Y-%m-%d %H:%M",time.localtime(stamp))
+                    f.write("H\t"+"\t".join(map(enc,(app,title,body,when)))+"\n")
+            os.replace(path,os.path.join(self.root,"notification-index"))
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
+
+    def poll(self):
+        marker = os.path.join(self.root,"clear-notification-history")
+        if os.path.exists(marker):
+            with self.db:
+                self.db.execute("DELETE FROM history")
+            self.publish()
+            os.unlink(marker)
+
 class Server:
     def __init__(self, renderer, bus):
         self.renderer = renderer
@@ -74,7 +136,12 @@ class Server:
         self.last_sound = 0.0
         self.last_snapshot = None
         self.config_stamp = None
-        self.enabled = True
+        self.prefs = {}
+        self.store = None
+        try:
+            self.store = Store()
+        except (OSError, sqlite3.Error) as e:
+            print(f'hks-shell notification history: {e}', file=sys.stderr)
 
     def preferences(self):
         path = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'hks-shell', 'config.toml')
@@ -83,13 +150,37 @@ class Server:
             stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
             if stamp != self.config_stamp:
                 with open(path, 'rb') as f:
-                    value = tomllib.load(f).get('notifications', {}).get('enabled', True)
-                self.enabled = value if isinstance(value, bool) else True
+                    value = tomllib.load(f).get('notifications', {})
+                self.prefs = value if isinstance(value, dict) else {}
                 self.config_stamp = stamp
-        except (OSError, ValueError, AttributeError):
-            self.enabled = True
+        except FileNotFoundError:
+            self.prefs = {}
             self.config_stamp = None
-        return self.enabled
+        except (OSError, ValueError, AttributeError):
+            self.config_stamp = None
+        return self.prefs
+
+    def flag(self, key, default=True):
+        return self.prefs.get(key, default) is not False
+
+    def app_flag(self, key, field):
+        apps=self.prefs.get("apps",{})
+        app=apps.get(key,{}) if isinstance(apps,dict) else {}
+        return not isinstance(app,dict) or app.get(field,True) is not False
+
+    def integer(self, key, default, low, high):
+        value=self.prefs.get(key,default)
+        return min(high,max(low,value)) if type(value) is int else default
+
+    def position(self):
+        value=self.prefs.get("position","top-right")
+        return value if value in ("top-right","top-left","bottom-right","bottom-left") else "top-right"
+
+    def allowed(self, key):
+        return self.flag("enabled") and self.app_flag(key,"enabled")
+
+    def banners(self, key):
+        return self.allowed(key) and not self.flag("dnd",False) and self.app_flag(key,"banners")
 
     def emit(self, signal, signature, args):
         self.bus.emit_signal(None, PATH, NAME, signal, GLib.Variant(signature, args))
@@ -117,16 +208,16 @@ class Server:
 
     def visible(self):
         # Oldest first: bursts do not silently replace the cards already shown.
-        return list(self.items.items())[:MAX_VISIBLE]
+        return list(self.items.items())[:self.integer('max_visible',MAX_VISIBLE,1,3)]
 
     def snapshot(self, sound):
         rows = []
         for ident, item in self.visible():
             fields = [str(ident), enc(item["app"]), enc(item["icon"]), enc(item["title"]),
-                      enc(item["body"]), "1" if item["default"] else "0"]
+                      enc(item["body"] if self.flag("previews") else ""), "1" if item["default"] else "0"]
             fields.extend(enc(label) for _, label in item["actions"])
             rows.append("\t".join(fields))
-        return ("1" if sound else "0") + "|" + "|".join(rows) + "\n"
+        return ("1" if sound else "0") + ":" + self.position() + "|" + "|".join(rows) + "\n"
 
     def update(self, sound=False):
         now = time.monotonic()
@@ -151,7 +242,7 @@ class Server:
                 return
         plain = self.snapshot(False)
         visible = self.visible()
-        sound = bool(any(not item['shown'] and not item['silent'] for _, item in visible) and now - self.last_sound >= 0.15)
+        sound = bool(any(not item['shown'] and not item['silent'] and self.flag('sounds') and self.app_flag(item['key'],'sounds') for _, item in visible) and now - self.last_sound >= 0.15)
         if plain == self.last_snapshot and not sound:
             return
         try:
@@ -201,8 +292,14 @@ class Server:
 
     def tick(self):
         now = time.monotonic()
-        if self.items and not self.preferences():
-            for ident in list(self.items):
+        self.preferences()
+        if self.store:
+            try:
+                self.store.poll()
+            except (OSError,sqlite3.Error) as e:
+                print(f"hks-shell notification history: {e}",file=sys.stderr)
+        for ident,item in list(self.items.items()):
+            if not self.banners(item["key"]):
                 self.close(ident, 4)
         # Only start expiry for the three displayed notifications.
         for ident, item in self.visible():
@@ -240,26 +337,33 @@ class Server:
                 self.next_id = (ident % 4294967295) + 1
                 while self.next_id in self.items:
                     self.next_id = (self.next_id % 4294967295) + 1
-            if not self.preferences():
-                self.items.pop(ident, None)
-                invocation.return_value(GLib.Variant('(u)', (ident,)))
-                self.emit('NotificationClosed', '(uu)', (ident, 4))
-                self.update()
-                return
+            self.preferences()
+            key=app_key(app,hints)
             urgency = hints.get("urgency", 1)
-            duration = (0 if urgency == 2 else 5) if timeout < 0 else min(timeout / 1000, 3600)
+            duration = (0 if urgency == 2 else self.integer("duration",5,1,60)) if timeout < 0 else min(timeout / 1000, 3600)
             pairs = [(clean(k, 128), clean(v, 80)) for k, v in zip(actions[::2], actions[1::2])]
             # Default action lives on the body; up to three explicit buttons.
             explicit = [(k, v) for k, v in pairs if k != "default"][:3]
-            if ident not in self.items and len(self.items) >= MAX_PENDING:
+            if self.banners(key) and ident not in self.items and len(self.items) >= MAX_PENDING:
                 self.close(next(iter(self.items)), 4)
-            self.items[ident] = dict(app=clean(app or "Notification", 80),
+            item = dict(key=key,app=clean(app or "Notification", 80),
                 icon=icon_hint(app, icon, hints), title=clean(title, 240), body=body_text(body),
                 default=any(k == "default" for k, _ in pairs), actions=explicit,
                 resident=bool(hints.get("resident", False)), timeout=duration, deadline=None,
                 shown=False, silent=bool(hints.get('suppress-sound', False)))
+            if self.store:
+                try:
+                    self.store.remember(key,item,self.allowed(key) and self.flag("history") and self.app_flag(key,"history") and not hints.get("transient",False))
+                except (OSError,sqlite3.Error) as e:
+                    print(f"hks-shell notification history: {e}",file=sys.stderr)
+            if self.banners(key):
+                self.items[ident]=item
+            else:
+                self.items.pop(ident,None)
             invocation.return_value(GLib.Variant("(u)", (ident,)))
-            self.update(not bool(hints.get("suppress-sound", False)))
+            if ident not in self.items:
+                self.emit("NotificationClosed","(uu)",(ident,4))
+            self.update()
         except Exception as e:
             print(f"hks-shell notification method {method}: {e}", file=sys.stderr)
             # Do not return twice if a post-reply UI update failed.

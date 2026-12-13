@@ -41,3 +41,16 @@ compositor blur the material falls back to a denser fill for legibility.
 If Niri applies a generic layer shadow or rectangular blur, use the notification
 namespace rule in the installed niri.kdl fragment. The installer does not modify
 user compositor configuration.
+
+
+## Notification preferences and history
+
+Global settings include banner position, default timeout (only when the app
+requests the server default), maximum visible banners, sound, text previews,
+Do Not Disturb, history and reduced motion. Per-app policies apply to observed
+application identities (desktop-entry where supplied, otherwise app name).
+Do Not Disturb and disabled banners suppress popups but can retain history;
+disabled applications do not retain message history. Transient notifications
+are not stored. History is local, unencrypted, limited to 100 entries; the
+app registry is limited to 128 entries. Both persist under XDG_STATE_HOME
+(default ~/.local/state/hks-shell), with owner-only files.

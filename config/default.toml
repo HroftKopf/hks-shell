@@ -63,3 +63,9 @@ enabled = true
 sounds = true
 # Fade only, without sliding/reflow motion.
 reduce_motion = false
+dnd = false
+history = true
+previews = true
+position = "top-right"
+duration = 5
+max_visible = 3
