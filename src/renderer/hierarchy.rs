@@ -91,6 +91,9 @@ mod tests {
 // An isolated group is rendered into transparent storage before its opacity
 // and optional continuous mask are applied. Unlike visit(), overlap within
 // the group does not get the group alpha applied separately to each child.
+// Additional row alignment modes are opt-in; existing settings labels are unchanged.
+pub const BOLD_LEFT:u8=4;
+pub const COMPACT_WRAP:u8=5;
 #[derive(Clone,Debug)]
 pub struct Label {pub text:String,pub rect:Rect,pub font_size:f32,pub color:[u8;4],pub input_caret:Option<bool>,pub row_align:u8,pub align_right:bool}
 #[derive(Clone,Debug)]

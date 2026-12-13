@@ -1,6 +1,6 @@
 //! Shared font system/atlas; separate prepared renderer per ordered text draw.
 use glyphon::{Attrs,Buffer,Cache,Color,CustomGlyph,Family,FontSystem,Metrics,Resolution,Shaping,SwashCache,TextArea,TextAtlas,TextBounds,TextRenderer,Viewport};
-use super::{hierarchy::{Label,Rect,SceneIcon},scale::RenderContext};
+use super::{hierarchy::{Label,Rect,SceneIcon,BOLD_LEFT,COMPACT_WRAP},scale::RenderContext};
 pub struct SceneText {
     fonts:FontSystem,swash:SwashCache,atlas:TextAtlas,viewport:Viewport,
     slots:Vec<TextRenderer>,
@@ -33,11 +33,13 @@ impl SceneText {
             self.shapes.push((String::new(),[0;6],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
         }
         let (cached_text,cached_key,buffer)=&mut self.shapes[index];
+        let compact=label.row_align==COMPACT_WRAP;
+        let line_height=label.font_size*if compact{1.20}else{1.35};
         if *cached_key!=key || *cached_text!=label.text {
-            *buffer=Buffer::new(&mut self.fonts,Metrics::new(label.font_size,label.font_size*1.35));
+            *buffer=Buffer::new(&mut self.fonts,Metrics::new(label.font_size,line_height));
             buffer.set_size(Some(w),Some(h));
-            if label.input_caret.is_some()||label.row_align!=0{buffer.set_wrap(glyphon::cosmic_text::Wrap::None);}
-            buffer.set_text(&label.text,&Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),Shaping::Advanced,if label.row_align==2{Some(glyphon::cosmic_text::Align::Center)}else if label.align_right||label.row_align==3{Some(glyphon::cosmic_text::Align::Right)}else{None});
+            if label.input_caret.is_some()||(label.row_align!=0&&!compact){buffer.set_wrap(glyphon::cosmic_text::Wrap::None);}
+            buffer.set_text(&label.text,&Attrs::new().family(Family::Name("Inter")).weight(if label.row_align==BOLD_LEFT{glyphon::cosmic_text::Weight::BOLD}else{glyphon::cosmic_text::Weight::MEDIUM}),Shaping::Advanced,if label.row_align==2{Some(glyphon::cosmic_text::Align::Center)}else if label.align_right||label.row_align==3{Some(glyphon::cosmic_text::Align::Right)}else{None});
             buffer.shape_until_scroll(&mut self.fonts,false);
             *cached_key=key;
             cached_text.clone_from(&label.text);
@@ -49,7 +51,7 @@ impl SceneText {
         let (top,scroll,line_w)=if label.input_caret.is_some(){
             let line_w=buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max);
             (y+(h-label.font_size*1.35)*0.5,(line_w+2.0-w).max(0.0),line_w)
-        }else if label.row_align!=0{(y+(h-label.font_size*1.35)*0.5,0.0,0.0)}else{(y,0.0,0.0)};
+        }else if label.row_align!=0&&!compact{(y+(h-line_height)*0.5,0.0,0.0)}else{(y,0.0,0.0)};
         // IconCache reserves the final incomplete alpha bucket, so this
         // custom glyph ID cannot collide with a cached icon.
         const CARET_ID:u16=u16::MAX;

@@ -1,6 +1,6 @@
 //! Native notification banner scene. The D-Bus bridge owns lifecycle/IDs;
 //! this process only renders snapshots and sends user actions back.
-use crate::renderer::{hierarchy::{Label,LayerNode,Rect,SceneIcon,Transform},panels::Panel};
+use crate::renderer::{hierarchy::{Label,LayerNode,Rect,SceneIcon,Transform,BOLD_LEFT,COMPACT_WRAP},panels::Panel};
 use std::{io::{BufRead,Write},process::{Child,Command,Stdio},sync::mpsc::{self,Receiver},time::{Duration,Instant}};
 const CARD_W:f32=360.0;
 const RADIUS:f32=18.0;
@@ -13,7 +13,6 @@ const REFLOW_MS:u64=160;
 const HOVER_MS:u64=80;
 use crate::animation::Track;
 const FG:[u8;4]=[27,27,30,255];
-const SECONDARY:[u8;4]=[91,91,97,255];
 pub fn start_bridge()->Option<Child>{
     let data=std::env::var_os("XDG_DATA_HOME").filter(|p|!p.is_empty()).map(std::path::PathBuf::from)
         .or_else(||std::env::var_os("HOME").map(std::path::PathBuf::from).map(|p|p.join(".local/share")))?;
@@ -54,7 +53,7 @@ struct AnimatedCard{
 fn duration(ms:u64)->Duration{Duration::from_millis(ms)}
 fn height(c:&Card)->f32{
     let body_rows:f32=if c.body.is_empty(){0.0}else if c.body.contains('\n')||c.body.chars().count()>40{2.0}else{1.0};
-    (57.0+body_rows*16.0).max(68.0)+if c.actions.is_empty(){0.0}else{29.0}
+    (49.0+body_rows*15.0).max(64.0)+if c.actions.is_empty(){0.0}else{29.0}
 }
 impl AnimatedCard{
     fn new(card:Card,y:f32,now:Instant,reduced:bool)->Self{
@@ -91,6 +90,7 @@ impl AnimatedCard{
 pub struct View{
     rx:Receiver<Snapshot>,cards:Vec<AnimatedCard>,initial:Option<Vec<Card>>,disconnected:bool,
     now:Instant,was_animating:bool,surface_height:u32,reduced:bool,opaque:bool,
+    outline:[f32;4],outline_width:f32,
     pub hover:Option<(u32,i32)>,
 }
 impl View{
@@ -107,10 +107,13 @@ impl View{
         if first.sound{play_sound();}
         let prefs=crate::config::Config::load();
         let surface_height=stack_height(first.cards.iter());
+        let material=prefs.glass_params();
+        // Black at the equivalent contrast of the launcher's neutral gray rim.
+        let outline=[0.0,0.0,0.0,material.outline_opacity*(1.0-material.outline_rgb[0])];
         // Start animation only after the GPU/window is ready, not during cold startup.
         Some(Self{rx,cards:Vec::new(),initial:Some(first.cards),disconnected:false,now:Instant::now(),
             was_animating:false,surface_height,reduced:prefs.notifications.reduce_motion,
-            opaque:prefs.glass.reduce_transparency,hover:None})
+            opaque:prefs.glass.reduce_transparency,outline,outline_width:material.outline_width,hover:None})
     }
     pub fn size(&self)->[u32;2]{[WIDTH,self.surface_height]}
     fn reconcile(&mut self,cards:Vec<Card>,now:Instant){
@@ -206,22 +209,19 @@ impl View{
             let opacity=a.alpha.sample(self.now).0;
             if opacity<=0.0{continue;}
             let mut group=LayerNode{transform:Transform{opacity,..Default::default()},..Default::default()};
-            // A broad faint penumbra plus a small contact shadow. The padding
-            // leaves both shadows room before the layer-surface boundary.
-            for (offset,softness,alpha) in [(2.0,28.0,0.045),(0.5,7.0,0.011)]{
-                let mut shadow=panel(Rect([x,y+offset,w,h]),RADIUS,[0.0,0.0,0.0,alpha]);shadow.shadow_softness=softness;
-                group.children.push(LayerNode{panel:Some(shadow),..Default::default()});
-            }
+            // Nearly invisible single soft shadow; the rim defines the edge.
+            let mut shadow=panel(Rect([x,y+1.0,w,h]),RADIUS,[0.0,0.0,0.0,0.018]);shadow.shadow_softness=28.0;
+            group.children.push(LayerNode{panel:Some(shadow),..Default::default()});
             let mut bg=panel(r,RADIUS,[0.98,0.98,0.985,if backdrop&&!self.opaque{0.81}else{0.98}]);
-            bg.outline=[1.0,1.0,1.0,0.50];bg.outline_width=0.8;
+            bg.outline=self.outline;bg.outline_width=self.outline_width;
             let mut card=LayerNode{panel:Some(bg),mask_to_panel:true,..Default::default()};
             let icon=if c.icon.starts_with('/') {c.icon.clone()}else{format!("mixer-app:{}\n{}",c.icon,c.app)};
-            card.children.push(LayerNode{icon:Some(SceneIcon{name:icon,rect:Rect([x+12.0,y+12.0,42.0,42.0]),opacity:1.0}),..Default::default()});
+            card.children.push(LayerNode{icon:Some(SceneIcon{name:icon,rect:icon_rect(r),opacity:1.0}),..Default::default()});
             let tx=x+66.0;let tw=w-82.0;
-            card.children.push(text(Rect([tx,y+8.0,tw-45.0,15.0]),&c.app,10.5,SECONDARY,1));
-            card.children.push(text(Rect([tx,y+23.0,tw-12.0,18.0]),if c.title.is_empty(){&c.app}else{&c.title},14.0,FG,1));
-            let bh=h-46.0-if c.actions.is_empty(){10.0}else{39.0};
-            if !c.body.is_empty(){card.children.push(text(Rect([tx,y+42.0,tw,bh.max(16.0)]),&c.body,12.5,FG,0));}
+            card.children.push(text(Rect([tx,y+7.0,tw-45.0,17.0]),&c.app,13.0,FG,BOLD_LEFT));
+            card.children.push(text(Rect([tx,y+22.0,tw-12.0,17.0]),&c.title,13.0,FG,1));
+            let bh=h-39.0-if c.actions.is_empty(){8.0}else{37.0};
+            if !c.body.is_empty(){card.children.push(text(Rect([tx,y+39.0,tw,bh.max(15.0)]),&c.body,12.5,FG,COMPACT_WRAP));}
             let close=close_rect(r);
             let hover=a.hover.sample(self.now).0;
             card.children.push(LayerNode{panel:Some(panel(close,10.0,[0.0,0.0,0.0,0.04+0.07*hover])),..Default::default()});
@@ -241,6 +241,7 @@ fn stack_height<'a>(cards:impl Iterator<Item=&'a Card>)->u32{
     for card in cards{total+=height(card);count+=1;}
     (total+GAP*(count as f32-1.0).max(0.0)).ceil() as u32
 }
+fn icon_rect(r:Rect)->Rect{let [x,y,_,h]=r.0;Rect([x+12.0,y+(h-42.0)*0.5,42.0,42.0])}
 fn close_rect(r:Rect)->Rect{let [x,y,w,_]=r.0;Rect([x+w-32.0,y+8.0,20.0,20.0])}
 fn action_rects(r:Rect,n:usize)->Vec<Rect>{
     if n==0{return Vec::new();}
@@ -254,6 +255,18 @@ fn text(r:Rect,s:&str,size:f32,color:[u8;4],align:u8)->LayerNode{LayerNode{label
     use super::*;
     #[test]fn snapshot_roundtrip(){let s=parse("1|7\t446973636f7264\t\t4869\t68656c6c6f\t1\t4f70656e\n").unwrap();assert!(s.sound);assert_eq!(s.cards[0].app,"Discord");assert_eq!(s.cards[0].actions,vec!["Open"]);assert!(parse("0|1\tZZ\t\t\t\t0").is_none());}
     fn example(id:u32)->Card{Card{id,app:"App".into(),icon:String::new(),title:"Title".into(),body:"Body".into(),default:true,actions:Vec::new()}}
+    #[test]fn icon_center_matches_card_with_or_without_actions(){
+        let mut c=example(1);
+        for body in ["","Short message","A longer message that should wrap over two lines in the notification"]{
+            c.body=body.into();
+            for actions in [false,true]{
+                c.actions=if actions{vec!["Open".into()]}else{Vec::new()};
+                let r=Rect([PAD,32.0,CARD_W,height(&c)]);
+                let i=icon_rect(r).0;
+                assert_eq!(i[1]+i[3]*0.5,r.0[1]+r.0[3]*0.5);
+            }
+        }
+    }
     #[test]fn stack_regions_do_not_overlap(){
         let now=Instant::now();let a=AnimatedCard::new(example(1),PAD,now,false);
         let b=AnimatedCard::new(example(2),PAD+height(&a.card)+GAP,now,false);
