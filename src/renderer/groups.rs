@@ -228,7 +228,7 @@ impl GroupRenderer {
                 let [sx,sy]=context.raster_scale();
                 // 24 texel Gaussian support on each axis plus lens displacement.
                 // All samples consumed by the final pass lie inside this copy.
-                let lens_pad=(12.0*sx.max(sy)).ceil() as u32+3;
+                let lens_pad=(20.0*sx.max(sy)).ceil() as u32+3;
                 let pad=lens_pad+52;
                 let [left,top,cw,ch]=glass_copy_rect([x,y,w,h],context.buffer,pad);
                 let origin=wgpu::Origin3d{x:left,y:top,z:0};

@@ -164,6 +164,10 @@ impl Config {
     pub fn vertical_anchor(&self)->f32 {self.launcher.position_percent.map(|v|v.clamp(20,60) as f32/100.0).unwrap_or(VERTICAL_ANCHOR)}
     pub fn position_percent(&self)->u32 {(self.vertical_anchor()*100.0).round() as u32}
 
+    /// Preserve the original 82% default, and migrate the old Tinted preset.
+    pub fn liquid_glass_level(&self)->u32{
+        self.glass.liquid_glass_level.unwrap_or(if self.glass.liquid_glass_tinted{100}else{75}).min(100)
+    }
     pub fn glass_params(&self) -> GlassParams {
         let mut params=self.theme.apply(GlassParams {
             palette: Palette::LIGHT,
@@ -187,10 +191,13 @@ impl Config {
             corner_smoothing_card: self.glass.corner_smoothing_card,
             corner_smoothing_small: self.glass.corner_smoothing_small,
         });
-        if let Some(level)=self.glass.liquid_glass_level{params.base_alpha=0.82+0.12*(level.min(100) as f32/100.0);}
-        else if self.glass.liquid_glass_tinted{params.base_alpha=params.base_alpha.max(0.94);}
+        let density=self.liquid_glass_level() as f32/100.0;
+        // A wide, visible material range rather than the old 12-point change.
+        params.base_alpha=if self.glass.liquid_glass_level.is_none()&&!self.glass.liquid_glass_tinted{0.82}
+            else if density>=1.0{0.94}else{0.46+0.48*density};
+        params.highlight_strength=0.22-0.14*density;
         if let Some(value)=self.glass.launcher_opacity{params.base_alpha=value.clamp(35,100) as f32/100.0;}
-        if self.glass.reduce_transparency{params.base_alpha=1.0;}
+        if self.glass.reduce_transparency{params.base_alpha=1.0;params.highlight_strength=0.0;}
         params
     }
 }
@@ -452,6 +459,15 @@ mod notification_tests{
         let config:Config=toml::from_str(&text).unwrap();
         assert_eq!(config.glass.liquid_glass_level,Some(50));
         assert_eq!(config.glass.launcher_opacity,None);
-        assert!((config.glass_params().base_alpha-0.88).abs()<0.00001);
+        assert!((config.glass_params().base_alpha-0.70).abs()<0.00001);
+        let clear:Config=toml::from_str(&liquid_glass_level_text("",0).unwrap()).unwrap();
+        let tinted:Config=toml::from_str(&liquid_glass_level_text("",100).unwrap()).unwrap();
+        let a=clear.glass_params();let b=tinted.glass_params();
+        assert_eq!(a.base_alpha,0.46);assert_eq!(b.base_alpha,0.94);
+        assert!(a.highlight_strength>b.highlight_strength);
+        let reduced:Config=toml::from_str("[glass]\nliquid_glass_level=0\nreduce_transparency=true\n").unwrap();
+        assert_eq!(reduced.glass_params().base_alpha,1.0);
+        assert_eq!(reduced.glass_params().highlight_strength,0.0);
+        assert_eq!(Config::default().liquid_glass_level(),75);
     }
 }

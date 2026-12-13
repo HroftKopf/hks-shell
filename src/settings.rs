@@ -326,9 +326,9 @@ fn notification_view(c:Rect)->Rect{let [x,y,w,h]=c.0;Rect([x,y+100.0,w,(h-100.0)
 fn notification_picker_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
 fn notification_action(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
 fn glass_preview_rect(c:Rect)->Rect{
-    let [x,y,w,_]=group_rect(c,219.0,4).0;
-    let width=(w*0.64).min(290.0).max(100.0);
-    Rect([x+w-12.0-width,y+8.0,width,86.0])
+    let [x,y,w,_]=group_rect(c,219.0,5).0;
+    let width=(w*0.69).min(340.0).max(100.0);
+    Rect([x+w-12.0-width,y+8.0,width,112.0])
 }
 fn glass_density_rect(c:Rect)->Rect{
     let [x,y,w,h]=glass_preview_rect(c).0;
@@ -338,29 +338,28 @@ fn glass_density_at(c:Rect,p:[f64;2])->u32{
     let [x,_,w,_]=glass_density_rect(c).0;
     (((p[0] as f32-x)/w).clamp(0.0,1.0)*100.0).round() as u32
 }
-fn glass_material_preview(c:Rect,level:u32,path:Option<&std::path::Path>)->LayerNode{
+// An optical test scene, not a flat wallpaper thumbnail. Wide alternating
+// stripes remain visible after frosting and cross both edges of the lens.
+// Use the actual Settings glass pipeline, including its backdrop sampling.
+fn glass_material_preview(c:Rect,level:u32)->LayerNode{
     let r=glass_preview_rect(c);let [x,y,w,h]=r.0;
-    let mut bg=plate(r,8.0,[0.39,0.59,0.77,1.0]);bg.transition=0.0;
+    let mut bg=plate(r,8.0,[0.09,0.20,0.40,1.0]);bg.transition=0.0;
     let mut art=LayerNode{panel:Some(bg),mask_to_panel:true,..Default::default()};
-    if let Some(path)=path.and_then(|p|p.to_str()){
-        art.children.push(LayerNode{icon:Some(SceneIcon{name:format!("wallpaper-photo:{path}"),rect:r,opacity:1.0}),..Default::default()});
-    }else{
-        // Built-in neutral illustration; no screenshot or network asset.
-        for (i,color) in [[0.38,0.57,0.76,1.0],[0.69,0.78,0.82,1.0],[0.29,0.43,0.37,1.0],[0.46,0.59,0.44,1.0]].into_iter().enumerate(){
-            let shape=Rect([x+w*(i as f32*0.23)-w*0.08,y+h*(0.14+i as f32*0.15),w*0.64,h*0.85]);
-            art.children.push(LayerNode{panel:Some(plate(shape,16.0,color)),..Default::default()});
-        }
+    let colors=[[0.09,0.32,0.64,1.0],[0.20,0.73,0.85,1.0],[0.92,0.71,0.26,1.0],[0.71,0.27,0.51,1.0],[0.13,0.48,0.52,1.0]];
+    // Alternating colored bands and dark narrow registration lines.
+    for i in 0..10{
+        let xx=x+w*i as f32/10.0;let ww=w/10.0;
+        art.children.push(LayerNode{panel:Some(plate(Rect([xx,y,ww+0.5,h]),0.0,colors[i%colors.len()])),..Default::default()});
+        art.children.push(LayerNode{panel:Some(plate(Rect([xx,y,3.0,h]),0.0,[0.04,0.08,0.16,1.0])),..Default::default()});
     }
-    let size=(w*0.19).min(32.0);
-    let nav=Rect([x+8.0,y+8.0,size*1.6,24.0]);
-    art.children.extend(nav_surface(nav,level));
-    art.children.push(row_label(nav.0,"‹   ›",13.0,FG,2));
-    let search=Rect([x+size*1.6+15.0,y+8.0,(w-size*1.6-23.0).max(1.0),24.0]);
-    art.children.extend(search_glass_surface(search,false,level));
-    art.children.push(row_label(search.0,"⌕  Search",12.0,FG,2));
-    let card=Rect([x+w*0.17,y+h*0.58,w*0.66,26.0]);
-    art.children.extend(glass_control(card,false,level));
-    art.children.push(row_label(card.0,"Liquid Glass",12.0,FG,2));
+    for i in 1..4{
+        art.children.push(LayerNode{panel:Some(plate(Rect([x,y+h*i as f32/4.0-1.5,w,3.0]),0.0,[0.98,0.94,0.82,1.0])),..Default::default()});
+    }
+    // A lens covers only the middle, so the straight reference lines
+    // above/below and beside it reveal the displacement at its contour.
+    let lens=Rect([x+w*0.10,y+h*0.23,w*0.80,h*0.54]);
+    art.children.extend(glass_control(lens,false,level));
+    art.children.push(row_label(lens.0,"Liquid Glass",14.0,[255;4],2));
     art
 }
 fn theme_choice_rect(c:Rect,dark:bool)->Rect{
@@ -476,7 +475,6 @@ impl Settings {
         self.notification_scroll=0.0;self.notification_tab=0;self.notification_app=None;self.notification_tab_visual=0.0;self.notification_tab_motion=None;self.notification_menu=Default::default();self.notification_app_motion.clear();self.notification_query.clear();self.notification_search_focused=false;
         if page==Page::Notifications{self.notification_index.refresh(true);}
         if page==Page::Wallpaper{self.wallpaper.refresh();self.wallpaper_scroll=0.0;}
-        if page==Page::Appearance{self.wallpaper.refresh();}
         if page==Page::Sound{if self.audio.is_none(){self.audio=Some(crate::audio::Audio::new());}}
         else if let Some(audio)=self.audio.as_mut(){if audio.measuring{audio.stop_meter();}}
         self.sound_scroll=0.0;self.sound_input=false;self.tab_visual=0.0;self.tab_motion=None;self.expanded_apps.clear();self.mixer_motion.clear();self.sound_drag=None;self.alert_animation=Default::default();self.last_level=0;self.peak_level=0;self.peak_until=None;self.drag_device=None;self.drag_sent=None;self.toggle_visual=None;self.sound_tick=None;
@@ -509,7 +507,7 @@ impl Settings {
         true
     }
     fn material_level(&self)->u32{
-        self.glass_drag.map(|(v,_)|v).unwrap_or_else(||self.config.glass.liquid_glass_level.unwrap_or(if self.config.glass.liquid_glass_tinted{100}else{0}).min(100))
+        self.glass_drag.map(|(v,_)|v).unwrap_or_else(||self.config.liquid_glass_level())
     }
     fn save_glass_level(&mut self,value:u32){
         match crate::config::set_liquid_glass_level(value){
@@ -1480,22 +1478,24 @@ impl Settings {
                 let mut panel=plate(r,9.0,GROUP_FILL);panel.transition=0.0;
                 content.children.push(label([group_x+4.0,y+59.0,group_w-8.0,22.0],"Appearance",13.0,FG));
                 content.children.push(LayerNode{panel:Some(panel),..Default::default()});
-                let material=group_rect(l.content,219.0,4);
+                let material=group_rect(l.content,219.0,5);
                 let [mx,my,mw,mh]=material.0;
                 let mut surface=plate(material,9.0,GROUP_FILL);surface.transition=0.0;
                 content.children.push(LayerNode{panel:Some(surface),..Default::default()});
                 let level=self.material_level();
                 let preview=glass_preview_rect(l.content);
                 content.children.push(label([mx+12.0,my+9.0,(preview.0[0]-mx-18.0).max(1.0),24.0],"Liquid Glass",13.0,FG));
-                let path=self.wallpaper.current.as_ref().and_then(|p|self.wallpaper.preview(p));
-                content.children.push(glass_material_preview(l.content,level,path));
+                content.children.push(glass_material_preview(l.content,level));
                 let slider=glass_density_rect(l.content);let [sx,sy,sw,sh]=slider.0;
                 // Neutral slider like macOS; white thumb, no blue progress fill.
                 content.children.push(LayerNode{panel:Some(plate(Rect([sx,sy+sh*0.5-2.0,sw,4.0]),2.0,[0.78,0.79,0.81,1.0])),..Default::default()});
                 content.children.push(LayerNode{panel:Some(plate(Rect([sx+sw*level as f32/100.0-7.0,sy+sh*0.5-7.0,14.0,14.0]),7.0,crate::renderer::theme::CONTROL_THUMB)),..Default::default()});
                 content.children.push(row_label([preview.0[0],sy+sh-2.0,sw*0.5+19.0,19.0],"Clear",11.0,SECONDARY,1));
                 content.children.push(row_label([sx+sw*0.5,sy+sh-2.0,sw*0.5+19.0,19.0],"Tinted",11.0,SECONDARY,3));
-                if let Some(status)=self.status.as_deref().or(self.system_theme_status.as_deref()){
+                let status=self.status.as_deref().or(if self.config.glass.reduce_transparency{
+                    Some("Reduce transparency is enabled in Launcher; the launcher stays opaque.")
+                }else{None}).or(self.system_theme_status.as_deref());
+                if let Some(status)=status{
                     content.children.push(label([mx+4.0,my+mh+8.0,mw-8.0,38.0],status,12.0,SECONDARY));
                 }
             }

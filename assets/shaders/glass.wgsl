@@ -365,6 +365,25 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Backdrop blur is supplied by the same compositor region protocol.
     var rgb=u.tint;
     var a=clamp(u.base_alpha,0.0,1.0);
+    // Material lighting is driven by the same live Appearance slider.
+    // This is analytic edge optics; the actual background is composited
+    // by Wayland and is not available as a texture in this shader.
+    let material_strength=clamp(u.highlight_strength,0.0,0.35);
+    let logical_grad=grad*raster_scale*vec2<f32>(csx,csy);
+    let normal=logical_grad/max(length(logical_grad),0.00001);
+    let depth=max(-dist,0.0);
+    let lit=max(dot(normal,vec2<f32>(-0.60,-0.80)),0.0);
+    let unlit=max(dot(normal,vec2<f32>(0.60,0.80)),0.0);
+    let rim=exp(-depth*depth/2.5);
+    let bevel=exp(-depth*depth/20.0);
+    let luminance=dot(u.tint,vec3<f32>(0.2126,0.7152,0.0722));
+    let dark=1.0-smoothstep(0.25,0.85,luminance);
+    let reflection=clamp(material_strength*(rim*(0.16+0.84*lit)+0.30*bevel*lit)*(0.60+0.40*dark),0.0,1.0);
+    let shading=material_strength*unlit*(0.24*rim+0.16*bevel);
+    rgb*=1.0-shading;
+    let next_alpha=reflection+a*(1.0-reflection);
+    rgb=(vec3<f32>(reflection)+rgb*a*(1.0-reflection))/max(next_alpha,0.00001);
+    a=next_alpha;
     let edge_rgb = rgb;
     let edge_alpha = a;
     // Clip only at the search divider here. The final inner silhouette

@@ -102,8 +102,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Replace the covered pixels instead of blending a second copy of them.
     let scale = max(u.raster.w, 0.001);
     let depth = max(-d / scale, 0.0);
-    let lens = exp(-depth * depth / 28.0) * smoothstep(0.0, 1.0, depth);
-    let displacement = normal * (4.0 * scale * u.raster.z * lens) * u.raster.xy / dims;
+    let lens = exp(-depth * depth / 45.0) * smoothstep(0.0, 1.0, depth);
+    let displacement = normal * (9.0 * scale * u.raster.z * lens) * u.raster.xy / dims;
     let sample_uv = uv + displacement;
     // The horizontal pass has already convolved the original image.
     // Convolve the vertical axis at the refracted position, not a grid
