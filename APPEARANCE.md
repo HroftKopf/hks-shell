@@ -8,4 +8,4 @@ Launcher-specific controls now live in Settings → Launcher. Launcher opacity i
 
 Existing image artwork is not inverted. Automatic scheduled theme switching is not implemented.
 
-Appearance presents fixed light and dark miniature previews. Both use the same system theme action. Settings uses one rounded window with an opaque sidebar, a 90% opaque content backing, and no sidebar divider or edge shadow. Controls remain fully opaque; the Wayland surface no longer advertises a fully opaque interior.
+Appearance presents fixed light and dark miniature previews. Both use the same system theme action. Settings uses one rounded window with a 90% opaque sidebar backing, a fully opaque content backing, and no sidebar divider or edge shadow. Controls remain fully opaque; the Wayland surface no longer advertises a fully opaque interior.

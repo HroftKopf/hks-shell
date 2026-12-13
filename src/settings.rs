@@ -18,7 +18,7 @@ const MUTED:[u8;4]=[150,150,155,255];
 const ACCENT:[f32;4]=[44.0/255.0,111.0/255.0,225.0/255.0,1.0];
 const ACCENT_TEXT:[u8;4]=[0,92,190,255];
 const WINDOW_FILL:[f32;4]=[250.0/255.0,250.0/255.0,250.0/255.0,1.0];
-const CONTENT_OPACITY:f32=0.90;
+const SIDEBAR_OPACITY:f32=0.90;
 const SIDEBAR_FILL:[f32;4]=[237.0/255.0,237.0/255.0,238.0/255.0,1.0];
 const GROUP_FILL:[f32;4]=[246.0/255.0,246.0/255.0,247.0/255.0,1.0];
 const ROW_H:f32=36.0;
@@ -1369,21 +1369,23 @@ impl Settings {
                 content.children.push(label([group_x+4.0,y+66.0,group_w-8.0,30.0],message,14.0,SECONDARY));
             }
         }
-        // One outer contour; the opaque sidebar covers the translucent backing.
-        // No separator or edge shadow between the two areas.
-        let mut background=plate(Rect([0.0,0.0,size[0] as f32,size[1] as f32]),CORNER_RADIUS,WINDOW_FILL);
+        // A transparent outer mask clips two adjacent, non-overlapping
+        // backings. An opaque full-window plate behind the sidebar would
+        // prevent its alpha from revealing the desktop.
+        let mut background=plate(Rect([0.0,0.0,size[0] as f32,size[1] as f32]),CORNER_RADIUS,[0.0;4]);
         background.transition=0.0;
         let mut root=LayerNode{panel:Some(background),mask_to_panel:true,..Default::default()};
-        root.children.extend([content,sidebar]);
+        let mut right=plate(content_backing(size,l.sidebar),0.0,WINDOW_FILL);right.transition=0.0;
+        root.children.extend([LayerNode{panel:Some(right),..Default::default()},content,sidebar]);
         if let Some(e)=self.wallpaper.editor.as_ref(){root.children.push(self.crop_scene(size,e));}
         // Transform every interactive subtree together; the outer window
         // contour stays in unscaled compositor logical coordinates.
         for child in &mut root.children{child.transform.scale=UI_SCALE;}
         let dark=self.config.theme.is_dark();
         if dark{crate::renderer::theme::dark_settings_scene(&mut root);}
-        // Apply alpha after semantic palette conversion, only to the base
-        // panel. The subtree opacity stays one, preserving text and widgets.
-        if let Some(bg)=root.panel.as_mut(){bg.fill[3]=CONTENT_OPACITY;}
+        // Set only the sidebar backing alpha after palette conversion.
+        // Keep sidebar labels, icons, controls and right pane fully opaque.
+        if let Some(bg)=root.children[2].panel.as_mut(){bg.fill[3]=SIDEBAR_OPACITY;}
         if self.page==Page::Appearance&&self.wallpaper.editor.is_none(){
             for preview_dark in [false,true]{
                 let mut preview=theme_preview(l.content,preview_dark,dark==preview_dark,self.hover==Some(Hit::ThemeChoice(preview_dark)),dark);
@@ -2016,6 +2018,11 @@ fn sidebar_backing(rect:Rect)->Rect{
     let [x,y,w,h]=rect.0;
     Rect([0.0,0.0,x+w,h+2.0*y])
 }
+fn content_backing(size:[u32;2],side:Rect)->Rect{
+    let right=sidebar_backing(side).0[2];
+    let [w,h]=size.map(|v|v as f32/UI_SCALE);
+    Rect([right,0.0,(w-right).max(0.0),h])
+}
 fn sidebar_surface(rect:Rect)->LayerNode{
     let mut p=plate(sidebar_backing(rect),0.0,SIDEBAR_FILL);
     p.transition=0.0;
@@ -2157,22 +2164,29 @@ mod tests{
         let gap_x=(l.sidebar.0[0]+l.sidebar.0[2]+l.content.0[0])*0.5;
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
-    #[test]fn translucent_content_and_opaque_sidebar_have_no_divider(){
+    #[test]fn translucent_sidebar_and_opaque_content_have_no_divider(){
         let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
-        assert_eq!(bg.fill,[WINDOW_FILL[0],WINDOW_FILL[1],WINDOW_FILL[2],CONTENT_OPACITY]);
+        assert_eq!(bg.fill,[0.0;4]);
+        assert!(root.mask_to_panel);
         assert_eq!(bg.transition,0.0);
-        let sidebar=root.children[1].panel.unwrap();
-        assert_eq!(sidebar.fill,SIDEBAR_FILL);
+        let right=root.children[0].panel.unwrap();
+        assert_eq!(right.fill,WINDOW_FILL);
+        let sidebar=root.children[2].panel.unwrap();
+        assert_eq!(sidebar.fill,[SIDEBAR_FILL[0],SIDEBAR_FILL[1],SIDEBAR_FILL[2],SIDEBAR_OPACITY]);
+        assert_eq!(right.rect[0],sidebar.rect[0]+sidebar.rect[2]);
+        assert_eq!(right.rect,content_backing(INITIAL,layout(INITIAL).unwrap().sidebar).0);
         assert_eq!(sidebar.outline_width,0.0);
         assert_eq!(sidebar.radius,0.0);
         assert_eq!(sidebar.rect,sidebar_backing(layout(INITIAL).unwrap().sidebar).0);
         assert_eq!(sidebar.rect[0],0.0);
         assert_eq!(sidebar.rect[1],0.0);
-        assert_eq!(root.children[1].transform.scale,UI_SCALE);
-        assert_eq!(root.children.len(),2);
-        assert!(root.children[0].panel.is_none());
+        assert_eq!(root.children[2].transform.scale,UI_SCALE);
+        assert_eq!(root.children[0].transform.scale,UI_SCALE);
+        assert_eq!(root.children[2].transform.opacity,1.0);
+        assert_eq!(root.children.len(),3);
+        assert!(root.children[1].panel.is_none());
         assert_eq!(root.transform.opacity,1.0);
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
