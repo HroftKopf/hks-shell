@@ -108,8 +108,8 @@ impl View{
         let prefs=crate::config::Config::load();
         let surface_height=stack_height(first.cards.iter());
         let material=prefs.glass_params();
-        // Black at the equivalent contrast of the launcher's neutral gray rim.
-        let outline=[0.0,0.0,0.0,material.outline_opacity*(1.0-material.outline_rgb[0])];
+        // Keep the launcher rim width, but use half its equivalent black contrast.
+        let outline=[0.0,0.0,0.0,0.5*material.outline_opacity*(1.0-material.outline_rgb[0])];
         // Start animation only after the GPU/window is ready, not during cold startup.
         Some(Self{rx,cards:Vec::new(),initial:Some(first.cards),disconnected:false,now:Instant::now(),
             was_animating:false,surface_height,reduced:prefs.notifications.reduce_motion,

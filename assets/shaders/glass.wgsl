@@ -483,16 +483,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let in_gap=gap>0.0 && abs(content_y-u.misc.x)<gap*0.5;
         let shift=select(0.0,gap,after);
         let row = floor((content_y - 61.0 - shift) / 53.0);
-        // Built-in applications supply a full-size SVG with its own backing.
+        // Built-in applications use a full-size foreground glyph and a dark
+        // backing, but share the same analytic tile contour as desktop apps.
         // The row mask follows the same unscrolled row index as the glyph.
         var own_tile = false;
         if (row >= 0.0 && row < 256.0) {
             let idx = u32(row);
             own_tile = (u.own_icon_tiles[idx / 128u][(idx / 32u) % 4u] & (1u << (idx % 32u))) != 0u;
         }
-        // No standard backing in the section gap, on the calculator or
-        // behind a self-contained built-in application icon.
-        if (!own_tile && !in_gap && row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
+        // No backing in the section gap or on the calculator.
+        if (!in_gap && row >= 0.0 && row < u.row_count && !(u.misc.y > 0.5 && row < 0.5)) {
             let row_top = 61.0 + row * 53.0 + shift - u.scroll_offset;
             let tile_center = vec2<f32>(37.0, row_top + 26.5);
             // Identical icon tile size for normal and selected rows.
@@ -512,7 +512,12 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let srgb=rgb*a*(1.0-shadow);
             let ta=tile_cov*fade;
             a=ta+sa*(1.0-ta);
-            rgb=(u.palette[4].rgb*ta+srgb*(1.0-ta))/max(a,0.00001);
+            // Match the Settings artwork's original dark gradient without
+            // baking a different corner radius into the SVG.
+            let tile_t=clamp((p.y-tile_center.y+17.0)/34.0,0.0,1.0);
+            let dark_tile=mix(vec3<f32>(32.0,34.0,37.0),vec3<f32>(6.0,7.0,8.0),tile_t)/255.0;
+            let tile_rgb=select(u.palette[4].rgb,dark_tile,own_tile);
+            rgb=(tile_rgb*ta+srgb*(1.0-ta))/max(a,0.00001);
         }
     }
 
