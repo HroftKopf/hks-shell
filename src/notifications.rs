@@ -5,8 +5,8 @@ use std::{io::{BufRead,Write},process::{Child,Command,Stdio},sync::mpsc::{self,R
 const CARD_W:f32=360.0;
 const RADIUS:f32=18.0;
 const GAP:f32=8.0;
-const PAD:f32=26.0;
-pub const WIDTH:u32=412;
+const PAD:f32=32.0;
+pub const WIDTH:u32=424;
 const ENTER_MS:u64=180;
 const EXIT_MS:u64=120;
 const REFLOW_MS:u64=160;
@@ -208,7 +208,7 @@ impl View{
             let mut group=LayerNode{transform:Transform{opacity,..Default::default()},..Default::default()};
             // A broad faint penumbra plus a small contact shadow. The padding
             // leaves both shadows room before the layer-surface boundary.
-            for (offset,softness,alpha) in [(3.0,14.0,0.09),(0.5,3.5,0.022)]{
+            for (offset,softness,alpha) in [(2.0,28.0,0.045),(0.5,7.0,0.011)]{
                 let mut shadow=panel(Rect([x,y+offset,w,h]),RADIUS,[0.0,0.0,0.0,alpha]);shadow.shadow_softness=softness;
                 group.children.push(LayerNode{panel:Some(shadow),..Default::default()});
             }
