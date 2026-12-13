@@ -32,34 +32,36 @@ fn parse_devices(text:&str,input:bool)->Vec<Device>{
     }
     finish(&mut d,&mut list);list
 }
+// Internal effects and output probes never belong to the application mixer.
+const INTERNAL_SOUND_PROPERTY:&str="hks-shell.internal-sound";
+const ALERT_STREAM:&str="hks-shell.alert-preview";
+const CHANNEL_TEST_STREAM:&str="hks-shell.channel-test";
 // Stream names are numeric Pulse sink-input IDs, not device names.
 fn parse_streams(text:&str)->Vec<Device>{
     let mut list=Vec::new();let mut d=Device::default();
-    let mut app=String::new();let mut media=String::new();let mut role=String::new();
-    fn finish(list:&mut Vec<Device>,d:&mut Device,app:&mut String,media:&mut String,role:&mut String){
-        // Notification sounds have their own volume control, not an app mixer row.
-        let notification=role.eq_ignore_ascii_case("event")||role.eq_ignore_ascii_case("notification")||media=="hks-shell.alert-preview";
+    let mut app=String::new();let mut media=String::new();let mut role=String::new();let mut event=false;let mut internal=false;
+    fn finish(list:&mut Vec<Device>,d:&mut Device,app:&mut String,media:&mut String,role:&mut String,event:&mut bool,internal:&mut bool){
+        // Use stream metadata, not a blanket filter of the application or pacat binary.
+        let notification=*event||*internal||role.eq_ignore_ascii_case("event")||role.eq_ignore_ascii_case("notification")||role.eq_ignore_ascii_case("system")||app.eq_ignore_ascii_case("System Sounds")||app.eq_ignore_ascii_case("System Notifications")||matches!(media.as_str(),ALERT_STREAM|CHANNEL_TEST_STREAM);
         if !d.name.is_empty()&&!notification{
             d.description=if !app.is_empty(){std::mem::take(app)}else if !media.is_empty(){media.clone()}else{format!("Audio stream {}",d.name)};
             d.media_name=media.clone();
             list.push(std::mem::take(d));
         }else{*d=Device::default();}
-        app.clear();media.clear();role.clear();
+        app.clear();media.clear();role.clear();*event=false;*internal=false;
     }
     for line in text.lines(){
         let t=line.trim();
-        if let Some(id)=t.strip_prefix("Sink Input #"){finish(&mut list,&mut d,&mut app,&mut media,&mut role);if id.parse::<u32>().is_ok(){d.name=id.into();}}
+        if let Some(id)=t.strip_prefix("Sink Input #"){finish(&mut list,&mut d,&mut app,&mut media,&mut role,&mut event,&mut internal);if id.parse::<u32>().is_ok(){d.name=id.into();}}
         else if let Some(v)=t.strip_prefix("Mute: "){d.muted=v=="yes";}
         else if let Some(v)=t.strip_prefix("Volume: "){d.channels=v.split(',').filter_map(|s|{let (name,value)=s.trim().split_once(':')?;Some((name.into(),value.split_whitespace().next()?.parse().ok()?))}).collect();}
         else if let Some(v)=t.strip_prefix("application.name = "){app=v.trim_matches('"').into();}
         else if let Some(v)=t.strip_prefix("media.name = "){media=v.trim_matches('"').into();}
         else if let Some(v)=t.strip_prefix("media.role = "){role=v.trim_matches('"').into();}
-        else if let Some(v)=t.strip_prefix("application.id = "){d.app_id=v.trim_matches('"').into();}
-        else if let Some(v)=t.strip_prefix("application.process.binary = "){d.app_binary=v.trim_matches('"').into();}
-        else if let Some(v)=t.strip_prefix("application.process.id = "){d.app_pid=v.trim_matches('"').into();}
-        else if let Some(v)=t.strip_prefix("application.icon_name = "){d.app_icon=v.trim_matches('"').into();}
+        else if let Some(v)=t.strip_prefix("event.id = "){event=!v.trim_matches('"').is_empty();}
+        else if let Some((key,value))=t.split_once(" = "){if key==INTERNAL_SOUND_PROPERTY{internal=value.trim_matches('"')=="1";}else if key=="module-stream-restore.id"&&value.trim_matches('"')=="sink-input-by-media-role:event"{event=true;}else if key=="application.id"{d.app_id=value.trim_matches('"').into();}else if key=="application.process.binary"{d.app_binary=value.trim_matches('"').into();}else if key=="application.process.id"{d.app_pid=value.trim_matches('"').into();}else if key=="application.icon_name"{d.app_icon=value.trim_matches('"').into();}}
     }
-    finish(&mut list,&mut d,&mut app,&mut media,&mut role);
+    finish(&mut list,&mut d,&mut app,&mut media,&mut role,&mut event,&mut internal);
     list.sort_by_key(|d|d.name.parse::<u32>().unwrap_or(0));list
 }
 #[derive(Clone,Debug)]
@@ -364,7 +366,7 @@ impl Audio{
 // A short, quiet stereo probe, routed explicitly to the selected sink.
  // It does not alter system volume, mute or balance.
 fn play_channel(name:String,right:bool)->Result<(),String>{
-    let mut child=Command::new("timeout").args(["--kill-after=1s","2s","pacat","--playback","--raw","--format=s16le","--rate=22050","--channels=2","--channel-map=front-left,front-right","--volume=32768","--device",&name])
+    let mut child=Command::new("timeout").args(["--kill-after=1s","2s","pacat","--playback","--raw","--format=s16le","--rate=22050","--channels=2","--channel-map=front-left,front-right","--volume=32768","--stream-name",CHANNEL_TEST_STREAM,"--property",&format!("{INTERNAL_SOUND_PROPERTY}=1"),"--device",&name])
         .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
     std::thread::spawn(move||{
         if let Some(mut stdin)=child.stdin.take(){
@@ -387,7 +389,7 @@ pub fn play(prefs:&crate::config::Sound){
     let frequency=match prefs.alert_sound.as_str(){"glass"=>880.0,"pop"=>420.0,_=>660.0};
     let volume=prefs.alert_volume.min(100)*65536/100;
     std::thread::spawn(move||{
-        let Ok(mut child)=Command::new("timeout").args(["2s","pacat","--playback","--raw","--format=s16le","--rate=22050","--channels=1","--stream-name=hks-shell.alert-preview",&format!("--volume={volume}")]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()else{return;};
+        let Ok(mut child)=Command::new("timeout").args(["2s","pacat","--playback","--raw","--format=s16le","--rate=22050","--channels=1","--stream-name",ALERT_STREAM,"--property",&format!("{INTERNAL_SOUND_PROPERTY}=1"),&format!("--volume={volume}")]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()else{return;};
         if let Some(mut stdin)=child.stdin.take(){let mut data=Vec::with_capacity(4000);for i in 0..2205{let t=i as f32/22050.0;let env=(1.0-t/0.1).max(0.0).powi(2);let sample=((t*frequency*std::f32::consts::TAU).sin()*env*5000.0) as i16;data.extend(sample.to_le_bytes());}let _=stdin.write_all(&data);}
         let _=child.wait();
     });
@@ -457,11 +459,20 @@ mod notification_mixer_tests{
             "Sink Input #3\n media.role = \"Notification\"\n application.name = \"System Sounds\"\n",
             "Sink Input #4\n application.name = \"pacat\"\n media.name = \"hks-shell.alert-preview\"\n",
             "Sink Input #5\n application.name = \"pacat\"\n media.name = \"Other playback\"\n",
-            "Sink Input #6\n media.role = \"event\"\n"
+            "Sink Input #6\n media.role = \"event\"\n",
+            "Sink Input #7\n application.name = \"pacat\"\n hks-shell.internal-sound = \"1\"\n",
+            "Sink Input #8\n media.name = \"hks-shell.channel-test\"\n",
+            "Sink Input #9\n application.name = \"System Sounds\"\n",
+            "Sink Input #10\n event.id = \"message-new-instant\"\n",
+            "Sink Input #11\n module-stream-restore.id = \"sink-input-by-media-role:event\"\n",
+            "Sink Input #12\n application.name = \"Discord\"\n media.role = \"communication\"\n application.id = \"com.discordapp.Discord\"\n",
+            "Sink Input #13\n application.name = \"System Notifications\"\n",
+            "Sink Input #14\n media.role = \"system\"\n"
         ));
-        assert_eq!(streams.iter().map(|d|d.name.as_str()).collect::<Vec<_>>(),vec!["2","5"]);
+        assert_eq!(streams.iter().map(|d|d.name.as_str()).collect::<Vec<_>>(),vec!["2","5","12"]);
         let groups=group_streams(&streams);
-        assert_eq!(groups.len(),2);
+        assert_eq!(groups.len(),3);
         assert_eq!(groups.iter().find(|g|g.title=="Firefox").unwrap().members,vec![2]);
+        assert_eq!(streams[2].app_id,"com.discordapp.Discord");
     }
 }
