@@ -101,23 +101,21 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let lens = exp(-depth * depth / 28.0) * smoothstep(0.0, 1.0, depth);
     let displacement = normal * (7.0 * scale * u.raster.z * lens) * u.raster.xy / dims;
     let sample_uv = uv + displacement;
-    // Frost the already painted backdrop, not the glyphs rendered later.
-    // Normalized 5x5 binomial Gaussian approximation in logical pixels.
-    // The maximum sample excursion (9 px plus lens displacement) fits
-    // inside the existing padded local snapshot, including fractional DPI.
-    let delta = 4.5 * scale * u.raster.xy / dims;
-    let sharp = textureSampleLevel(backdrop, backdrop_sampler, sample_uv, 0.0);
-    let weights = array<f32,5>(1.0,4.0,6.0,4.0,1.0);
+    // Dense normalized Gaussian in physical texels. Adjacent taps are
+    // paired using bilinear sampling, so there are no gaps or duplicate glyph
+    // silhouettes. The 25-texel support stays within the copied margin.
+    if (coverage <= 0.0001) { return original; }
+    let offsets = array<f32,13>(0.000000000,1.487605845,-1.487605845,3.471106606,-3.471106606,5.454670261,-5.454670261,7.438332106,-7.438332106,9.422126590,-9.422126590,11.406087032,-11.406087032);
+    let weights = array<f32,13>(0.074231465,0.142496908,0.142496908,0.120952290,0.120952290,0.090046807,0.090046807,0.058798438,0.058798438,0.033674659,0.033674659,0.016915166,0.016915166);
     var soft = vec4<f32>(0.0);
-    for (var iy=0u; iy<5u; iy+=1u) {
-        for (var ix=0u; ix<5u; ix+=1u) {
-            let offset=vec2<f32>(f32(ix)-2.0,f32(iy)-2.0)*delta;
+    for (var iy=0u; iy<13u; iy+=1u) {
+        for (var ix=0u; ix<13u; ix+=1u) {
+            let offset=vec2<f32>(offsets[ix],offsets[iy])/dims;
             soft += textureSampleLevel(backdrop,backdrop_sampler,sample_uv+offset,0.0)
-                * (weights[ix]*weights[iy]/256.0);
+                * weights[ix]*weights[iy];
         }
     }
-    let tint = smoothstep(0.20,0.72,u.fill.a);
-    let bent = mix(sharp,soft,mix(0.96,1.0,tint));
+    let bent = soft;
     let behind = mix(original,bent,coverage);
     let material = vec4<f32>(rgb,alpha) * clamp(u.style.y,0.0,1.0);
     return material + behind * (1.0 - material.a);

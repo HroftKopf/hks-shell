@@ -1349,15 +1349,25 @@ impl Settings {
             categories.children.push(item);
         }
         if filtered_pages(&self.query).is_empty(){let [vx,vy,vw,_]=view.0;categories.children.push(label([vx+7.0,vy+6.0,vw-14.0,30.0],"No results",13.0,SECONDARY));}
-        sidebar.children.push(categories);
+        // Paint normal rows only below the stationary search. The portion
+        // passing behind it is drawn separately, inside a rounded mask.
+        let search=search_rect(l.sidebar);
+        let mut visible=categories.clone();
+        visible.clip=Some(sidebar_hit_view(l.sidebar));
+        sidebar.children.push(visible);
         if let Some(bar)=sidebar_scrollbar(l.sidebar,self.sidebar_scroll,&self.query){
             let alpha=if self.sidebar_drag.is_some(){0.58}else if self.hover==Some(Hit::SidebarScrollbar){0.45}else{0.30};
             sidebar.children.push(LayerNode{panel:Some(plate(bar.thumb,1.5,[0.28,0.34,0.39,alpha])),..Default::default()});
         }
 
-        let search=search_rect(l.sidebar);
         let [x,y,_,h]=search.0;
-        sidebar.children.extend(search_glass_surface(search,self.search_focused,self.config.glass.liquid_glass_tinted));
+        let [shadow,glass]=search_glass_surface(search,self.search_focused,self.config.glass.liquid_glass_tinted);
+        sidebar.children.push(shadow);
+        if scroll>0.0{
+            sidebar.children.push(masked_search_backdrop(search,categories,glass));
+        }else{
+            sidebar.children.push(glass);
+        }
         sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
         sidebar.children.push(search_label(search,&self.query,self.search_focused));
         if !self.query.is_empty(){
@@ -2092,6 +2102,19 @@ fn glass_control(rect:Rect,focused:bool,tinted:bool)->[LayerNode;2]{
     let mut shadow=control_shadow(rect,radius);if let Some(p)=shadow.panel.as_mut(){p.fill[3]=0.022;}
     [shadow,LayerNode{panel:Some(glass),..Default::default()}]
 }
+// An isolated source with transparent backing is composited over the
+// sidebar exactly once. Blur and refraction may sample beyond the capsule,
+// but the final group mask discards every pixel outside its rounded shape.
+// The foreground search label and icon are drawn after this group.
+fn masked_search_backdrop(rect:Rect,categories:LayerNode,glass:LayerNode)->LayerNode{
+    let [x,y,w,h]=rect.0;
+    let mut mask=plate(rect,h*0.5,[0.0;4]);
+    mask.transition=0.0;
+    let pad=24.0;
+    LayerNode{panel:Some(mask),mask_to_panel:true,
+        clip:Some(Rect([x-pad,y-pad,w+2.0*pad,h+2.0*pad])),
+        children:vec![categories,glass],..Default::default()}
+}
 fn search_glass_surface(rect:Rect,focused:bool,tinted:bool)->[LayerNode;2]{
     glass_control(rect,focused,tinted)
 }
@@ -2606,5 +2629,29 @@ mod settings_structure_tests{
                 assert_eq!(sidebar_scrollbar(l.sidebar,0.0,"__no_matching_page__").is_none(),true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod search_mask_tests{
+    use super::*;
+    #[test]fn search_source_is_masked_and_normal_rows_are_below_search(){
+        let l=layout(MINIMUM).unwrap();
+        let search=search_rect(l.sidebar);
+        let view=sidebar_hit_view(l.sidebar);
+        assert!(view.0[1]>=search.0[1]+search.0[3]+4.0);
+        let [_,glass]=search_glass_surface(search,false,false);
+        let node=masked_search_backdrop(search,LayerNode::default(),glass);
+        assert!(node.mask_to_panel);
+        let mask=node.panel.unwrap();
+        assert_eq!(mask.rect,search.0);
+        assert_eq!(mask.radius,search.0[3]*0.5);
+        assert_eq!(mask.fill,[0.0;4]);
+        assert_eq!(node.children.len(),2);
+        assert!(node.children[1].panel.unwrap().glass>0.0);
+        let plan=node.composition(Rect([0.0,0.0,1000.0,1000.0]));
+        use crate::renderer::hierarchy::CompositeCommand;
+        assert!(matches!(plan.first(),Some(CompositeCommand::Begin{mask:Some(_),..})));
+        assert!(matches!(plan.last(),Some(CompositeCommand::End)));
     }
 }

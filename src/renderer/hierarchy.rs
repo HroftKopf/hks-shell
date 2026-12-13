@@ -31,7 +31,7 @@ impl Transform {
         Rect([self.origin[0]+x*self.scale,self.origin[1]+y*self.scale,w*self.scale,h*self.scale])
     }
 }
-#[derive(Debug,Default)]
+#[derive(Clone,Debug,Default)]
 pub struct LayerNode {
     pub transform:Transform,
     pub clip:Option<Rect>,
