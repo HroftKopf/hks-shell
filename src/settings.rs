@@ -213,6 +213,7 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     if contains(nav_rect(l.content,true),p){return Some(Hit::Forward);}
     if page==Page::General && contains(config_rect(l.content),p){return Some(Hit::OpenConfig);}
     if page==Page::Appearance && contains(toggle_rect(transparency_row(l.content)),p){return Some(Hit::ReduceTransparency);}
+    if page==Page::Focus && contains(toggle_rect(notification_row(l.content,59.0,0,0.0)),p){return Some(Hit::NotificationFlag(0));}
     if page==Page::Launcher{
         if contains(position_rect(l.content,false),p){return Some(Hit::PositionDown);}
         if contains(position_rect(l.content,true),p){return Some(Hit::PositionUp);}
@@ -463,9 +464,9 @@ impl Settings {
     fn notification_limit(&self,c:Rect)->f32{
         let end=match self.notification_tab{
             0=>550.0,
-            1 if self.notification_app.is_some()=>340.0,
+            1 if self.notification_app.is_some()=>359.0,
             1=>150.0+ROW_H*self.notification_index.apps.len().max(1) as f32,
-            _=>180.0+82.0*self.notification_index.history.len() as f32,
+            _=>if self.notification_index.history.is_empty(){169.0}else{205.0+82.0*self.notification_index.history.len() as f32},
         };
         padded_scroll_limit(end-100.0,notification_view(c).0[3])
     }
@@ -488,7 +489,7 @@ impl Settings {
                 for i in 0..4{if contains(toggle_rect(row(192.0,i)),p){return Some(Hit::NotificationAppFlag(i));}}
             }
             1=>{for i in 0..self.notification_index.apps.len(){if contains(row(110.0,i),p){return Some(Hit::NotificationApp(i));}}}
-            _=>{if contains(notification_action(row(110.0,0)),p){return Some(Hit::NotificationClear);}}
+            _=>{if !self.notification_index.history.is_empty()&&contains(notification_action(row(110.0,0)),p){return Some(Hit::NotificationClear);}}
         }
         None
     }
@@ -558,10 +559,17 @@ impl Settings {
                 }
             }
         }
-        if let Some(status)=self.status.as_ref(){
-            let [x,y,w,h]=view.0;root.children.push(row_label([x+16.0,y+h-22.0,w-32.0,20.0],status,11.0,SECONDARY,1));
-        }
         root.children.push(body);
+        let limit=self.notification_limit(c);
+        if limit>0.0{
+            let [x,y,w,h]=view.0;let thumb=(h*h/(h+limit)).max(20.0).min(h);
+            root.children.push(LayerNode{panel:Some(plate(Rect([x+w-5.0,y+(h-thumb)*scroll/limit,3.0,thumb]),1.5,[0.28,0.34,0.39,0.25])),..Default::default()});
+        }
+        if let Some(status)=self.status.as_ref(){
+            let [x,y,w,h]=view.0;let r=Rect([x+12.0,y+h-24.0,w-24.0,24.0]);
+            root.children.push(LayerNode{panel:Some(plate(r,5.0,WINDOW_FILL)),..Default::default()});
+            root.children.push(row_label([x+16.0,y+h-22.0,w-32.0,20.0],status,11.0,SECONDARY,1));
+        }
     }
     fn change_position(&mut self,up:bool){
         // Reload first, so repeated edits use the latest on-disk value.
@@ -763,6 +771,13 @@ impl Settings {
                 if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+346.0,group_w-8.0,36.0],status,12.0,SECONDARY));}
             }
             Page::Notifications=>self.notification_scene(&mut content,l.content),
+            Page::Focus=>{
+                let dnd=self.config.notifications.dnd;
+                add_group(&mut content,l.content,59.0,"Focus",&[("Do Not Disturb","")],false,false);
+                add_toggle_progress(&mut content,toggle_rect(notification_row(l.content,59.0,0,0.0)),self.toggle_progress(6,dnd),self.hover==Some(Hit::NotificationFlag(0)));
+                let status=self.status.as_deref().unwrap_or("Silences banners and sounds. Allowed messages can still appear in History.");
+                content.children.push(label([group_x+4.0,y+135.0,group_w-8.0,48.0],status,12.0,SECONDARY));
+            }
             Page::Wallpaper=>self.wallpaper_scene(&mut content,l.content),
             Page::Sound=>{let mut sound=LayerNode::default();self.sound_scene(&mut sound,sound_content(l.content));sound.transform.scale=SOUND_SCALE;content.children.push(sound);}
             Page::Language=>{
@@ -783,7 +798,6 @@ impl Settings {
                     Page::Wifi|Page::Bluetooth|Page::Network=>"Network integration is not implemented yet.",
                     Page::Battery=>"Power management integration is not implemented yet.",
                     Page::DesktopDock|Page::Displays|Page::MenuBar|Page::Wallpaper=>"Desktop integration is not implemented yet.",
-                    Page::Focus=>"System integration is not implemented yet.",
                     _=>"This section is not implemented yet.",
                 };
                 content.children.push(label([group_x+4.0,y+66.0,group_w-8.0,30.0],message,14.0,SECONDARY));

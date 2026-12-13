@@ -1,4 +1,4 @@
-# Notification banners (first implementation)
+# Notifications
 
 The existing hks-shell launcher daemon starts an optional Python 3 / Gio bridge
 for the standard session-bus org.freedesktop.Notifications interface. It does
@@ -20,11 +20,11 @@ suppress-sound, current alert sound configuration, independent opening (180 ms),
 closing (120 ms), stack reflow (160 ms) and hover (80 ms) animations,
 fractional scale and contour-scoped backdrop blur when supported.
 
-Settings → Notifications contains global enable and sound switches (saved in
-config.toml and read without restarting the daemon). Python 3.11+ is required.
+Settings → Notifications contains global and per-application policies plus a
+local history center. Python 3.11+ is required. Focus also exposes Do Not Disturb.
 
-Not yet implemented: notification history/center, per-app settings, Focus/DND,
-inline image-data hints and rich markup.
+Not yet implemented: scheduled Focus profiles, inline image-data hints,
+rich markup, history grouping and replay of expired actions.
 The renderer is created when notifications arrive and exits when the stack
 empties; GPU startup latency and memory need measurement on real Wayland.
 
@@ -60,3 +60,6 @@ The history tab shows up to 100 stored messages and supports Clear all while
 the daemon is running. It does not replay expired D-Bus actions. Clicking the
 position, timeout and count buttons cycles their values. Changes to policies
 are read by the daemon without restart after upgrading both binary and bridge.
+
+Show message previews controls banner title/body visibility, not local history.
+Disable Keep history to stop storing future messages; Clear all removes existing history.

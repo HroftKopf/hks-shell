@@ -215,17 +215,20 @@ pub(crate) fn set_notification(key:&str,value:toml_edit::Item)->Result<(),String
 }
 pub(crate) fn set_notification_app(key:&str,field:&str,on:bool)->Result<(),String>{
     if key.is_empty()||key.len()>320||!matches!(field,"enabled"|"sounds"|"banners"|"history"){return Err("Invalid application setting".into());}
-    edit_config(|text|{
-        toml::from_str::<Config>(text).map_err(|e|e.to_string())?;
-        let mut doc=text.parse::<toml_edit::DocumentMut>().map_err(|e|e.to_string())?;
-        let mut table=doc.as_table_mut() as &mut dyn toml_edit::TableLike;
-        for part in ["notifications","apps",key]{
+    edit_config(|text|notification_app_text(text,key,field,on))
+}
+fn notification_app_text(text:&str,key:&str,field:&str,on:bool)->Result<String,String>{
+    toml::from_str::<Config>(text).map_err(|e|e.to_string())?;
+    let mut doc=text.parse::<toml_edit::DocumentMut>().map_err(|e|e.to_string())?;
+    fn update(table:&mut dyn toml_edit::TableLike,path:&[&str],field:&str,on:bool)->Result<(),String>{
+        if let Some((part,rest))=path.split_first(){
             if table.get(part).is_none(){table.insert(part,toml_edit::Item::Table(toml_edit::Table::new()));}
-            table=table.get_mut(part).and_then(|i|i.as_table_like_mut()).ok_or("Invalid application settings table")?;
-        }
-        table.insert(field,toml_edit::value(on));
-        let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
-    })
+            let child=table.get_mut(part).and_then(|i|i.as_table_like_mut()).ok_or("Invalid application settings table")?;
+            update(child,rest,field,on)
+        }else{table.insert(field,toml_edit::value(on));Ok(())}
+    }
+    update(doc.as_table_mut(),&["notifications","apps",key],field,on)?;
+    let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
 }
 pub(crate) fn save_sound(sound:&Sound)->Result<(),String>{
     edit_config(|text|{let text=update_setting_text(text,"sound","interface_sounds",toml_edit::value(sound.interface_sounds))?;let text=update_setting_text(&text,"sound","alert_volume",toml_edit::value(i64::from(sound.alert_volume.min(100))))?;update_setting_text(&text,"sound","alert_sound",toml_edit::value(sound.alert_sound.clone()))})
@@ -365,5 +368,20 @@ mod tests {
         assert_eq!(parse_hex("привет"), None);
         assert_eq!(parse_hex("#12"), None); // too short
         assert_eq!(parse_hex("gggggg"), None); // non-hex ASCII
+    }
+}
+
+#[cfg(test)]
+mod notification_tests{
+    use super::*;
+    #[test]fn app_keys_are_literal_and_preferences_survive_edits(){
+        let src="# Keep me\n[notifications]\nduration = 8\n";
+        let a=notification_app_text(src,"org.example.App","sounds",false).unwrap();
+        let b=notification_app_text(&a,"org.example.App","history",false).unwrap();
+        let cfg:Config=toml::from_str(&b).unwrap();
+        assert_eq!(cfg.notifications.duration,8);
+        let app=&cfg.notifications.apps["org.example.App"];
+        assert!(!app.sounds&&!app.history&&app.enabled&&app.banners);
+        assert!(b.contains("# Keep me"));
     }
 }

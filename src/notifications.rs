@@ -26,7 +26,7 @@ pub fn start_bridge()->Option<Child>{
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Card{id:u32,app:String,icon:String,title:String,body:String,default:bool,actions:Vec<String>}
 #[derive(Debug)]
-struct Snapshot{sound:bool,position:String,cards:Vec<Card>}
+struct Snapshot{sound:bool,position:String,reduced:Option<bool>,cards:Vec<Card>}
 fn play_sound(){let cfg=crate::config::Config::load();if cfg.notifications.enabled&&cfg.notifications.sounds&&!cfg.notifications.dnd{crate::audio::play(&cfg.sound);}}
 pub(crate) fn unhex(s:&str)->Option<String>{
     if s.len()%2!=0||s.len()>10000{return None;}
@@ -35,16 +35,16 @@ pub(crate) fn unhex(s:&str)->Option<String>{
 }
 fn parse(line:&str)->Option<Snapshot>{
     let mut parts=line.trim_end_matches(['\r','\n']).split('|');
-    let (_,position)=parts.next()?.split_once(':').unwrap_or(("0","top-right"));
-    // Legacy snapshots (unit tests and older bridge) also accept a bare flag.
-    let sound=match line.split('|').next()?.split(':').next()?{"0"=>false,"1"=>true,_=>return None};
-    let position=match position{"top-left"|"bottom-left"|"bottom-right"=>position,_=>"top-right"}.to_owned();
+    let mut header=parts.next()?.split(':');
+    let sound=match header.next()?{"0"=>false,"1"=>true,_=>return None};
+    let position=match header.next().unwrap_or("top-right"){"top-left"=>"top-left","bottom-left"=>"bottom-left","bottom-right"=>"bottom-right",_=>"top-right"}.to_owned();
+    let reduced=match header.next(){Some("1")=>Some(true),Some("0")=>Some(false),_=>None};
     let mut cards=Vec::new();
     for row in parts.filter(|s|!s.is_empty()).take(3){
         let f=row.split('\t').collect::<Vec<_>>();if f.len()<6||f.len()>9{return None;}
         cards.push(Card{id:f[0].parse().ok()?,app:unhex(f[1])?,icon:unhex(f[2])?,title:unhex(f[3])?,body:unhex(f[4])?,default:f[5]=="1",actions:f[6..].iter().map(|s|unhex(s)).collect::<Option<_>>()?});
     }
-    Some(Snapshot{sound,position,cards})
+    Some(Snapshot{sound,position,reduced,cards})
 }
 // Tracks are retargeted from their sampled pose, so replacements and removals
 // in the middle of an animation never snap the remaining cards into place.
@@ -115,7 +115,7 @@ impl View{
         let outline=[0.0,0.0,0.0,0.5*material.outline_opacity*(1.0-material.outline_rgb[0])];
         // Start animation only after the GPU/window is ready, not during cold startup.
         Some(Self{rx,cards:Vec::new(),initial:Some(first.cards),disconnected:false,now:Instant::now(),
-            was_animating:false,surface_height,reduced:prefs.notifications.reduce_motion,
+            was_animating:false,surface_height,reduced:first.reduced.unwrap_or(prefs.notifications.reduce_motion),
             opaque:prefs.glass.reduce_transparency,outline,outline_width:material.outline_width,position:first.position,hover:None})
     }
     pub fn position(&self)->&str{&self.position}
@@ -146,6 +146,7 @@ impl View{
             Ok(s)=>{
                 if s.sound&&!s.cards.is_empty(){play_sound();}
                 if self.position!=s.position{self.position=s.position.clone();dirty=true;}
+                if let Some(reduced)=s.reduced{self.reduced=reduced;}
                 let unchanged=self.cards.iter().filter(|a|!a.leaving).map(|a|&a.card).eq(s.cards.iter());
                 if !unchanged{self.reconcile(s.cards,now);dirty=true;}
             }

@@ -213,11 +213,12 @@ class Server:
     def snapshot(self, sound):
         rows = []
         for ident, item in self.visible():
-            fields = [str(ident), enc(item["app"]), enc(item["icon"]), enc(item["title"]),
+            fields = [str(ident), enc(item["app"]), enc(item["icon"]),
+                      enc(item["title"] if self.flag("previews") else "New notification"),
                       enc(item["body"] if self.flag("previews") else ""), "1" if item["default"] else "0"]
             fields.extend(enc(label) for _, label in item["actions"])
             rows.append("\t".join(fields))
-        return ("1" if sound else "0") + ":" + self.position() + "|" + "|".join(rows) + "\n"
+        return ("1" if sound else "0") + ":" + self.position() + ":" + ("1" if self.flag("reduce_motion",False) else "0") + "|" + "|".join(rows) + "\n"
 
     def update(self, sound=False):
         now = time.monotonic()
