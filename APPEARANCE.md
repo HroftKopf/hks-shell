@@ -9,3 +9,5 @@ Launcher-specific controls now live in Settings → Launcher. Launcher opacity i
 Existing image artwork is not inverted. Automatic scheduled theme switching is not implemented.
 
 Appearance presents fixed light and dark miniature previews. Both use the same system theme action. Settings uses one rounded window with a 90% opaque sidebar backing, a fully opaque content backing, and no sidebar divider or edge shadow. Controls remain fully opaque; the Wayland surface no longer advertises a fully opaque interior.
+
+Settings requests native compositor backdrop blur exclusively beneath the translucent sidebar via ext-background-effect-v1. The rounded blur region follows the sidebar on resize; the right pane and foreground controls stay opaque. Compositors without the protocol retain transparency without blur.

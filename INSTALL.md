@@ -96,7 +96,7 @@ theme = "light"
 ```
 
 The legacy theme name `macos-style` is accepted as an alias for `light`.
-The settings window is opaque regardless of the launcher material.
+The settings content pane is opaque regardless of the launcher material; the sidebar uses 90% opacity and requests native backdrop blur when supported.
 The theme overrides legacy tint, opacity, edge-alpha, highlight, outline and
 shadow values. Launcher width (540 logical px), outer corner radius (27 px)
 and corner transition (1.0) remain fixed. Settings can override the default

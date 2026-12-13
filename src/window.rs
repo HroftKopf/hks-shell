@@ -291,7 +291,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
     let layer_shell=if banner{Some(LayerShell::bind(&globals,&qh).expect("layer shell"))}else{None};
     let viewporter:wp_viewporter::WpViewporter=globals.bind(&qh,1..=1,()).expect("viewporter");
     let fs_manager:Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>=globals.bind(&qh,1..=1,()).ok();
-    let bg_manager:Option<bg::ExtBackgroundEffectManagerV1>=if settings{None}else{globals.bind(&qh,1..=1,()).ok()};
+    let bg_manager:Option<bg::ExtBackgroundEffectManagerV1>=globals.bind(&qh,1..=1,()).ok();
     let surface=compositor.create_surface(&qh,());
     let viewport=viewporter.get_viewport(&surface,&qh,());
     let fractional=fs_manager.as_ref().map(|m|m.get_fractional_scale(&surface,&qh,()));
@@ -376,13 +376,13 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 gpu_surface.configure(&device,&config);
                 applied=Some(context.buffer);
             }
-            if !settings && state.blur_supported && effect.is_none() {
+            if state.blur_supported && effect.is_none() {
                 effect=bg_manager.as_ref().map(|m|m.get_background_effect(&surface,&qh,()));
                 blur_size=None;banner_regions=None;
             }
             if !state.blur_supported {
                 if let Some(e)=effect.take() {e.destroy();}
-                if !settings{blur_size=None;}
+                blur_size=None;
             }
             if let Some(n)=state.notification.as_ref(){
                 let next=(n.regions(false),n.regions(true));
@@ -396,19 +396,24 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 let [w,h]=state.size;
                 let region=compositor.create_region(&qh,());
                 if settings {
-                    // Input follows the entire rounded window. Its right
-                    // backing is translucent; never advertise it as opaque.
+                    // Input follows the entire rounded window, independent
+                    // of the sidebar-only background effect.
                     let radius=crate::settings::CORNER_RADIUS.ceil() as i32;
                     let wi=w as i32;let hi=h as i32;
                     let curve=crate::geometry::Curve::for_rect(0.0,radius as f32,w as f32,h as f32);
                     for [x,y,rw,rh] in curve.region_at((w as f32,h as f32),(wi,hi),(1.0,1.0),radius as f32,[w as f32*0.5,h as f32*0.5]){region.add(x,y,rw,rh);}
                     surface.set_input_region(Some(&region));
                     surface.set_opaque_region(None);
+                    if let Some(e)=effect.as_ref(){
+                        let blur=compositor.create_region(&qh,());
+                        for [x,y,rw,rh] in crate::settings::sidebar_blur_regions(state.size){blur.add(x,y,rw,rh);}
+                        e.set_blur_region(Some(&blur));blur.destroy();
+                    }
                 } else {
                     let curve=crate::geometry::Curve::for_height(1.0,27.0,h as f32);
                     for [x,y,w,h] in curve.region_padded_axes((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0,[0.0,0.0]) {region.add(x,y,w,h);}
+                    if let Some(e)=effect.as_ref(){e.set_blur_region(Some(&region));}
                 }
-                if let Some(e)=effect.as_ref(){e.set_blur_region(Some(&region));}
                 region.destroy();blur_size=Some(state.size);
             }
             viewport.set_destination(state.size[0] as i32,state.size[1] as i32);

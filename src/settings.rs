@@ -2023,6 +2023,19 @@ fn content_backing(size:[u32;2],side:Rect)->Rect{
     let [w,h]=size.map(|v|v as f32/UI_SCALE);
     Rect([right,0.0,(w-right).max(0.0),h])
 }
+/// Blur follows the actual sidebar backing in Wayland logical coordinates.
+pub fn sidebar_blur_regions(size:[u32;2])->Vec<[i32;4]>{
+    let Some(l)=layout(size)else{return Vec::new();};
+    let [w,h]=size;
+    let edge=(sidebar_backing(l.sidebar).0[2]*UI_SCALE).floor() as i32;
+    let radius=CORNER_RADIUS.ceil();
+    let curve=crate::geometry::Curve::for_rect(0.0,radius,w as f32,h as f32);
+    curve.region_at((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),radius,[w as f32*0.5,h as f32*0.5])
+        .into_iter().filter_map(|[x,y,rw,rh]|{
+            let left=x.max(0);let right=(x+rw).min(edge);
+            (right>left&&rh>0).then_some([left,y,right-left,rh])
+        }).collect()
+}
 fn sidebar_surface(rect:Rect)->LayerNode{
     let mut p=plate(sidebar_backing(rect),0.0,SIDEBAR_FILL);
     p.transition=0.0;
@@ -2163,6 +2176,19 @@ mod tests{
         let l=layout(INITIAL).unwrap();
         let gap_x=(l.sidebar.0[0]+l.sidebar.0[2]+l.content.0[0])*0.5;
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
+    }
+    #[test]fn sidebar_blur_stays_inside_left_backing(){
+        for size in [INITIAL,MINIMUM,[1800,800]]{
+            let side=layout(size).unwrap().sidebar;
+            let edge=(sidebar_backing(side).0[2]*UI_SCALE).floor() as i32;
+            let regions=sidebar_blur_regions(size);
+            assert!(!regions.is_empty());
+            for [x,y,w,h] in &regions{
+                assert!(*x>=0&&*y>=0&&*w>0&&*h>0);
+                assert!(x+w<=edge&&y+h<=size[1] as i32);
+            }
+            assert!(regions.iter().any(|r|r[0]==0&&r[0]+r[2]==edge));
+        }
     }
     #[test]fn translucent_sidebar_and_opaque_content_have_no_divider(){
         let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
