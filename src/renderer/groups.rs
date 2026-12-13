@@ -6,6 +6,7 @@ use wgpu::util::DeviceExt;
 
 use super::composition::ColorTarget;
 struct GroupSlot {buffer:wgpu::Buffer,bind:wgpu::BindGroup,snapshot:PanelUniform,depth:usize}
+#[derive(Clone,Copy)]
 enum PreparedDraw{Clear,Panel(usize,[u32;4]),Text(usize),Composite(usize,[u32;4])}
 pub struct GroupRenderer {
     panels:PanelRenderer,
@@ -156,35 +157,39 @@ impl GroupRenderer {
         }
         // Prepare everything first, then execute consecutive draws into the
         // same target in a single pass. Preserve painter order and group clears.
-        let mut pass:Option<wgpu::RenderPass<'_>>=None;
-        let mut target=usize::MAX;
         let mut passes=0usize;
         let mut panel_pixels=0u64;
-        for (depth,draw) in draws{
-            let clear=matches!(&draw,PreparedDraw::Clear);
-            if depth!=target||clear||pass.is_none(){
-                drop(pass.take());
-                pass=Some(begin(encoder,self.view(destination,depth),if clear{wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)}else{wgpu::LoadOp::Load}));
-                target=depth;passes+=1;
+        let mut cursor=0;
+        while cursor<draws.len(){
+            let depth=draws[cursor].0;
+            let clear=matches!(&draws[cursor].1,PreparedDraw::Clear);
+            // Bound the lifetime of the encoder borrow to this one run.
+            // A clear always starts a new run even at the same depth.
+            let mut end=cursor+1;
+            while end<draws.len()&&draws[end].0==depth&&!matches!(&draws[end].1,PreparedDraw::Clear){end+=1;}
+            {
+                let mut p=begin(encoder,self.view(destination,depth),if clear{wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)}else{wgpu::LoadOp::Load});
+                passes+=1;
+                for (_,draw) in &draws[cursor..end]{
+                    match *draw{
+                        PreparedDraw::Clear=>{}
+                        PreparedDraw::Panel(i,[x,y,w,h])=>{
+                            p.set_scissor_rect(x,y,w,h);panel_pixels+=u64::from(w)*u64::from(h);
+                            self.panels.draw_one(&mut p,&self.panel_slots[i]);
+                        }
+                        PreparedDraw::Text(i)=>{
+                            p.set_scissor_rect(0,0,context.buffer.0,context.buffer.1);
+                            self.text.draw(i,&mut p);
+                        }
+                        PreparedDraw::Composite(i,[x,y,w,h])=>{
+                            p.set_scissor_rect(x,y,w,h);panel_pixels+=u64::from(w)*u64::from(h);
+                            p.set_pipeline(&self.pipeline);p.set_bind_group(0,&self.group_slots[i].bind,&[]);p.draw(0..3,0..1);
+                        }
+                    }
+                }
             }
-            let p=pass.as_mut().unwrap();
-            match draw{
-                PreparedDraw::Clear=>{}
-                PreparedDraw::Panel(i,[x,y,w,h])=>{
-                    p.set_scissor_rect(x,y,w,h);panel_pixels+=u64::from(w)*u64::from(h);
-                    self.panels.draw_one(p,&self.panel_slots[i]);
-                }
-                PreparedDraw::Text(i)=>{
-                    p.set_scissor_rect(0,0,context.buffer.0,context.buffer.1);
-                    self.text.draw(i,p);
-                }
-                PreparedDraw::Composite(i,[x,y,w,h])=>{
-                    p.set_scissor_rect(x,y,w,h);panel_pixels+=u64::from(w)*u64::from(h);
-                    p.set_pipeline(&self.pipeline);p.set_bind_group(0,&self.group_slots[i].bind,&[]);p.draw(0..3,0..1);
-                }
-            }
+            cursor=end;
         }
-        drop(pass);
         if std::env::var_os("HKS_SETTINGS_PROFILE").is_some(){
             eprintln!("[settings-render] passes={passes} panels={panel_slot} text={text_slot} groups={group_slot} analytic_pixels={panel_pixels} buffer={}x{}",context.buffer.0,context.buffer.1);
         }
