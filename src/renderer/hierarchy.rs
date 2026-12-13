@@ -40,6 +40,8 @@ pub struct LayerNode {
     pub icon:Option<SceneIcon>,
     /// Clip this entire subtree by its panel's continuous outline.
     pub mask_to_panel:bool,
+    /// Optional logical-pixel blur of this isolated subtree.
+    pub blur:f32,
     pub children:Vec<LayerNode>,
 }
 impl LayerNode {
@@ -73,7 +75,7 @@ mod tests {
     #[test]
     fn child_inherits_transform_opacity_clip_and_order() {
         let root=LayerNode{transform:Transform{origin:[10.0,20.0],scale:2.0,opacity:0.5},
-            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,label:None,icon:None,
+            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,blur:0.0,label:None,icon:None,
             children:vec![LayerNode{transform:Transform{origin:[5.0,6.0],scale:1.0,opacity:0.5},
                 panel:Some(panel()),..Default::default()}]};
         let mut out=Vec::new();
@@ -100,7 +102,7 @@ pub enum CompositeCommand {
     Draw(PositionedPanel, Rect),
     Text(Label,Rect),
     Icon(SceneIcon,Rect),
-    Begin {opacity:f32, mask:Option<PositionedPanel>, clip:Rect},
+    Begin {opacity:f32, mask:Option<PositionedPanel>, clip:Rect,blur:f32},
     End,
 }
 impl LayerNode {
@@ -128,8 +130,9 @@ impl LayerNode {
             PositionedPanel{panel:p,geometry_scale:t.scale}
         });
         let mask=if self.mask_to_panel {panel} else {None};
-        let isolate=mask.is_some() || (opacity<1.0 && (!self.children.is_empty() || ([self.panel.is_some(),self.label.is_some(),self.icon.is_some()].into_iter().filter(|v|*v).count()>1)));
-        if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip});}
+        let blur=self.blur.max(0.0)*t.scale;
+        let isolate=mask.is_some() || blur>0.01 || (opacity<1.0 && (!self.children.is_empty() || ([self.panel.is_some(),self.label.is_some(),self.icon.is_some()].into_iter().filter(|v|*v).count()>1)));
+        if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip,blur});}
         if let Some(mut p)=panel {
             if !isolate {p.panel.opacity*=opacity;}
             out.push(CompositeCommand::Draw(p,clip));

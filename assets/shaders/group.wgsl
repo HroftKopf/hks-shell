@@ -12,6 +12,7 @@ struct Panel {
 @group(0) @binding(0) var<uniform> u: Panel;
 
 @group(0) @binding(1) var source: texture_2d<f32>;
+@group(0) @binding(2) var linear_sampler:sampler;
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     // Fullscreen triangle.
@@ -51,6 +52,21 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let mask = select(1.0,1.0-smoothstep(-aa,aa,d),u.style.z>0.5);
     let inside=all(logical>=u.clip.xy) && all(logical<u.clip.xy+u.clip.zw);
     if (!inside) {return vec4<f32>(0.0);}
-    let rgba=textureLoad(source,vec2<i32>(frag.xy),0);
+    var rgba=textureLoad(source,vec2<i32>(frag.xy),0);
+    if u.style.w>0.01 {
+        let dimensions=vec2<f32>(textureDimensions(source));
+        let weights=array<f32,5>(1.0,4.0,6.0,4.0,1.0);
+        rgba=vec4<f32>(0.0);
+        for(var y=0;y<5;y=y+1){
+            for(var x=0;x<5;x=x+1){
+                let delta=vec2<f32>(f32(x-2),f32(y-2))*u.style.w*u.raster.xy*0.5;
+                let pos=frag.xy+delta;
+                if all(pos>=vec2<f32>(0.0))&&all(pos<dimensions){
+                    rgba+=textureSampleLevel(source,linear_sampler,pos/dimensions,0.0)*weights[x]*weights[y];
+                }
+            }
+        }
+        rgba/=256.0;
+    }
     return rgba * mask * clamp(u.style.y,0.0,1.0);
 }

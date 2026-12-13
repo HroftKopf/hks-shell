@@ -773,3 +773,11 @@ height overshoot (3.5% of travel, capped at 8 logical px and screen space),
 210ms total, using the existing fixed backing canvas. Legacy resize,
 calculator, mode chooser merge, collapse and spawn retain their prior motion.
 Popup and navigation shadows use the same analytic control-shadow helper.
+
+Shared list motion uses a 260ms single overshoot with 42% reserved for a
+quintic settle. Both launcher expansion paths use bounded height overshoot.
+Alert sound is now an inline disclosure: the lower row and subsequent page
+geometry follow the animated gap, including hit tests and scroll limits.
+The four options fade and sharpen using the launcher reveal curve and the
+same 25-tap kernel in a clipped isolated group, only during transition.
+Closing reverses the normalized phase; the lower row shadow follows opacity.

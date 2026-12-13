@@ -12,6 +12,7 @@ pub struct GroupRenderer {
     panels:PanelRenderer,
     text:super::scene_text::SceneText,
     layout:wgpu::BindGroupLayout,
+    sampler:wgpu::Sampler,
     pipeline:wgpu::RenderPipeline,
     format:wgpu::TextureFormat,
     size:(u32,u32),
@@ -36,9 +37,10 @@ impl GroupRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding:1,visibility:wgpu::ShaderStages::FRAGMENT,
-                    ty:wgpu::BindingType::Texture {sample_type:wgpu::TextureSampleType::Float{filterable:false},
+                    ty:wgpu::BindingType::Texture {sample_type:wgpu::TextureSampleType::Float{filterable:true},
                         view_dimension:wgpu::TextureViewDimension::D2,multisampled:false},count:None
                 },
+                wgpu::BindGroupLayoutEntry{binding:2,visibility:wgpu::ShaderStages::FRAGMENT,ty:wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),count:None},
             ],
         });
         let pl=device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -52,7 +54,8 @@ impl GroupRenderer {
                     write_mask:wgpu::ColorWrites::ALL})],compilation_options:Default::default()}),
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview_mask:None,cache:None,
         });
-        Self{panels:PanelRenderer::new(device,format),text:super::scene_text::SceneText::new(device,queue,format),layout,pipeline,format,size:(0,0),targets:Vec::new(),text_used:0,panel_slots:Vec::new(),curves:super::resources::CurveCache::default(),group_slots:Vec::new()}
+        let sampler=device.create_sampler(&wgpu::SamplerDescriptor{mag_filter:wgpu::FilterMode::Linear,min_filter:wgpu::FilterMode::Linear,..Default::default()});
+        Self{panels:PanelRenderer::new(device,format),text:super::scene_text::SceneText::new(device,queue,format),layout,sampler,pipeline,format,size:(0,0),targets:Vec::new(),text_used:0,panel_slots:Vec::new(),curves:super::resources::CurveCache::default(),group_slots:Vec::new()}
     }
     fn ensure_targets(&mut self,device:&wgpu::Device,size:(u32,u32),depth:usize) {
         if self.size!=size {self.targets.clear();self.group_slots.clear();self.size=size;}
@@ -77,7 +80,7 @@ impl GroupRenderer {
         }
         self.ensure_targets(device,context.buffer,max_depth);
         let mut draws=vec![(0,PreparedDraw::Clear)];
-        let mut groups:Vec<(f32,Option<PositionedPanel>,Rect)>=Vec::new();
+        let mut groups:Vec<(f32,Option<PositionedPanel>,Rect,f32)>=Vec::new();
         let mut own_background=false;
         self.text.start(queue,context);
         let mut text_slot=0;
@@ -85,8 +88,8 @@ impl GroupRenderer {
         let mut group_slot=0;
         for command in commands {
             match command {
-                CompositeCommand::Begin{opacity,mask,clip}=>{
-                    groups.push((opacity,mask,clip));
+                CompositeCommand::Begin{opacity,mask,clip,blur}=>{
+                    groups.push((opacity,mask,clip,blur));
                     draws.push((groups.len(),PreparedDraw::Clear));
                     own_background=mask.is_some();
                 }
@@ -97,7 +100,7 @@ impl GroupRenderer {
                     if let Some(mut uniform)=PanelUniform::resolve_scaled(panel,context,clip,&curve,scale) {
                         // The isolated parent applies its coverage once at End.
                         // Its own fill must not be multiplied by that coverage twice.
-                        if groups.last().is_some_and(|(_,mask,_)| mask.is_some_and(|m:PositionedPanel|m.panel.rect==panel.rect)) {
+                        if groups.last().is_some_and(|(_,mask,_,_)| mask.is_some_and(|m:PositionedPanel|m.panel.rect==panel.rect)) {
                             // Only the first draw of the group is its own background (see flag below).
                             if own_background {uniform.style[2]=1.0;}
                         }
@@ -121,7 +124,7 @@ impl GroupRenderer {
                     }
                 }
                 CompositeCommand::End=>{
-                    let (opacity,mask,clip)=groups.pop().expect("balanced group plan");
+                    let (opacity,mask,clip,blur)=groups.pop().expect("balanced group plan");
                     let masked=mask.is_some();
                     let positioned=mask.unwrap_or(PositionedPanel{panel:Panel{rect:rect.0,radius:1.0,transition:0.0,
                         fill:[0.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0},geometry_scale:1.0});
@@ -130,6 +133,7 @@ impl GroupRenderer {
                     let Some(mut uniform)=PanelUniform::resolve_scaled(p,context,clip,&curve,scale) else {continue;};
                     uniform.style[1]=opacity;
                     uniform.style[2]=if masked {1.0}else{0.0};
+                    uniform.style[3]=blur;
                     let depth=groups.len();
                     let Some(scissor)=uniform.scissor(context,masked)else{continue;};
                     if self.group_slots.get(group_slot).is_none_or(|s|s.depth!=depth) {
@@ -141,6 +145,7 @@ impl GroupRenderer {
                             label:Some("group source"),layout:&self.layout,entries:&[
                                 wgpu::BindGroupEntry{binding:0,resource:buffer.as_entire_binding()},
                                 wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&self.targets[depth].view)},
+                                wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::Sampler(&self.sampler)},
                             ],
                         });
                         let slot=GroupSlot{buffer,bind,snapshot:uniform,depth};
