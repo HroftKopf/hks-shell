@@ -434,7 +434,7 @@ fn add_toggle(root:&mut LayerNode,rect:Rect,on:bool,hover:bool){
 // viewport below the fixed navigation header.
 const SOUND_GROUPS:[f32;4]=[59.0,239.0,419.0,599.0];
 fn sound_view(content:Rect)->Rect{let [x,y,w,h]=content.0;Rect([x,y+52.0,w,(h-52.0).max(0.0)])}
-fn sound_limit(content:Rect)->f32{(760.0-content.0[3]).max(0.0)}
+fn sound_limit(content:Rect)->f32{(785.0-content.0[3]).max(0.0)}
 fn sound_row(content:Rect,group:usize,index:usize,scroll:f32)->Rect{let [x,y,w,_]=group_rect(content,SOUND_GROUPS[group]-scroll,1).0;Rect([x,y+index as f32*ROW_H,w,ROW_H])}
 fn slider_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;let left=x+w*0.52;Rect([left,y+(h-18.0)*0.5,(x+w-58.0-left).max(20.0),18.0])}
 fn sound_target(content:Rect,h:SoundHit,scroll:f32)->Rect{
@@ -485,7 +485,7 @@ impl Settings{
         let Some((h,v))=self.sound_drag.take()else{return false;};
         if h==SoundHit::AlertVolume{let mut s=self.config.sound.clone();s.alert_volume=(v*100.0).round() as u32;self.save_sound(s);return true;}
         if let Some(a)=self.audio.as_mut(){match h{
-            SoundHit::Volume(input)=>{if let Some(d)=a.state.device(input){let name=d.name.clone();a.send(crate::audio::Action::Volume(input,name,(v*100.0).round() as u32));}}
+            SoundHit::Volume(input)=>{if let Some(d)=a.state.device(input){let (name,channels)=(d.name.clone(),d.channels.clone());a.send(crate::audio::Action::Volume(input,name,channels,(v*100.0).round() as u32));}}
             SoundHit::Balance=>{if let Some(d)=a.state.device(false){let (name,volume)=(d.name.clone(),d.volume());a.send(crate::audio::Action::Balance(name,volume,v));}}
             _=>{}
         }}true
@@ -521,6 +521,13 @@ impl Settings{
         body.children.push(right_label([x+meter_w+4.0,y+8.0,70.0,24.0],if a.measuring{"Stop"}else{"Test mic"},12.0,ACCENT_TEXT));
         if let Some(err)=self.status.as_ref().or(a.state.error.as_ref()){let [x,y,w,_]=sound_row(c,3,3,scroll).0;body.children.push(label([x,y+5.0,w,38.0],err,12.0,SECONDARY));}
         root.children.push(body);
+        let limit=sound_limit(c);
+        if limit>0.0{
+            let [x,y,w,h]=sound_view(c).0;
+            let thumb=(h*h/(h+limit)).max(20.0).min(h);
+            let offset=(h-thumb)*scroll/limit;
+            root.children.push(LayerNode{panel:Some(plate(Rect([x+w-5.0,y+offset,3.0,thumb]),1.5,[0.28,0.34,0.39,0.25])),..Default::default()});
+        }
     }
 }
 fn search_label(rect:Rect,query:&str,focused:bool)->LayerNode{

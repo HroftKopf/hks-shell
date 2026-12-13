@@ -1,5 +1,5 @@
 //! Pulse-compatible sound controls. All server I/O runs off the Wayland thread.
-use std::{io::{Read,Write},process::{Child,Command,Stdio},sync::{Arc,atomic::{AtomicU8,Ordering},mpsc::{self,Receiver,Sender}},time::Duration};
+use std::{io::{Read,Write},process::{Child,Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,Ordering},mpsc::{self,Receiver,Sender}},time::Duration};
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
 pub struct Device {pub name:String,pub description:String,pub channels:Vec<(String,u32)>,pub muted:bool}
 impl Device {
@@ -39,12 +39,19 @@ fn snapshot()->Result<Snapshot,String>{
         output:value("Default Sink:"),input:value("Default Source:"),server:value("Server Name:"),error:None})
 }
 #[derive(Clone,Debug)]
-pub enum Action{Device(bool,String),Volume(bool,String,u32),Mute(bool,String,bool),Balance(String,u32,f32),Meter(Option<String>),Refresh}
+pub enum Action{Device(bool,String),Volume(bool,String,Vec<(String,u32)>,u32),Mute(bool,String,bool),Balance(String,u32,f32),Meter(Option<String>),Refresh}
 fn apply(action:Action)->Result<(),String>{
     let kind=|input|if input{"source"}else{"sink"};
     match action{
         Action::Device(input,name)=>{run(&[&format!("set-default-{}",kind(input)),&name])?;}
-        Action::Volume(input,name,v)=>{run(&[&format!("set-{}-volume",kind(input)),&name,&format!("{}%",v.min(100))])?;}
+        Action::Volume(input,name,channels,v)=>{
+            let peak=channels.iter().map(|(_,v)|*v).max().unwrap_or(0);
+            let target=v.min(100)*65536/100;
+            let mut args=vec![format!("set-{}-volume",kind(input)),name];
+            if peak==0||channels.is_empty(){args.push(target.to_string());}
+            else{args.extend(channels.iter().map(|(_,v)|((u64::from(*v)*u64::from(target)+u64::from(peak)/2)/u64::from(peak)).to_string()));}
+            let refs=args.iter().map(String::as_str).collect::<Vec<_>>();run(&refs)?;
+        }
         Action::Mute(input,name,on)=>{run(&[&format!("set-{}-mute",kind(input)),&name,if on{"1"}else{"0"}])?;}
         Action::Balance(name,volume,b)=>{let b=b.clamp(0.0,1.0);let l=(volume as f32*(2.0*(1.0-b)).min(1.0)).round() as u32;let r=(volume as f32*(2.0*b).min(1.0)).round() as u32;run(&["set-sink-volume",&name,&format!("{l}%"),&format!("{r}%")])?;}
         _=>{}
@@ -58,31 +65,35 @@ fn meter(name:&str,peak:Arc<AtomicU8>)->Result<Meter,String>{
     std::thread::spawn(move||{let mut buf=[0u8;1280];while pipe.read_exact(&mut buf).is_ok(){let max=buf.chunks_exact(2).map(|p|i16::from_le_bytes([p[0],p[1]]).unsigned_abs() as u32).max().unwrap_or(0);peak.store((max*100/32768).min(100) as u8,Ordering::Relaxed);}peak.store(0,Ordering::Relaxed);});
     Ok(Meter(child))
 }
-pub struct Audio{tx:Sender<Action>,rx:Receiver<Snapshot>,pub state:Snapshot,peak:Arc<AtomicU8>,pub measuring:bool}
+pub struct Audio{tx:Sender<Action>,rx:Receiver<Snapshot>,pub state:Snapshot,peak:Arc<AtomicU8>,pub measuring:bool,active:Arc<Mutex<Option<Meter>>>,wanted:Arc<AtomicBool>,alive:Arc<AtomicBool>,meter_source:Option<String>}
+impl Drop for Audio{fn drop(&mut self){self.alive.store(false,Ordering::Release);self.stop_meter();}}
 impl Audio{
     pub fn new()->Self{
         let (tx,commands)=mpsc::channel();let (updates,rx)=mpsc::channel();let peak=Arc::new(AtomicU8::new(0));let thread_peak=peak.clone();
+        let active=Arc::new(Mutex::new(None::<Meter>));let wanted=Arc::new(AtomicBool::new(false));let alive=Arc::new(AtomicBool::new(true));
+        let worker_active=active.clone();let worker_wanted=wanted.clone();let worker_alive=alive.clone();
         std::thread::spawn(move||{
-            let mut active:Option<Meter>=None;let mut error=None;
-            loop{
+            let mut error=None;
+            while worker_alive.load(Ordering::Acquire){
                 let mut s=snapshot().unwrap_or_else(|e|Snapshot{error:Some(e),..Default::default()});
                 if let Some(e)=error.take(){s.error=Some(e);}
-                if updates.send(s).is_err(){break;}
+                if !worker_alive.load(Ordering::Acquire)||updates.send(s).is_err(){break;}
                 match commands.recv_timeout(Duration::from_millis(1000)){
-                    Ok(Action::Meter(name))=>{active.take();thread_peak.store(0,Ordering::Relaxed);if let Some(name)=name{match meter(&name,thread_peak.clone()){Ok(m)=>active=Some(m),Err(e)=>error=Some(e)}}}
-                    Ok(a)=>{if matches!(&a,Action::Device(true,_)|Action::Mute(true,_,true)){active.take();}error=apply(a).err();}
+                    Ok(Action::Meter(name))=>{let mut active=worker_active.lock().unwrap();active.take();thread_peak.store(0,Ordering::Relaxed);if let Some(name)=name{if worker_alive.load(Ordering::Acquire)&&worker_wanted.load(Ordering::Acquire){match meter(&name,thread_peak.clone()){Ok(m)=>*active=Some(m),Err(e)=>error=Some(e)}}}}
+                    Ok(a)=>{if matches!(&a,Action::Device(true,_)|Action::Mute(true,_,true)){worker_active.lock().unwrap().take();}if worker_alive.load(Ordering::Acquire){error=apply(a).err();}}
                     Err(mpsc::RecvTimeoutError::Timeout)=>{}
                     Err(mpsc::RecvTimeoutError::Disconnected)=>break,
                 }
             }
-            drop(active);
+            worker_active.lock().unwrap().take();
         });
-        Self{tx,rx,state:Snapshot::default(),peak,measuring:false}
+        Self{tx,rx,state:Snapshot::default(),peak,measuring:false,active,wanted,alive,meter_source:None}
     }
     pub fn send(&mut self,a:Action){let _=self.tx.send(a);}
-    pub fn toggle_meter(&mut self){if self.measuring{self.measuring=false;self.send(Action::Meter(None));}else if let Some(d)=self.state.device(true){if !d.muted{let name=d.name.clone();self.measuring=true;self.send(Action::Meter(Some(name)));}}}
+    fn stop_meter(&mut self){self.wanted.store(false,Ordering::Release);self.active.lock().unwrap().take();self.measuring=false;self.meter_source=None;self.peak.store(0,Ordering::Relaxed);}
+    pub fn toggle_meter(&mut self){if self.measuring{self.stop_meter();}else if let Some(d)=self.state.device(true){if !d.muted{let name=d.name.clone();self.measuring=true;self.meter_source=Some(name.clone());self.wanted.store(true,Ordering::Release);self.send(Action::Meter(Some(name)));}}}
     pub fn level(&self)->u8{if self.measuring{self.peak.load(Ordering::Relaxed)}else{0}}
-    pub fn poll(&mut self)->bool{let mut changed=false;while let Ok(s)=self.rx.try_recv(){changed|=s!=self.state;self.state=s;}if self.state.error.is_some()||self.state.device(true).is_none_or(|d|d.muted){if self.measuring{self.measuring=false;self.send(Action::Meter(None));changed=true;}}changed}
+    pub fn poll(&mut self)->bool{let mut changed=false;while let Ok(s)=self.rx.try_recv(){changed|=s!=self.state;self.state=s;}if self.measuring&&(self.state.error.is_some()||self.state.device(true).is_none_or(|d|d.muted||Some(&d.name)!=self.meter_source.as_ref())){self.stop_meter();changed=true;}changed}
 }
 pub fn play(prefs:&crate::config::Sound){
     if prefs.alert_sound=="none"||prefs.alert_volume==0{return;}

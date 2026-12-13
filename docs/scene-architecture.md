@@ -699,3 +699,7 @@ calls, polling only while the page is active, draggable sliders committed
 on release, explicit mic testing via parec, and separate scrollable content.
 Window radius is 16 logical px, inset 8, concentric circular sidebar 8.
 Sound effects preferences are saved atomically to the existing config.
+
+Volume changes preserve the current channel ratio. The optional recording
+process is explicitly stopped on navigation, close, mute or device change;
+no microphone stream is started by merely opening Sound.
