@@ -1,5 +1,5 @@
 //! Pulse-compatible sound controls. All server I/O runs off the Wayland thread.
-use std::{io::{Read,Write},process::{Child,Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,Ordering},mpsc::{self,Receiver,Sender}},time::Duration};
+use std::{io::{Read,Write},process::{Child,Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,AtomicU64,Ordering},mpsc::{self,Receiver,Sender}},time::Duration};
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
 pub struct Device {pub name:String,pub description:String,pub channels:Vec<(String,u32)>,pub muted:bool}
 impl Device {
@@ -65,35 +65,111 @@ fn meter(name:&str,peak:Arc<AtomicU8>)->Result<Meter,String>{
     std::thread::spawn(move||{let mut buf=[0u8;1280];while pipe.read_exact(&mut buf).is_ok(){let max=buf.chunks_exact(2).map(|p|i16::from_le_bytes([p[0],p[1]]).unsigned_abs() as u32).max().unwrap_or(0);peak.store((max*100/32768).min(100) as u8,Ordering::Relaxed);}peak.store(0,Ordering::Relaxed);});
     Ok(Meter(child))
 }
-pub struct Audio{tx:Sender<Action>,rx:Receiver<Snapshot>,pub state:Snapshot,peak:Arc<AtomicU8>,pub measuring:bool,active:Arc<Mutex<Option<Meter>>>,wanted:Arc<AtomicBool>,alive:Arc<AtomicBool>,meter_source:Option<String>}
-impl Drop for Audio{fn drop(&mut self){self.alive.store(false,Ordering::Release);self.stop_meter();}}
+// Independent readers and writers: a slow discovery query must never
+// sit ahead of a mute command. Revisions reject snapshots begun before a write.
+enum Update{Snapshot(u64,Snapshot),Ack(u64,Action,Option<String>)}
+pub struct Audio{
+    tx:Sender<(u64,Action)>,rx:Receiver<Update>,pub state:Snapshot,
+    pub command_error:Option<String>,peak:Arc<AtomicU8>,pub measuring:bool,
+    active:Arc<Mutex<Option<Meter>>>,wanted:Arc<AtomicBool>,alive:Arc<AtomicBool>,
+    meter_source:Option<String>,next:u64,confirmed:u64,snapshot_revision:u64,
+    pending_mutes:Vec<(bool,String,u64,bool)>,
+}
+impl Drop for Audio{fn drop(&mut self){
+    self.alive.store(false,Ordering::Release);
+    self.wanted.store(false,Ordering::Release);
+    // Guarantee capture ends on window close, even if a command is queued.
+    self.active.lock().unwrap().take();
+}}
 impl Audio{
     pub fn new()->Self{
-        let (tx,commands)=mpsc::channel();let (updates,rx)=mpsc::channel();let peak=Arc::new(AtomicU8::new(0));let thread_peak=peak.clone();
+        let (tx,commands)=mpsc::channel::<(u64,Action)>();
+        let (updates,rx)=mpsc::channel();let (refresh,refresh_rx)=mpsc::sync_channel::<()>(1);
+        let peak=Arc::new(AtomicU8::new(0));let thread_peak=peak.clone();
         let active=Arc::new(Mutex::new(None::<Meter>));let wanted=Arc::new(AtomicBool::new(false));let alive=Arc::new(AtomicBool::new(true));
+        let revision=Arc::new(AtomicU64::new(0));
+        let reader_revision=revision.clone();let reader_alive=alive.clone();let reader_updates=updates.clone();
+        std::thread::spawn(move||{
+            while reader_alive.load(Ordering::Acquire){
+                let before=reader_revision.load(Ordering::Acquire);
+                let state=snapshot().unwrap_or_else(|e|Snapshot{error:Some(e),..Default::default()});
+                if !reader_alive.load(Ordering::Acquire){break;}
+                if before==reader_revision.load(Ordering::Acquire)&&reader_updates.send(Update::Snapshot(before,state)).is_err(){break;}
+                match refresh_rx.recv_timeout(Duration::from_secs(1)){
+                    Ok(())|Err(mpsc::RecvTimeoutError::Timeout)=>{},Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+                }
+            }
+        });
         let worker_active=active.clone();let worker_wanted=wanted.clone();let worker_alive=alive.clone();
         std::thread::spawn(move||{
-            let mut error=None;
-            while worker_alive.load(Ordering::Acquire){
-                let mut s=snapshot().unwrap_or_else(|e|Snapshot{error:Some(e),..Default::default()});
-                if let Some(e)=error.take(){s.error=Some(e);}
-                if !worker_alive.load(Ordering::Acquire)||updates.send(s).is_err(){break;}
-                match commands.recv_timeout(Duration::from_millis(1000)){
-                    Ok(Action::Meter(name))=>{let mut active=worker_active.lock().unwrap();active.take();thread_peak.store(0,Ordering::Relaxed);if let Some(name)=name{if worker_alive.load(Ordering::Acquire)&&worker_wanted.load(Ordering::Acquire){match meter(&name,thread_peak.clone()){Ok(m)=>*active=Some(m),Err(e)=>error=Some(e)}}}}
-                    Ok(a)=>{if matches!(&a,Action::Device(true,_)|Action::Mute(true,_,true)){worker_active.lock().unwrap().take();}if worker_alive.load(Ordering::Acquire){error=apply(a).err();}}
-                    Err(mpsc::RecvTimeoutError::Timeout)=>{}
-                    Err(mpsc::RecvTimeoutError::Disconnected)=>break,
-                }
+            while let Ok((id,action))=commands.recv(){
+                if !worker_alive.load(Ordering::Acquire){break;}
+                let error=match &action{
+                    Action::Meter(name)=>{
+                        let mut active=worker_active.lock().unwrap();active.take();thread_peak.store(0,Ordering::Relaxed);
+                        if let Some(name)=name{if worker_alive.load(Ordering::Acquire)&&worker_wanted.load(Ordering::Acquire){
+                            match meter(name,thread_peak.clone()){Ok(m)=>{*active=Some(m);None},Err(e)=>Some(e)}
+                        }else{None}}else{None}
+                    }
+                    _=>{
+                        if matches!(&action,Action::Device(true,_)|Action::Mute(true,_,true)){worker_active.lock().unwrap().take();}
+                        apply(action.clone()).err()
+                    }
+                };
+                revision.store(id,Ordering::Release);
+                if updates.send(Update::Ack(id,action,error)).is_err(){break;}
+                let _=refresh.try_send(());
             }
             worker_active.lock().unwrap().take();
         });
-        Self{tx,rx,state:Snapshot::default(),peak,measuring:false,active,wanted,alive,meter_source:None}
+        Self{tx,rx,state:Snapshot::default(),command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new()}
     }
-    pub fn send(&mut self,a:Action){let _=self.tx.send(a);}
-    fn stop_meter(&mut self){self.wanted.store(false,Ordering::Release);self.active.lock().unwrap().take();self.measuring=false;self.meter_source=None;self.peak.store(0,Ordering::Relaxed);}
-    pub fn toggle_meter(&mut self){if self.measuring{self.stop_meter();}else if let Some(d)=self.state.device(true){if !d.muted{let name=d.name.clone();self.measuring=true;self.meter_source=Some(name.clone());self.wanted.store(true,Ordering::Release);self.send(Action::Meter(Some(name)));}}}
+    pub fn send(&mut self,a:Action)->u64{self.next+=1;let id=self.next;let _=self.tx.send((id,a));id}
+    pub fn muted(&self,input:bool)->bool{
+        self.state.device(input).is_some_and(|d|self.pending_mutes.iter().rev().find(|(i,name,_,_)|*i==input&&name==&d.name).map_or(d.muted,|(_,_,_,v)|*v))
+    }
+    pub fn toggle_mute(&mut self,input:bool){
+        let Some(d)=self.state.device(input)else{return;};
+        let name=d.name.clone();let on=!self.muted(input);
+        if input&&on&&self.measuring{self.stop_meter();}
+        let id=self.send(Action::Mute(input,name.clone(),on));
+        self.pending_mutes.retain(|(i,n,_,_)|*i!=input||n!=&name);
+        self.pending_mutes.push((input,name,id,on));
+    }
+    fn stop_meter(&mut self){
+        self.wanted.store(false,Ordering::Release);self.measuring=false;self.meter_source=None;self.peak.store(0,Ordering::Relaxed);
+        self.send(Action::Meter(None));
+    }
+    pub fn toggle_meter(&mut self){if self.measuring{self.stop_meter();}else if let Some(d)=self.state.device(true){if !self.muted(true){let name=d.name.clone();self.measuring=true;self.meter_source=Some(name.clone());self.wanted.store(true,Ordering::Release);self.send(Action::Meter(Some(name)));}}}
     pub fn level(&self)->u8{if self.measuring{self.peak.load(Ordering::Relaxed)}else{0}}
-    pub fn poll(&mut self)->bool{let mut changed=false;while let Ok(s)=self.rx.try_recv(){changed|=s!=self.state;self.state=s;}if self.measuring&&(self.state.error.is_some()||self.state.device(true).is_none_or(|d|d.muted||Some(&d.name)!=self.meter_source.as_ref())){self.stop_meter();changed=true;}changed}
+    pub fn pending(&self)->bool{self.confirmed<self.next}
+    pub fn poll(&mut self)->bool{
+        let mut changed=false;
+        while let Ok(update)=self.rx.try_recv(){match update{
+            Update::Snapshot(rev,s) if rev>=self.confirmed&&rev>=self.snapshot_revision=>{
+                self.snapshot_revision=rev;changed|=s!=self.state;self.state=s;
+            }
+            Update::Snapshot(_,_)=>{}
+            Update::Ack(id,action,error)=>{
+                self.confirmed=self.confirmed.max(id);changed=true;
+                if let Action::Mute(input,name,on)=&action{
+                    // Successful acknowledgements update the confirmed value
+                    // immediately. Failed ones remove the optimistic overlay.
+                    if error.is_none()&&self.snapshot_revision<=id{
+                        let list=if *input{&mut self.state.inputs}else{&mut self.state.outputs};
+                        if let Some(d)=list.iter_mut().find(|d|&d.name==name){d.muted=*on;}
+                    }
+                    self.pending_mutes.retain(|(_,_,seq,_)|*seq!=id);
+                }
+                if !matches!(&action,Action::Meter(None)){
+                    if error.is_some()&&matches!(&action,Action::Meter(Some(_))){self.stop_meter();}
+                    self.command_error=error;
+                }
+            }
+        }}
+        if self.measuring&&(self.state.error.is_some()||self.muted(true)||self.state.device(true).is_none_or(|d|Some(&d.name)!=self.meter_source.as_ref())){self.stop_meter();changed=true;}
+        changed
+    }
 }
 pub fn play(prefs:&crate::config::Sound){
     if prefs.alert_sound=="none"||prefs.alert_volume==0{return;}

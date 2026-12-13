@@ -703,3 +703,10 @@ Sound effects preferences are saved atomically to the existing config.
 Volume changes preserve the current channel ratio. The optional recording
 process is explicitly stopped on navigation, close, mute or device change;
 no microphone stream is started by merely opening Sound.
+
+Sound device and alert selectors use anchored dropdowns with selected-item
+checks, bounded scrollable menus and outside-click/Escape dismissal. Mute
+uses optimistic UI with per-command acknowledgements, stale-snapshot
+rejection and separate reader/writer workers. Pending commands poll at 16ms;
+normal Sound polling stays at 100ms UI / 1s backend. Mic capture teardown on
+mute is off the UI thread; closing the page still guarantees process cleanup.

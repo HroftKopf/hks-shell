@@ -225,6 +225,7 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     ("settings-account", include_bytes!("../../assets/icons/settings/account.svg")),
     ("settings-nav-back", include_bytes!("../../assets/icons/settings/nav-back.svg")),
     ("settings-nav-forward", include_bytes!("../../assets/icons/settings/nav-forward.svg")),
+    ("settings-dropdown", include_bytes!("../../assets/icons/settings/dropdown.svg")),
     ("settings-wifi", include_bytes!("../../assets/icons/settings/wifi.svg")),
     ("settings-bluetooth", include_bytes!("../../assets/icons/settings/bluetooth.svg")),
     ("settings-network", include_bytes!("../../assets/icons/settings/network.svg")),

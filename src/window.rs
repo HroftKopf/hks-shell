@@ -99,10 +99,11 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
                 if let Some(state)=s.keymap.as_mut(){state.update_mask(mods_depressed,mods_latched,mods_locked,0,0,group);}
             }
             wl_keyboard::Event::Leave{surface,..} if surface==s.surface=>{
-                if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.unfocus_search();}
+                if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.unfocus_search();s.dirty|=settings.close_sound_menu();}
             }
             wl_keyboard::Event::Key{key,state:WEnum::Value(wl_keyboard::KeyState::Pressed),..}=>{
                 if let Some(settings)=s.settings.as_mut(){
+                    if key==1 && settings.close_sound_menu(){s.dirty=true;return;}
                     if settings.search_focused(){
                         let text=s.keymap.as_ref().map(|state|state.key_get_utf8((key+8).into())).unwrap_or_default();
                         let ctrl=s.keymap.as_ref().is_some_and(|state|state.mod_name_is_active(xkb::MOD_NAME_CTRL,xkb::STATE_MODS_EFFECTIVE));
@@ -348,7 +349,7 @@ fn run_window(settings:bool) {
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else{100_000_000}};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()){16_000_000}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {
