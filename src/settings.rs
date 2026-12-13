@@ -687,7 +687,8 @@ fn device_list_surface(list:Rect)->Rect{let [x,y,w,h]=list.0;Rect([x,y-2.0,w,h+4
 fn controls_top(count:usize)->f32{DEVICES_TOP+23.0+ROW_H*device_rows(count) as f32+15.0}
 fn advanced_top(count:usize,input:bool)->f32{controls_top(count)+ROW_H*(if input{3.0}else{4.0})+36.0}
 fn mixer_top(count:usize,input:bool)->f32{advanced_top(count,input)+23.0+ROW_H*2.0+50.0}
-fn sound_limit_height(content:Rect,count:usize,input:bool,height:f32)->f32{(mixer_top(count,input)+23.0+height.max(ROW_H)+20.0-content.0[3]).max(0.0)}
+const SOUND_BOTTOM_PAD:f32=60.0;
+fn sound_limit_height(content:Rect,count:usize,input:bool,height:f32)->f32{(mixer_top(count,input)+23.0+height.max(ROW_H)+SOUND_BOTTOM_PAD-content.0[3]).max(0.0)}
 #[cfg(test)]fn sound_limit(content:Rect,count:usize,input:bool,streams:usize)->f32{sound_limit_height(content,count,input,ROW_H*streams as f32)}
 fn mixer_row(c:Rect,count:usize,input:bool,index:usize,scroll:f32)->Rect{sound_row(c,mixer_top(count,input),index,scroll)}
 fn mixer_volume(r:Rect)->Rect{let [x,y,w,h]=r.0;let left=x+w*0.52;Rect([left,y+(h-18.0)*0.5,(x+w-106.0-left).max(16.0),18.0])}
@@ -1055,8 +1056,9 @@ impl Settings{
                         let v=members.iter().map(|d|d.volume()).max().unwrap_or(0);
                         if group.members.len()>1{
                             let r=mixer_expand(row);let [ex,ey,ew,eh]=r.0;
-                            let p=self.mixer_phase(key);let icon_rect=Rect([ex+(ew-13.0)*0.5,ey+(eh-13.0)*0.5,13.0,13.0]);
-                            for (name,opacity) in [("filetype:settings-nav-forward",1.0-p),("filetype:settings-dropdown",p)]{if opacity>0.0{row_layer.children.push(LayerNode{icon:Some(SceneIcon{name:name.into(),rect:icon_rect,opacity}),..Default::default()});}}
+                            let name=if self.expanded_apps.contains(&key){"filetype:settings-dropdown"}else{"filetype:settings-nav-forward"};
+                            let icon_rect=Rect([ex+(ew-13.0)*0.5,ey+(eh-13.0)*0.5,13.0,13.0]);
+                            row_layer.children.push(LayerNode{icon:Some(SceneIcon{name:name.into(),rect:icon_rect,opacity:1.0}),..Default::default()});
                         }
                         row_layer.children.push(LayerNode{icon:Some(SceneIcon{name:format!("mixer-app:{}\n{}",group.icon,group.title),rect:Rect([x+35.0,y+(h-23.0)*0.5,23.0,23.0]),opacity:1.0}),..Default::default()});
                         row_layer.children.push(row_label([x+65.0,y,(w*0.52-76.0).max(1.0),h],&group.title,14.0,FG,1));
@@ -1242,6 +1244,14 @@ mod tests{
             for row in &rows{assert!(row.offset+row.visible<=start+height+0.001);assert_eq!(row.interactive,row.visible>=ROW_H-0.01);}
             let mut closing=Vec::new();assert_eq!(mixer_child_rows(&mut closing,start,&ids,phase,false),height);
             assert!(closing.iter().all(|r|!r.interactive));
+        }
+    }
+    #[test]fn sound_scroll_leaves_bottom_space(){
+        let c=Rect([0.0,0.0,700.0,400.0]);
+        for input in [false,true]{
+            let height=ROW_H*6.0;let limit=sound_limit_height(c,2,input,height);
+            let bottom=mixer_top(2,input)+23.0+height-limit;
+            assert!((c.0[3]-bottom-SOUND_BOTTOM_PAD).abs()<0.001);
         }
     }
     #[test]fn mixer_controls_and_zoom_geometry(){
