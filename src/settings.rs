@@ -504,7 +504,7 @@ fn advanced_top(count:usize,input:bool)->f32{controls_top(count)+ROW_H*(if input
 fn mixer_top(count:usize,input:bool)->f32{advanced_top(count,input)+23.0+ROW_H*2.0+50.0}
 fn sound_limit(content:Rect,count:usize,input:bool,streams:usize)->f32{(mixer_top(count,input)+23.0+ROW_H*streams.max(1) as f32+20.0-content.0[3]).max(0.0)}
 fn mixer_row(c:Rect,count:usize,input:bool,index:usize,scroll:f32)->Rect{sound_row(c,mixer_top(count,input),index,scroll)}
-fn mixer_volume(r:Rect)->Rect{let [x,y,w,h]=r.0;let left=x+w*0.49;Rect([left,y+(h-18.0)*0.5,(x+w-106.0-left).max(16.0),18.0])}
+fn mixer_volume(r:Rect)->Rect{let [x,y,w,h]=r.0;let left=x+w*0.52;Rect([left,y+(h-18.0)*0.5,(x+w-106.0-left).max(16.0),18.0])}
 fn mixer_mute(r:Rect)->Rect{toggle_rect(r)}
 fn sound_row(content:Rect,top:f32,index:usize,scroll:f32)->Rect{let [x,y,w,_]=group_rect(content,top-scroll,1).0;Rect([x,y+index as f32*ROW_H,w,ROW_H])}
 fn tabs_rect(content:Rect,scroll:f32)->Rect{
@@ -519,7 +519,7 @@ fn device_row(content:Rect,index:usize,scroll:f32)->Rect{
     let [x,y,w,h]=sound_row(content,DEVICES_TOP,index,scroll).0;
     Rect([x+4.0,y+2.0,w-8.0,h-4.0])
 }
-fn slider_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;let left=x+w*0.49;Rect([left,y+(h-18.0)*0.5,(x+w-76.0-left).max(16.0),18.0])}
+fn slider_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;let left=x+w*0.52;Rect([left,y+(h-18.0)*0.5,(x+w-76.0-left).max(16.0),18.0])}
 fn sound_target(content:Rect,h:SoundHit,scroll:f32,count:usize,input:bool)->Rect{
     let (top,i)=match h{
         SoundHit::Tab(i)=>return tab_rect(content,scroll,i),

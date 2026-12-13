@@ -749,3 +749,12 @@ Device rows expand with actual device count and share the outer scroll view.
 Alert sound remains a dropdown; microphone capture stops on switching to Output.
 Sidebar uses #EDEDEE against #FAFAFA, with a final 1px separator and a 4px
 low-alpha edge shadow. Outer corner radius stays 16.
+
+Sound content uses an additional independent 1.15 zoom (nested scene
+transform and inverse pointer/scroll mapping); other pages and the sidebar
+are unchanged. Balance reset has a wider 56px hit rectangle. The inline
+Audio Mixer lists live Pulse sink-input streams, with per-stream volume and
+mute, optimistic feedback, channel-ratio preservation and the existing
+33ms coalesced slider writer. The outer scroll extent follows stream count.
+Playback streams can appear/disappear as apps start or stop audio; this is
+not a persistent list of installed applications or a full routing editor.

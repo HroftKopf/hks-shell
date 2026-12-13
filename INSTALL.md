@@ -196,6 +196,6 @@ experiments are recorded in the Git history, including
 
 Install `libpulse` on Arch (`sudo pacman -S --needed libpulse`) or
 `pulseaudio-utils` on Debian/Ubuntu, plus a running PulseAudio or
-PipeWire-Pulse server. `pavucontrol` is optional for the external mixer.
+PipeWire-Pulse server. The built-in playback mixer requires no external mixer application.
 Microphone testing is opt-in. The Sound page does not alter other apps'
 alert preferences; effects apply to hks-shell itself.
