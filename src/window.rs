@@ -274,7 +274,7 @@ fn run_window(settings:bool) {
     let mut applied=None;
     let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
-        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();}
+        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_wallpaper();}
         let (opacity,settled)=if settings{(1.0,true)}else{intro.sample(std::time::Instant::now())};
         if !settled {state.dirty=true;}
         if state.dirty {

@@ -1,0 +1,155 @@
+//! Manage the single global swaybg command in a user's Niri configuration.
+use std::{fs,io::Write,path::{Path,PathBuf},process::{Command,Stdio},sync::mpsc::{self,Receiver},time::Duration};
+use std::os::unix::{ffi::OsStrExt,fs::{MetadataExt,OpenOptionsExt}};
+#[derive(Debug)]
+struct Entry{line:usize,path:PathBuf,mode:String}
+fn config_path()->Result<PathBuf,String>{
+    std::env::var_os("NIRI_CONFIG").filter(|p|!p.is_empty()).map(PathBuf::from)
+        .or_else(||std::env::var_os("XDG_CONFIG_HOME").filter(|p|!p.is_empty()).map(PathBuf::from).map(|p|p.join("niri/config.kdl")))
+        .or_else(||std::env::var_os("HOME").map(PathBuf::from).map(|p|p.join(".config/niri/config.kdl")))
+        .ok_or("Niri configuration path unavailable")?.canonicalize().map_err(|e|format!("Niri configuration: {e}"))
+}
+fn valid_path(path:&Path)->bool{
+    path.is_absolute()&&path.to_str().is_some_and(|s|!s.chars().any(|c|c=='"'||c=='\\'||c.is_control()))
+}
+fn image_path(path:&Path)->bool{
+    path.extension().and_then(|s|s.to_str()).is_some_and(|s|matches!(s.to_ascii_lowercase().as_str(),"png"|"jpg"|"jpeg"|"bmp"|"webp"))
+}
+// Deliberately support only the simple single-line command, not arbitrary KDL.
+fn entry(text:&str)->Result<Entry,String>{
+    let mut found=None;
+    let mut comments=0usize;
+    for (line,raw) in text.lines().enumerate(){
+        let t=raw.trim();
+        if comments==0&&(t.starts_with("//")||t.starts_with("/-")){continue;}
+        comments+=t.matches("/*").count();
+        if comments==0&&t.starts_with("spawn-at-startup")&&t.contains("swaybg"){
+            let parts=t["spawn-at-startup".len()..].trim().split('"').collect::<Vec<_>>();
+            if found.is_some()||parts.len()!=11||[0,2,4,6,8].iter().any(|&i|!parts[i].trim().is_empty())||
+                !matches!(parts[10].trim(),""|";")||parts[1]!="swaybg"||parts[3]!="-i"||parts[7]!="-m"||
+                !valid_path(Path::new(parts[5]))||!matches!(parts[9],"fill"|"fit"|"stretch"|"center"|"tile"){
+                return Err("Unsupported swaybg startup syntax; configuration unchanged.".into());
+            }
+            found=Some(Entry{line,path:PathBuf::from(parts[5]),mode:parts[9].into()});
+        }
+        comments=comments.saturating_sub(t.matches("*/").count());
+    }
+    found.ok_or("No supported swaybg startup entry in Niri config.".into())
+}
+fn replace(text:&str,e:&Entry,path:&Path)->Result<String,String>{
+    if !valid_path(path){return Err("Unsupported wallpaper filename.".into());}
+    let mut output=String::new();
+    for (i,line) in text.split_inclusive('\n').enumerate(){
+        if i!=e.line{output.push_str(line);continue;}
+        let needle=format!("\"{}\"",e.path.display());
+        if line.matches(&needle).count()!=1{return Err("Ambiguous wallpaper path.".into());}
+        output.push_str(&line.replacen(&needle,&format!("\"{}\"",path.display()),1));
+    }
+    Ok(output)
+}
+fn scan(root:&Path,depth:u8,files:&mut Vec<PathBuf>,budget:&mut usize){
+    if depth>5||*budget==0{return;}
+    let Ok(items)=fs::read_dir(root)else{return;};
+    for item in items.flatten(){
+        if *budget==0{return;} *budget-=1;
+        let Ok(kind)=item.file_type()else{continue;};
+        let path=item.path();
+        if kind.is_dir(){scan(&path,depth+1,files,budget);}
+        else if kind.is_file()&&image_path(&path)&&valid_path(&path){files.push(path);}
+    }
+}
+fn load()->Result<(PathBuf,Vec<PathBuf>),String>{
+    let text=fs::read_to_string(config_path()?).map_err(|e|e.to_string())?;
+    let e=entry(&text)?;let mut files=Vec::new();let mut budget=4096;
+    if let Some(home)=std::env::var_os("HOME"){scan(&PathBuf::from(home).join(".config/wallpapers"),0,&mut files,&mut budget);}
+    if let Some(parent)=e.path.parent(){scan(parent,0,&mut files,&mut budget);}
+    files.push(e.path.clone());files.sort();files.dedup();Ok((e.path,files))
+}
+// Never kill all swaybg processes: match the previous invocation and session.
+fn matching_processes(e:&Entry)->Vec<u32>{
+    let (Some(display),Some(runtime))=(std::env::var_os("WAYLAND_DISPLAY"),std::env::var_os("XDG_RUNTIME_DIR"))else{return Vec::new();};
+    let display=[b"WAYLAND_DISPLAY=".as_slice(),display.as_bytes()].concat();
+    let runtime=[b"XDG_RUNTIME_DIR=".as_slice(),runtime.as_bytes()].concat();
+    let Ok(me)=fs::metadata("/proc/self")else{return Vec::new();};
+    let Ok(procs)=fs::read_dir("/proc")else{return Vec::new();};
+    procs.flatten().filter_map(|p|{
+        let pid=p.file_name().to_string_lossy().parse::<u32>().ok()?;
+        if fs::metadata(p.path()).ok()?.uid()!=me.uid(){return None;}
+        let cmd=fs::read(p.path().join("cmdline")).ok()?;
+        let args=cmd.split(|&v|v==0).filter(|a|!a.is_empty()).collect::<Vec<_>>();
+        if args.len()!=5||args[0].rsplit(|&v|v==b'/').next()!=Some(b"swaybg".as_slice())||
+            args[1]!=b"-i"||args[2]!=e.path.as_os_str().as_bytes()||args[3]!=b"-m"||args[4]!=e.mode.as_bytes(){return None;}
+        let env=fs::read(p.path().join("environ")).ok()?;
+        (env.split(|&v|v==0).any(|s|s==display.as_slice())&&env.split(|&v|v==0).any(|s|s==runtime.as_slice())).then_some(pid)
+    }).collect()
+}
+fn apply(path:&Path)->Result<String,String>{
+    let path=path.canonicalize().map_err(|e|e.to_string())?;
+    if !path.is_file()||!image_path(&path)||!valid_path(&path){return Err("Choose a supported local image.".into());}
+    let cfg=config_path()?;let original=fs::read_to_string(&cfg).map_err(|e|e.to_string())?;
+    let e=entry(&original)?;
+    if e.path==path{return Ok("Already selected.".into());}
+    if std::env::var_os("WAYLAND_DISPLAY").is_none(){return Err("No Wayland session.".into());}
+    let updated=replace(&original,&e,&path)?;
+    let dir=cfg.parent().ok_or("Missing configuration directory")?;
+    let tmp=dir.join(format!(".hks-wallpaper-{}.kdl",std::process::id()));
+    let mut f=fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
+    let result=(||->Result<String,String>{
+        f.set_permissions(fs::metadata(&cfg).map_err(|e|e.to_string())?.permissions()).map_err(|e|e.to_string())?;
+        f.write_all(updated.as_bytes()).map_err(|e|e.to_string())?;f.sync_all().map_err(|e|e.to_string())?;
+        let validation=Command::new("niri").arg("validate").arg("--config").arg(&tmp).output().map_err(|e|e.to_string())?;
+        if !validation.status.success(){return Err("Niri rejected the candidate configuration; original unchanged.".into());}
+        if fs::read_to_string(&cfg).map_err(|e|e.to_string())?!=original{return Err("Niri configuration changed externally; retry.".into());}
+        let old=matching_processes(&e);
+        let mut child=Command::new("swaybg").arg("-i").arg(&path).arg("-m").arg(&e.mode)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+        std::thread::sleep(Duration::from_millis(250));
+        match child.try_wait(){Ok(None)=>{},Ok(Some(_))=>return Err("swaybg failed to start; original unchanged.".into()),Err(e)=>{let _=child.kill();let _=child.wait();return Err(e.to_string());}}
+        let save=(||->Result<(),String>{
+            if fs::read_to_string(&cfg).map_err(|e|e.to_string())?!=original{return Err("Niri configuration changed externally; retry.".into());}
+            fs::rename(&tmp,&cfg).map_err(|e|e.to_string())
+        })();
+        if let Err(err)=save{let _=child.kill();let _=child.wait();return Err(err);}
+        crate::reap::reap(child);
+        let still=matching_processes(&e);let mut failed=false;
+        for pid in old.iter().filter(|pid|still.contains(pid)){
+            if !Command::new("kill").args(["-TERM",&pid.to_string()]).status().is_ok_and(|s|s.success()){failed=true;}
+        }
+        Ok(if failed||old.is_empty(){"Saved. Previous swaybg process not confirmed stopped.".into()}else{"Wallpaper applied and saved to Niri.".into()})
+    })();
+    let _=fs::remove_file(&tmp);result
+}
+#[derive(Default)]
+pub struct Wallpaper{
+    pub current:Option<PathBuf>,pub files:Vec<PathBuf>,pub status:Option<String>,
+    task:Option<Receiver<Result<String,String>>>,
+}
+impl Wallpaper{
+    pub fn refresh(&mut self){
+        if self.busy(){return;}
+        match load(){Ok((current,files))=>{self.current=Some(current);self.files=files;self.status=None;},Err(e)=>{self.current=None;self.files.clear();self.status=Some(e);}}
+    }
+    pub fn busy(&self)->bool{self.task.is_some()}
+    pub fn select(&mut self,index:usize){
+        if self.busy(){return;}
+        let Some(path)=self.files.get(index).cloned()else{return;};
+        let (tx,rx)=mpsc::channel();self.task=Some(rx);self.status=Some("Applying wallpaper…".into());
+        std::thread::spawn(move||{let _=tx.send(apply(&path));});
+    }
+    pub fn poll(&mut self)->bool{
+        let Some(rx)=self.task.as_ref()else{return false;};
+        let result=match rx.try_recv(){Ok(r)=>r,Err(mpsc::TryRecvError::Empty)=>return false,Err(mpsc::TryRecvError::Disconnected)=>Err("Wallpaper worker stopped.".into())};
+        self.task=None;self.refresh();self.status=Some(match result{Ok(s)|Err(s)=>s});true
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn changes_only_the_wallpaper_path(){
+        let src="// wallpaper\nspawn-at-startup \"swaybg\" \"-i\" \"/home/a/old image.png\" \"-m\" \"fill\"\nspawn-at-startup \"other\"\n";
+        let e=entry(src).unwrap();assert_eq!(e.mode,"fill");assert_eq!(replace(src,&e,Path::new("/home/a/new.png")).unwrap(),src.replace("old image.png","new.png"));
+        assert!(replace(src,&e,Path::new("/home/a/bad\".png")).is_err());
+        assert!(entry(&format!("{src}{src}")).is_err());
+        assert!(entry("// spawn-at-startup \"swaybg\" \"-i\" \"/a.png\" \"-m\" \"fill\"").is_err());
+    }
+}

@@ -5,6 +5,7 @@ mod frame;
 mod window;
 mod settings;
 mod audio;
+mod wallpaper;
 mod clipboard;
 mod config;
 mod geometry;
