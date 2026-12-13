@@ -742,3 +742,10 @@ change volume. Existing live slider and optimistic mute paths are preserved.
 Integrated sidebar boundary refinement: opaque #EFEFF0 sidebar against
 #FAFAFA content, a 1 logical-pixel separator and only a 6px faint edge shadow.
 Outer window geometry remains 16px.
+
+Sound page: shared Sound Effects above an Output/Input segmented control;
+selected tab shows a direct device list and only its relevant controls.
+Device rows expand with actual device count and share the outer scroll view.
+Alert sound remains a dropdown; microphone capture stops on switching to Output.
+Sidebar uses #EDEDEE against #FAFAFA, with a final 1px separator and a 4px
+low-alpha edge shadow. Outer corner radius stays 16.
