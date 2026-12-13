@@ -781,3 +781,9 @@ geometry follow the animated gap, including hit tests and scroll limits.
 The four options fade and sharpen using the launcher reveal curve and the
 same 25-tap kernel in a clipped isolated group, only during transition.
 Closing reverses the normalized phase; the lower row shadow follows opacity.
+
+Alert disclosure correction: a single white 96px-wide selector surface
+extends downward from its original header, with invariant x/y/width and
+one shared outline/shadow. Option clipping and hit regions use the same
+selector bounds, not the enclosing Sound Effects width. Lower rows still
+shift by the animated height; the existing reversible fade/blur is retained.

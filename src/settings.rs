@@ -612,7 +612,7 @@ impl Settings{
         let scroll=self.sound_scroll.min(self.sound_max_scroll(c));
         if self.alert_open&&self.alert_phase>0.35{
             let rect=alert_rect(c,scroll);
-            let visible=Rect([rect.0[0],rect.0[1],rect.0[2],self.alert_offset().min(ALERT_HEIGHT)]);
+            let visible=Rect([rect.0[0],rect.0[1],rect.0[2],(self.alert_offset()-2.0).max(0.0).min(ALERT_HEIGHT)]);
             if contains(visible,p){for i in 0..ALERT_ITEMS.len(){if contains(alert_item(rect,i),p){return Some(SoundHit::MenuItem(i));}}}
         }
         let a=self.audio.as_ref()?;
@@ -676,6 +676,42 @@ impl Settings{
         if h==SoundHit::AlertVolume{let mut s=self.config.sound.clone();s.alert_volume=(v*100.0).round() as u32;self.save_sound(s);self.drag_device=None;self.drag_sent=None;return true;}
         self.send_live_slider(h,v,true);self.drag_device=None;self.drag_sent=None;true
     }
+    fn alert_picker(&self,root:&mut LayerNode,header:Rect,tone:&str,gap:f32,opacity:f32){
+        let [x,y,w,h]=header.0;
+        let rect=alert_surface(header,gap);
+        if opacity>0.0{
+            let mut shadow=control_shadow(rect,6.0);
+            shadow.panel.as_mut().unwrap().opacity=opacity;
+            root.children.push(shadow);
+        }
+        let hovered=self.hover==Some(Hit::Audio(SoundHit::AlertSound));
+        let mut surface=plate(rect,6.0,if hovered&&gap<=0.01{[0.94,0.94,0.95,1.0]}else{[1.0;4]});
+        surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.055];surface.outline_width=0.6;
+        let mut control=LayerNode{panel:Some(surface),..Default::default()};
+        control.children.push(row_label([x+8.0,y,w-32.0,h],tone,13.0,FG,2));
+        let arrow=Rect([x+w-22.0,y+(h-16.0)*0.5,16.0,16.0]);
+        let mut arrow_bg=plate(arrow,5.0,[0.91,0.91,0.92,1.0]);arrow_bg.transition=0.0;
+        control.children.push(LayerNode{panel:Some(arrow_bg),..Default::default()});
+        control.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-popup-arrows".into(),rect:arrow,opacity:1.0}),..Default::default()});
+        if gap>0.01&&opacity>0.0{
+            let rect=Rect([x,y+h,w,ALERT_HEIGHT]);
+            // Inset the viewport from the rounded outer edge. No separate
+            // panel, shadow or border between header and options.
+            let clip=Rect([x+2.0,y+h,w-4.0,(gap-2.0).max(0.0).min(ALERT_HEIGHT)]);
+            let mut list=LayerNode{clip:Some(clip),blur:3.0*(1.0-opacity),..Default::default()};
+            list.transform.opacity=opacity;
+            for (i,(key,name)) in ALERT_ITEMS.iter().enumerate(){
+                let r=alert_item(rect,i);let [rx,ry,rw,rh]=r.0;
+                let hovered=self.hover==Some(Hit::Audio(SoundHit::MenuItem(i)));
+                if hovered{let mut fill=plate(r,4.0,ACCENT);fill.transition=0.0;list.children.push(LayerNode{panel:Some(fill),..Default::default()});}
+                let color=if hovered{[255;4]}else{FG};
+                if *key==self.config.sound.alert_sound.as_str(){list.children.push(row_label([rx+1.0,ry,16.0,rh],"✓",12.0,color,2));}
+                list.children.push(row_label([rx+20.0,ry,rw-24.0,rh],name,13.0,color,2));
+            }
+            control.children.push(list);
+        }
+        root.children.push(control);
+    }
     fn sound_scene(&self,root:&mut LayerNode,c:Rect){
         let Some(a)=self.audio.as_ref()else{return;};
         let count=self.sound_device_count();let is_input=self.sound_input;
@@ -696,34 +732,16 @@ impl Settings{
         let mut backing_panel=plate(backing,9.0,GROUP_FILL);backing_panel.transition=0.0;
         body.children.push(LayerNode{panel:Some(backing_panel),..Default::default()});
         add_group(&mut body,c,EFFECTS_TOP-scroll,"Sound Effects",&[("Interface sounds",""),("Alert volume",""),("Alert sound","")],false,false);
-        add_select(&mut body,target(SoundHit::AlertSound),tone,true,self.hover==Some(Hit::Audio(SoundHit::AlertSound)),None);
-        if gap>0.01&&opacity>0.0{
-            let rect=alert_rect(c,scroll);let [x,y,w,_]=rect.0;
-            let clip=Rect([x,y,w,gap.min(ALERT_HEIGHT)]);
-            let mut list=LayerNode{clip:Some(clip),blur:3.0*(1.0-opacity),..Default::default()};
-            list.transform.opacity=opacity;
-            for (i,(key,name)) in ALERT_ITEMS.iter().enumerate(){
-                let r=alert_item(rect,i);let [rx,ry,rw,rh]=r.0;
-                let hovered=self.hover==Some(Hit::Audio(SoundHit::MenuItem(i)));
-                if hovered{let mut fill=plate(r,5.0,ACCENT);fill.transition=0.0;list.children.push(LayerNode{panel:Some(fill),..Default::default()});}
-                let color=if hovered{[255;4]}else{FG};
-                if *key==self.config.sound.alert_sound.as_str(){list.children.push(row_label([rx+8.0,ry,20.0,rh],"✓",12.0,color,2));}
-                list.children.push(row_label([rx+35.0,ry,rw-48.0,rh],name,13.0,color,1));
-            }
-            body.children.push(list);
-        }
         let lower=sound_row(c,EFFECTS_TOP,3,after);
         let [x,y,w,h]=lower.0;
-        if opacity>0.0{
-            let mut shadow=control_shadow(lower,9.0);
-            shadow.panel.as_mut().unwrap().opacity=opacity;
-            body.children.push(shadow);
-        }
         let mut lower_surface=plate(lower,9.0,GROUP_FILL);lower_surface.transition=0.0;
         body.children.push(LayerNode{panel:Some(lower_surface),..Default::default()});
         if gap<1.0{body.children.push(LayerNode{panel:Some(plate(Rect([x+12.0,y,w-24.0,1.0]),0.5,[0.28,0.34,0.39,0.085])),..Default::default()});}
         body.children.push(row_label([x+12.0,y,w*0.52-22.0,h],"Test sound",14.0,FG,1));
         add_sound_button(&mut body,target(SoundHit::Preview),"Play",true,self.hover==Some(Hit::Audio(SoundHit::Preview)));
+        // A single white surface grows from the actual selector, never the
+        // width of the enclosing Sound Effects group. Paint above its backing.
+        self.alert_picker(&mut body,target(SoundHit::AlertSound),tone,gap,opacity);
         add_toggle_progress(&mut body,target(SoundHit::Effects),self.toggle_progress(2,self.config.sound.interface_sounds),self.hover==Some(Hit::Audio(SoundHit::Effects)));
 
         // Integrated segmented selector and directly selectable device list.
@@ -851,9 +869,10 @@ impl Settings{
 }
 const ALERT_ROW:f32=24.0;
 const ALERT_HEIGHT:f32=ALERT_ROW*4.0+10.0;
+fn alert_surface(header:Rect,gap:f32)->Rect{let [x,y,w,h]=header.0;Rect([x,y,w,h+gap.max(0.0)])}
 fn alert_rect(c:Rect,scroll:f32)->Rect{
-    let [x,y,w,h]=sound_row(c,EFFECTS_TOP,2,scroll).0;
-    Rect([x+5.0,y+h,w-10.0,ALERT_HEIGHT])
+    let [x,y,w,h]=sound_target(c,SoundHit::AlertSound,scroll,0,false).0;
+    Rect([x,y+h,w,ALERT_HEIGHT])
 }
 fn alert_item(rect:Rect,i:usize)->Rect{let [x,y,w,_]=rect.0;Rect([x+3.0,y+5.0+i as f32*ALERT_ROW,w-6.0,ALERT_ROW])}
 fn meter_count(level:u8)->usize{(usize::from(level.min(100))*METER_SEGMENTS+99)/100}
@@ -870,20 +889,6 @@ fn add_sound_button(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool
     surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.065];surface.outline_width=0.6;
     root.children.push(LayerNode{panel:Some(surface),..Default::default()});
     root.children.push(row_label([x+3.0,y,w-6.0,h],name,11.0,if enabled{FG}else{MUTED},2));
-}
-fn add_select(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool,icon:Option<&str>){
-    let [x,y,w,h]=r.0;
-    let mut surface=plate(r,6.0,if hover&&enabled{[0.94,0.94,0.95,1.0]}else{[1.0;4]});
-    surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.055];surface.outline_width=0.6;
-    // Text and chevron are inset and clipped by their own bounds. No isolated texture needed.
-    let mut control=LayerNode{panel:Some(surface),..Default::default()};
-    let inset=if let Some(icon)=icon{control.children.push(LayerNode{icon:Some(SceneIcon{name:icon.into(),rect:Rect([x+7.0,y+(h-16.0)*0.5,16.0,16.0]),opacity:if enabled{0.85}else{0.4}}),..Default::default()});27.0}else{8.0};
-    control.children.push(row_label([x+inset,y,(w-inset-24.0).max(1.0),h],name,13.0,if enabled{FG}else{MUTED},2));
-    let arrow=Rect([x+w-22.0,y+(h-16.0)*0.5,16.0,16.0]);
-    let mut arrow_bg=plate(arrow,5.0,[0.91,0.91,0.92,1.0]);arrow_bg.transition=0.0;
-    control.children.push(LayerNode{panel:Some(arrow_bg),..Default::default()});
-    control.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-popup-arrows".into(),rect:arrow,opacity:if enabled{1.0}else{0.4}}),..Default::default()});
-    root.children.push(control);
 }
 fn search_label(rect:Rect,query:&str,focused:bool)->LayerNode{
     let [x,y,w,h]=rect.0;
@@ -1022,7 +1027,17 @@ mod tests{
     }
     #[test]fn inline_alert_pushes_every_lower_control(){
         let c=sound_content(layout(INITIAL).unwrap().content);
+        let header=sound_target(c,SoundHit::AlertSound,0.0,1,false);
         let r=alert_rect(c,0.0);let item=alert_item(r,3);
+        assert_eq!(r.0[0],header.0[0]);assert_eq!(r.0[2],header.0[2]);
+        assert_eq!(r.0[1],header.0[1]+header.0[3]);
+        assert_eq!(alert_surface(header,0.0).0,header.0);
+        for gap in [0.0,20.0,ALERT_HEIGHT,ALERT_HEIGHT+4.0]{
+            let expanded=alert_surface(header,gap);
+            assert_eq!(expanded.0[0],header.0[0]);assert_eq!(expanded.0[1],header.0[1]);
+            assert_eq!(expanded.0[2],header.0[2]);assert_eq!(expanded.0[3],header.0[3]+gap);
+        }
+        assert!(item.0[0]>=header.0[0]&&item.0[0]+item.0[2]<=header.0[0]+header.0[2]);
         assert!(item.0[1]+item.0[3]<=r.0[1]+r.0[3]);
         let before=sound_target(c,SoundHit::Preview,0.0,1,false);
         let after=sound_target(c,SoundHit::Preview,-ALERT_HEIGHT,1,false);
