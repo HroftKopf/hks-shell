@@ -101,16 +101,37 @@ pub fn choices(o:&Output,kind:usize)->Vec<Choice>{
         0=>{let mut sizes=Vec::new();for mode in &o.modes{if let Some((size,_))=mode.split_once('@'){if !sizes.iter().any(|(s,_)|s==size){sizes.push((size.to_owned(),mode.clone()));}}}
             sizes.into_iter().map(|(size,mode)|make(size.replace('x'," × "),mode)).collect()}
         1=>{let size=o.mode.split('@').next().unwrap_or("");o.modes.iter().filter_map(|m|{let (s,hz)=m.split_once('@')?;if s!=size{return None;}Some(make(format!("{} Hz",hz.trim_end_matches('0').trim_end_matches('.')),m.clone()))}).collect()}
-        2=>{let mut scales=vec![0.75f32,1.0,1.1,1.2,1.25,1.5,1.75,2.0,2.25,2.5,3.0];if o.scale.is_finite()&&!scales.iter().any(|s|(*s-o.scale).abs()<0.001){scales.push(o.scale);scales.sort_by(f32::total_cmp);}scales.into_iter().map(|v|make(format!("{:.0}%",v*100.0),v.to_string())).collect()}
+        2=>{
+            let mut list:Vec<_>=(80..=300).step_by(20).map(|p|make(format!("{p}%"),(p as f32/100.0).to_string())).collect();
+            list.push(make("Custom…".into(),"custom".into()));list
+        }
         _=>["normal","90","180","270","flipped","flipped-90","flipped-180","flipped-270"].into_iter().map(|v|make(if v=="normal"{"Standard".into()}else if v.starts_with("flipped"){v.replace('-', " ")}else{format!("{v}°")},v.into())).collect(),
     }
 }
-pub fn selected(o:&Output,kind:usize,c:&Choice)->bool{match kind{0=>o.mode.split('@').next()==c.value.split('@').next(),1=>o.mode==c.value,2=>c.value.parse::<f32>().is_ok_and(|v|(o.scale-v).abs()<0.001),_=>o.transform==c.value}}
+/// Accept a percentage, not a scale factor. Reject non-finite/out-of-range
+/// values before launching the independent preview watchdog.
+pub fn custom_scale(text:&str)->Option<f32>{
+    let text=text.trim();let text=text.strip_suffix('%').unwrap_or(text).trim().replace(',',".");
+    if text.is_empty()||!text.chars().all(|c|c.is_ascii_digit()||c=='.'){return None;}
+    let p=text.parse::<f32>().ok()?;
+    (p.is_finite()&&(75.0..=300.0).contains(&p)).then_some(p/100.0)
+}
+pub fn scale_text(scale:f32)->String{
+    format!("{:.2}",scale*100.0).trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+pub fn selected(o:&Output,kind:usize,c:&Choice)->bool{match kind{0=>o.mode.split('@').next()==c.value.split('@').next(),1=>o.mode==c.value,2=>if c.value=="custom"{!(80..=300).step_by(20).any(|p|(o.scale-p as f32/100.0).abs()<0.001)}else{c.value.parse::<f32>().is_ok_and(|v|(o.scale-v).abs()<0.001)},_=>o.transform==c.value}}
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn custom_percent_validation_and_label(){
+        for (text,expected) in [("80",0.8),("110%",1.1),("125.5",1.255),("125,5",1.255),("75",0.75),("300",3.0)]{
+            assert!((custom_scale(text).unwrap()-expected).abs()<0.0001);
+        }
+        for text in ["","NaN","inf","74","301","1.2","12..5","-100","120%%"]{assert!(custom_scale(text).is_none());}
+        assert_eq!(scale_text(1.2),"120");assert_eq!(scale_text(1.255),"125.5");
+    }
     #[test]fn parse_and_filter_modes(){
         let fields=["DP-1","Vendor","Monitor","3440x1440@180.000","1.2","normal","0","0","2867","1200","1","0","3440x1440@180.000,3440x1440@60.000,1920x1080@60.000"];
         let line=format!("O\t{}",fields.iter().map(|s|s.bytes().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("")).collect::<Vec<_>>().join("\t"));
-        let o=parse(&line).unwrap();assert_eq!(choices(&o,0).len(),2);assert_eq!(choices(&o,1).len(),2);assert!(choices(&o,2).iter().any(|c|selected(&o,2,c)));
+        let mut o=parse(&line).unwrap();assert_eq!(choices(&o,0).len(),2);assert_eq!(choices(&o,1).len(),2);let scales=choices(&o,2);assert_eq!(scales.len(),13);assert_eq!(scales[0].label,"80%");assert_eq!(scales[11].label,"300%");assert_eq!(scales[12].value,"custom");assert!(selected(&o,2,&scales[2]));assert!(!selected(&o,2,&scales[12]));o.scale=1.1;assert!(selected(&o,2,&scales[12]));
     }
 }
