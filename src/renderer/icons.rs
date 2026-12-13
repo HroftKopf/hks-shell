@@ -226,6 +226,7 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     ("settings-nav-back", include_bytes!("../../assets/icons/settings/nav-back.svg")),
     ("settings-nav-forward", include_bytes!("../../assets/icons/settings/nav-forward.svg")),
     ("settings-dropdown", include_bytes!("../../assets/icons/settings/dropdown.svg")),
+    ("settings-popup-arrows", include_bytes!("../../assets/icons/settings/popup-arrows.svg")),
     ("settings-audio-mic", include_bytes!("../../assets/icons/settings/audio-mic.svg")),
     ("settings-audio-speaker", include_bytes!("../../assets/icons/settings/audio-speaker.svg")),
     ("settings-audio-muted", include_bytes!("../../assets/icons/settings/audio-muted.svg")),

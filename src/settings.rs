@@ -318,9 +318,9 @@ impl Settings {
         let [sx,sy,sw,_]=l.sidebar.0;
         let search=search_rect(l.sidebar);
         let [x,y,w,h]=search.0;
-        let mut field=plate(search,h*0.5,[0.925,0.925,0.93,1.0]);
+        let mut field=plate(search,h*0.5,[1.0;4]);
         field.transition=0.0;
-        field.outline=[1.0,1.0,1.0,0.85];field.outline_width=0.8;
+        field.outline=[0.0,0.0,0.0,0.035];field.outline_width=0.6;
         if self.search_focused{field.outline=ACCENT;field.outline_width=1.0;}
         sidebar.children.push(LayerNode{panel:Some(field),..Default::default()});
         sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
@@ -816,18 +816,18 @@ impl Settings{
             let (rect,count)=menu_layout(c,scroll,menu);
             let [x,y,w,h]=rect.0;
             let first=menu.first.min(menu.items.len().saturating_sub(count));
-            let mut shadow=plate(Rect([x,y+2.0,w,h]),9.0,[0.0,0.0,0.0,0.13]);shadow.shadow_softness=12.0;
+            let mut shadow=plate(Rect([x,y+3.0,w,h]),8.0,[0.0,0.0,0.0,0.16]);shadow.transition=0.0;shadow.shadow_softness=15.0;
             root.children.push(LayerNode{panel:Some(shadow),..Default::default()});
-            let mut surface=plate(rect,9.0,[0.985,0.985,0.99,1.0]);surface.outline=[0.86,0.86,0.88,1.0];surface.outline_width=0.65;
-            let mut popup=LayerNode{panel:Some(surface),mask_to_panel:true,..Default::default()};
+            let mut surface=plate(rect,8.0,[0.985,0.985,0.988,1.0]);surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.095];surface.outline_width=0.6;
+            let mut popup=LayerNode{panel:Some(surface),clip:Some(rect),..Default::default()};
             for i in 0..count{
                 let index=first+i;let Some((key,title))=menu.items.get(index)else{break;};
                 let r=menu_row(rect,i);let [x,y,w,h]=r.0;
                 let hovered=self.hover==Some(Hit::Audio(SoundHit::MenuItem(index)));
-                if hovered{popup.children.push(LayerNode{panel:Some(plate(r,5.0,ACCENT)),..Default::default()});}
+                if hovered{let mut highlight=plate(r,4.0,ACCENT);highlight.transition=0.0;popup.children.push(LayerNode{panel:Some(highlight),..Default::default()});}
                 let color=if hovered{[255;4]}else{FG};
-                if key==&menu.selected{popup.children.push(row_label([x+7.0,y,20.0,h],"✓",14.0,color,2));}
-                popup.children.push(row_label([x+29.0,y,w-39.0,h],title,13.0,color,1));
+                if key==&menu.selected{popup.children.push(row_label([x+2.0,y,17.0,h],"✓",12.0,color,2));}
+                popup.children.push(row_label([x+23.0,y,w-30.0,h],title,13.0,color,1));
             }
             if menu.items.len()>count&&count>0{let track=h-12.0;let thumb=track*count as f32/menu.items.len() as f32;let offset=(track-thumb)*first as f32/(menu.items.len()-count) as f32;popup.children.push(LayerNode{panel:Some(plate(Rect([x+w-4.0,y+6.0+offset,2.0,thumb]),1.0,[0.4,0.4,0.4,0.45])),..Default::default()});}
             root.children.push(popup);
@@ -842,22 +842,26 @@ impl Settings{
         menu.first=selected.saturating_sub(count.saturating_sub(1)).min(menu.items.len().saturating_sub(count));
     }
 }
-const MENU_ROW:f32=30.0;
+const MENU_ROW:f32=24.0;
+const MENU_PAD:f32=5.0;
 fn menu_layout(c:Rect,scroll:f32,menu:&SoundMenu)->(Rect,usize){
     let [cx,cy,cw,ch]=c.0;let [ax,ay,aw,ah]=sound_target(c,menu.anchor(),scroll,0,false).0;
     let top=cy+52.0;let bottom=cy+ch-4.0;
-    let below=(bottom-(ay+ah+4.0)).max(0.0);let above=(ay-4.0-top).max(0.0);
-    let preferred=menu.items.len().min(7);
-    let down=below>=preferred as f32*MENU_ROW+10.0||below>=above;
-    let space=if down{below}else{above};
-    let count=preferred.min(((space-10.0)/MENU_ROW).floor().max(1.0) as usize);
-    let h=count as f32*MENU_ROW+10.0;
-    let w=aw.max(120.0).min((cw-16.0).max(1.0));
+    // A native-style pop-up picker opens over its value: the selected
+    // menu row shares the button's centerline whenever space permits.
+    // Keep the popup stationary when its internal visible range scrolls.
+    let capacity=((bottom-top-2.0*MENU_PAD)/MENU_ROW).floor().max(1.0) as usize;
+    let count=menu.items.len().min(7).min(capacity);
+    let h=count as f32*MENU_ROW+2.0*MENU_PAD;
+    let w=aw.max(114.0).min((cw-16.0).max(1.0));
     let x=(ax+aw-w).clamp(cx+4.0,(cx+cw-w-4.0).max(cx+4.0));
-    let y=(if down{ay+ah+4.0}else{ay-h-4.0}).clamp(top,(bottom-h).max(top));
+    let selected=menu.items.iter().position(|(key,_)|key==&menu.selected).unwrap_or(0);
+    let opening_first=selected.saturating_sub(count.saturating_sub(1)).min(menu.items.len().saturating_sub(count));
+    let row=selected.saturating_sub(opening_first).min(count.saturating_sub(1));
+    let y=(ay+ah*0.5-MENU_PAD-(row as f32+0.5)*MENU_ROW).clamp(top,(bottom-h).max(top));
     (Rect([x,y,w,h]),count)
 }
-fn menu_row(rect:Rect,i:usize)->Rect{let [x,y,w,_]=rect.0;Rect([x+5.0,y+5.0+i as f32*MENU_ROW,w-10.0,MENU_ROW])}
+fn menu_row(rect:Rect,i:usize)->Rect{let [x,y,w,_]=rect.0;Rect([x+MENU_PAD,y+MENU_PAD+i as f32*MENU_ROW,w-2.0*MENU_PAD,MENU_ROW])}
 fn meter_count(level:u8)->usize{(usize::from(level.min(100))*METER_SEGMENTS+99)/100}
 fn audio_icon(input:bool,d:Option<&crate::audio::Device>)->&'static str{
     if input{return "filetype:settings-audio-mic";}
@@ -875,13 +879,16 @@ fn add_sound_button(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool
 }
 fn add_select(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool,icon:Option<&str>){
     let [x,y,w,h]=r.0;
-    let mut surface=plate(r,6.0,if hover&&enabled{[0.91,0.92,0.94,1.0]}else{[0.995,0.995,0.998,1.0]});
-    surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.075];surface.outline_width=0.6;
+    let mut surface=plate(r,6.0,if hover&&enabled{[0.94,0.94,0.95,1.0]}else{[1.0;4]});
+    surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.055];surface.outline_width=0.6;
     // Text and chevron are inset and clipped by their own bounds. No isolated texture needed.
     let mut control=LayerNode{panel:Some(surface),..Default::default()};
     let inset=if let Some(icon)=icon{control.children.push(LayerNode{icon:Some(SceneIcon{name:icon.into(),rect:Rect([x+7.0,y+(h-16.0)*0.5,16.0,16.0]),opacity:if enabled{0.85}else{0.4}}),..Default::default()});27.0}else{8.0};
     control.children.push(row_label([x+inset,y,(w-inset-24.0).max(1.0),h],name,13.0,if enabled{FG}else{MUTED},2));
-    control.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-dropdown".into(),rect:Rect([x+w-21.0,y+(h-16.0)*0.5,16.0,16.0]),opacity:if enabled{1.0}else{0.4}}),..Default::default()});
+    let arrow=Rect([x+w-22.0,y+(h-16.0)*0.5,16.0,16.0]);
+    let mut arrow_bg=plate(arrow,5.0,[0.91,0.91,0.92,1.0]);arrow_bg.transition=0.0;
+    control.children.push(LayerNode{panel:Some(arrow_bg),..Default::default()});
+    control.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-popup-arrows".into(),rect:arrow,opacity:if enabled{1.0}else{0.4}}),..Default::default()});
     root.children.push(control);
 }
 fn search_label(rect:Rect,query:&str,focused:bool)->LayerNode{
@@ -905,7 +912,7 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 // independent of the sidebar's much wider shadow.
 fn nav_surface(rect:Rect)->[LayerNode;2]{
     let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x,y+1.0,w,h]),h*0.5,[0.0,0.0,0.0,0.02975]);
+    let mut shadow=plate(Rect([x,y+1.0,w,h]),h*0.5,[0.0,0.0,0.0,0.03213]);
     shadow.transition=0.0;
     shadow.shadow_softness=12.0;
     let mut capsule=plate(rect,h*0.5,[0.985,0.985,0.988,1.0]);
@@ -1016,6 +1023,16 @@ mod tests{
             assert!(knob.rect[2]>knob.rect[3]);assert_eq!(track.rect[3],16.0);
         }
     }
+    #[test]fn popup_selected_row_aligns_to_control(){
+        let c=sound_content(layout(INITIAL).unwrap().content);
+        for selected in 0..4{
+            let menu=SoundMenu{kind:SoundMenuKind::Alert,items:(0..4).map(|i|(i.to_string(),format!("Item {i}"))).collect(),selected:selected.to_string(),first:0};
+            let (r,count)=menu_layout(c,0.0,&menu);assert_eq!(count,4);
+            let field=sound_target(c,SoundHit::AlertSound,0.0,1,false);
+            let row=menu_row(r,selected);
+            assert!((row.0[1]+row.0[3]*0.5-field.0[1]-field.0[3]*0.5).abs()<0.001);
+        }
+    }
     #[test]fn sound_dropdown_stays_inside_view_and_scrolls(){
         let menu=SoundMenu{kind:SoundMenuKind::Alert,items:(0..20).map(|i|(i.to_string(),format!("Device {i}"))).collect(),selected:"12".into(),first:12};
         for size in [MINIMUM,INITIAL,[1800,1000]]{
@@ -1078,7 +1095,7 @@ mod tests{
         let shadow=nodes[0].panel.unwrap();
         let capsule=nodes[1].panel.unwrap();
         assert_eq!(shadow.shadow_softness,12.0);
-        assert_eq!(shadow.fill[3],0.02975);
+        assert_eq!(shadow.fill[3],0.03213);
         assert_eq!(capsule.rect,rect.0);
         assert_eq!(capsule.outline,[1.0;4]);
         assert_eq!(capsule.outline_width,0.7);

@@ -760,3 +760,9 @@ Playback streams can appear/disappear as apps start or stop audio; this is
 not a persistent list of installed applications or a full routing editor.
 
 Sound: compact centered alert selector and menu, single-line vertically centered row labels, 22px extra spacing before a sliding Output/Input selection. Audio mixer groups streams by application identity; groups expand to reveal individual media streams. Group volume/mute are asynchronous batched actions with optimistic feedback; icon lookup uses application metadata and falls back to a speaker. Group volume displays maximum member volume, group mute indicates all or mixed mute state. No new persistence mechanism: the audio server controls restoration between runs.
+
+Pop-up picker refinement: compact 24px menu rows and selected-row alignment
+with the closed field, clamped to the viewport. The popup uses inset hover
+highlighting, checkmarks, double chevrons, and a soft analytic shadow without
+an isolated texture. Search surface is pure white. Navigation shadow alpha
+increased by 8% (0.02975 to 0.03213); geometry unchanged.
