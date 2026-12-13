@@ -766,3 +766,10 @@ with the closed field, clamped to the viewport. The popup uses inset hover
 highlighting, checkmarks, double chevrons, and a soft analytic shadow without
 an isolated texture. Search surface is pure white. Navigation shadow alpha
 increased by 8% (0.02975 to 0.03213); geometry unchanged.
+
+Light launcher material is neutral white with unchanged 0.82 alpha; its
+outline is neutral gray. Plain compact-to-results expansion has one bounded
+height overshoot (3.5% of travel, capped at 8 logical px and screen space),
+210ms total, using the existing fixed backing canvas. Legacy resize,
+calculator, mode chooser merge, collapse and spawn retain their prior motion.
+Popup and navigation shadows use the same analytic control-shadow helper.

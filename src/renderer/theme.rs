@@ -44,13 +44,13 @@ impl Theme {
         match self {
             Self::Light=>{
                 p.palette=Palette::LIGHT;
-                p.tint_rgb=[234.0/255.0,245.0/255.0,250.0/255.0];
+                p.tint_rgb=[1.0;3];
                 p.base_alpha=0.82;
                 p.edge_alpha_scale=1.0;
                 p.highlight_strength=0.0;
                 p.outline_width=0.8;
                 p.outline_opacity=0.52;
-                p.outline_rgb=[103.0/255.0,121.0/255.0,132.0/255.0];
+                p.outline_rgb=[118.0/255.0;3];
                 p.shadow_opacity=0.23;
                 p.shadow_softness=9.0;
                 p.shadow_offset_y=4.0;
@@ -59,3 +59,5 @@ impl Theme {
         p
     }
 }
+
+#[cfg(test)]mod tests{use super::*;#[test]fn light_material_is_neutral_white(){let p=Theme::Light.apply(GlassParams::default());assert_eq!(p.tint_rgb,[1.0;3]);assert_eq!(p.base_alpha,0.82);assert_eq!(p.outline_rgb[0],p.outline_rgb[2]);}}

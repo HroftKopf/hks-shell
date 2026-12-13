@@ -816,8 +816,7 @@ impl Settings{
             let (rect,count)=menu_layout(c,scroll,menu);
             let [x,y,w,h]=rect.0;
             let first=menu.first.min(menu.items.len().saturating_sub(count));
-            let mut shadow=plate(Rect([x,y+3.0,w,h]),8.0,[0.0,0.0,0.0,0.16]);shadow.transition=0.0;shadow.shadow_softness=15.0;
-            root.children.push(LayerNode{panel:Some(shadow),..Default::default()});
+            root.children.push(control_shadow(rect,8.0));
             let mut surface=plate(rect,8.0,[0.985,0.985,0.988,1.0]);surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.095];surface.outline_width=0.6;
             let mut popup=LayerNode{panel:Some(surface),clip:Some(rect),..Default::default()};
             for i in 0..count{
@@ -911,16 +910,19 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 // Shared capsule around Back/Forward. A restrained analytic shadow is
 // independent of the sidebar's much wider shadow.
 fn nav_surface(rect:Rect)->[LayerNode;2]{
-    let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x,y+1.0,w,h]),h*0.5,[0.0,0.0,0.0,0.03213]);
-    shadow.transition=0.0;
-    shadow.shadow_softness=12.0;
+    let h=rect.0[3];
     let mut capsule=plate(rect,h*0.5,[0.985,0.985,0.988,1.0]);
     capsule.transition=0.0;
     capsule.outline=[1.0;4];
     capsule.outline_width=0.7;
-    [LayerNode{panel:Some(shadow),..Default::default()},
-     LayerNode{panel:Some(capsule),..Default::default()}]
+    [control_shadow(rect,h*0.5),LayerNode{panel:Some(capsule),..Default::default()}]
+}
+fn control_shadow(rect:Rect,radius:f32)->LayerNode{
+    let [x,y,w,h]=rect.0;
+    let mut shadow=plate(Rect([x,y+1.0,w,h]),radius,[0.0,0.0,0.0,0.03213]);
+    shadow.transition=0.0;
+    shadow.shadow_softness=12.0;
+    LayerNode{panel:Some(shadow),..Default::default()}
 }
 // Clip the common capsule silhouette to one half. The internal boundary
 // is straight, not the rounded end of a separate button.
