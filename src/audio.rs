@@ -201,6 +201,7 @@ fn meter(name:&str,peak:Arc<AtomicU8>)->Result<Meter,String>{
 enum Update{Snapshot(u64,Snapshot),Ack(u64,Action,Option<String>)}
 pub struct Audio{
     tx:Sender<(u64,Action)>,rx:Receiver<Update>,pub state:Snapshot,
+    pub ready:bool,
     pub command_error:Option<String>,peak:Arc<AtomicU8>,pub measuring:bool,
     active:Arc<Mutex<Option<Meter>>>,wanted:Arc<AtomicBool>,alive:Arc<AtomicBool>,
     meter_source:Option<String>,next:u64,confirmed:u64,snapshot_revision:u64,
@@ -279,7 +280,7 @@ impl Audio{
             }
             worker_active.lock().unwrap().take();
         });
-        Self{tx,rx,state:Snapshot::default(),command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new(),pending_stream_mutes:Vec::new()}
+        Self{tx,rx,state:Snapshot::default(),ready:false,command_error:None,peak,measuring:false,active,wanted,alive,meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new(),pending_stream_mutes:Vec::new()}
     }
     pub fn send(&mut self,a:Action)->u64{
         self.next+=1;let id=self.next;
@@ -315,7 +316,7 @@ impl Audio{
         self.pending_mutes.retain(|(i,n,_,_)|*i!=input||n!=&name);
         self.pending_mutes.push((input,name,id,on));
     }
-    fn stop_meter(&mut self){
+    pub fn stop_meter(&mut self){
         self.wanted.store(false,Ordering::Release);self.measuring=false;self.meter_source=None;self.peak.store(0,Ordering::Relaxed);
         self.send(Action::Meter(None));
     }
@@ -326,7 +327,7 @@ impl Audio{
         let mut changed=false;
         while let Ok(update)=self.rx.try_recv(){match update{
             Update::Snapshot(rev,s) if rev>=self.confirmed&&rev>=self.snapshot_revision=>{
-                self.snapshot_revision=rev;changed|=s!=self.state;self.state=s;
+                self.snapshot_revision=rev;changed|=!self.ready||s!=self.state;self.ready=true;self.state=s;
             }
             Update::Snapshot(_,_)=>{}
             Update::Ack(id,action,error)=>{
@@ -403,7 +404,7 @@ mod mute_tests{
         let (tx,commands)=mpsc::channel();let (updates,rx)=mpsc::channel();
         let device=Device{name:"sink".into(),..Default::default()};
         let snapshot=Snapshot{outputs:vec![device],output:"sink".into(),..Default::default()};
-        let mut audio=Audio{tx,rx,state:snapshot.clone(),command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new(),pending_stream_mutes:Vec::new()};
+        let mut audio=Audio{tx,rx,state:snapshot.clone(),ready:true,command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new(),pending_sliders:Vec::new(),pending_devices:Vec::new(),pending_stream_mutes:Vec::new()};
         audio.toggle_mute(false);assert!(audio.muted(false));
         audio.toggle_mute(false);assert!(!audio.muted(false));
         let (id,action)=commands.recv().unwrap();

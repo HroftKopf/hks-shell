@@ -38,27 +38,24 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,WallpaperSpaces,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationApp(usize),NotificationAppFlag(usize),NotificationAppBack,NotificationClear,NotificationTest,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationApp(usize),NotificationAppFlag(usize),NotificationAppBack,NotificationClear,NotificationTest,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const NOTIFICATION_POSITIONS:[(&str,&str);4]=[("top-right","Top right"),("top-left","Top left"),("bottom-right","Bottom right"),("bottom-left","Bottom left")];
 const NOTIFICATION_DURATIONS:[(&str,u32);7]=[("3 seconds",3),("5 seconds",5),("8 seconds",8),("10 seconds",10),("15 seconds",15),("30 seconds",30),("60 seconds",60)];
 const NOTIFICATION_COUNTS:[&str;3]=["1","2","3"];
 #[derive(Default)]
-struct NotificationMenu{kind:Option<usize>,open:bool,phase:f32,motion:Option<(std::time::Instant,f32,f32)>}
+struct NotificationMenu{kind:Option<usize>,animation:crate::animation::DropdownMotion}
 impl NotificationMenu{
     fn set_open(&mut self,open:bool){
-        if self.open==open{return;}
-        self.open=open;self.motion=Some((std::time::Instant::now(),self.phase,if open{1.0}else{0.0}));
+        if let Some(kind)=self.kind{self.animation.set_open(open,notification_menu_height(kind),std::time::Instant::now());}
     }
     fn tick(&mut self,now:std::time::Instant)->bool{
-        let Some((start,from,to))=self.motion else{return false;};
-        let p=crate::animation::progress(now.saturating_duration_since(start).as_secs_f32(),crate::animation::LIST_EXPAND_SECONDS*(to-from).abs().max(0.05));
-        self.phase=if p>=1.0{to}else{from+(to-from)*p};
-        if p>=1.0{self.motion=None;if !self.open{self.kind=None;}}
-        true
+        let changed=self.animation.tick(now);
+        if !self.animation.open&&!self.animation.active(){self.kind=None;}
+        changed
     }
-    fn gap(&self)->f32{self.kind.map_or(0.0,|i|crate::animation::list_height(0.0,notification_menu_height(i),4.0,self.phase))}
+    fn gap(&self)->f32{self.animation.gap}
 }
 fn notification_menu_items(kind:usize)->Vec<&'static str>{
     match kind{0=>NOTIFICATION_POSITIONS.iter().map(|(_,label)|*label).collect(),1=>NOTIFICATION_DURATIONS.iter().map(|(label,_)|*label).collect(),_=>NOTIFICATION_COUNTS.to_vec()}
@@ -102,9 +99,7 @@ pub struct Settings {
     expanded_apps:std::collections::BTreeSet<u64>,
     mixer_motion:std::collections::BTreeMap<u64,crate::animation::Track>,
     sound_drag:Option<(SoundHit,f32)>,
-    alert_open:bool,
-    alert_phase:f32,
-    alert_motion:Option<(std::time::Instant,f32,f32)>,
+    alert_animation:crate::animation::DropdownMotion,
     last_level:u8,
     peak_level:u8,
     peak_until:Option<std::time::Instant>,
@@ -114,7 +109,7 @@ pub struct Settings {
     sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -264,7 +259,7 @@ impl Settings {
     fn active_hit(&self,size:[u32;2],p:[f64;2])->Option<Hit>{
         if let Some(e)=self.wallpaper.editor.as_ref(){let p=design_point(p);if let Some((hit,_))=crop_controls(size).into_iter().find(|(_,r)|contains(*r,p)){return Some(hit);}return contains(crop_image_rect(size,e),p).then_some(Hit::CropPan);}
         if self.page==Page::Notifications{if let Some(l)=layout(size){if let Some(h)=self.notification_hit(l.content,design_point(p)){return Some(h);}}}
-        if self.page==Page::Wallpaper{if let Some(l)=layout(size){let p=design_point(p);if contains(wallpaper_spaces(l.content),p){return Some(Hit::WallpaperSpaces);}if !self.wallpaper.busy()&&contains(wallpaper_add(l.content,wallpaper_aspect(self.wallpaper_output)),p){return Some(Hit::WallpaperAdd);}if !self.wallpaper.busy()&&contains(wallpaper_view(l.content),p){if let Some((i,_))=wallpaper_rows(l.content,self.wallpaper.files.len(),self.wallpaper_scroll,wallpaper_aspect(self.wallpaper_output)).into_iter().find(|(_,r)|contains(*r,p)){return Some(Hit::WallpaperFile(i));}}}}
+        if self.page==Page::Wallpaper{if let Some(l)=layout(size){let p=design_point(p);if !self.wallpaper.busy()&&contains(wallpaper_add(l.content,wallpaper_aspect(self.wallpaper_output)),p){return Some(Hit::WallpaperAdd);}if !self.wallpaper.busy()&&contains(wallpaper_view(l.content),p){if let Some((i,_))=wallpaper_rows(l.content,self.wallpaper.files.len(),self.wallpaper_scroll,wallpaper_aspect(self.wallpaper_output)).into_iter().find(|(_,r)|contains(*r,p)){return Some(Hit::WallpaperFile(i));}}}}
         if self.page==Page::Sound{if let Some(l)=layout(size){if let Some(h)=self.sound_hit(sound_content(l.content),sound_point(p)){return Some(Hit::Audio(h));}}}
         hit(size,self.page,design_point(p),self.sidebar_scroll,&self.query).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,_=>true})
     }
@@ -274,8 +269,9 @@ impl Settings {
         self.notification_scroll=0.0;self.notification_tab=0;self.notification_app=None;self.notification_tab_visual=0.0;self.notification_tab_motion=None;self.notification_menu=Default::default();
         if page==Page::Notifications{self.notification_index.refresh(true);}
         if page==Page::Wallpaper{self.wallpaper.refresh();self.wallpaper_scroll=0.0;}
-        self.audio=if page==Page::Sound{Some(crate::audio::Audio::new())}else{None};
-        self.sound_scroll=0.0;self.sound_input=false;self.tab_visual=0.0;self.tab_motion=None;self.expanded_apps.clear();self.mixer_motion.clear();self.sound_drag=None;self.alert_open=false;self.alert_phase=0.0;self.alert_motion=None;self.last_level=0;self.peak_level=0;self.peak_until=None;self.drag_device=None;self.drag_sent=None;self.toggle_visual=None;self.sound_tick=None;
+        if page==Page::Sound{if self.audio.is_none(){self.audio=Some(crate::audio::Audio::new());}}
+        else if let Some(audio)=self.audio.as_mut(){if audio.measuring{audio.stop_meter();}}
+        self.sound_scroll=0.0;self.sound_input=false;self.tab_visual=0.0;self.tab_motion=None;self.expanded_apps.clear();self.mixer_motion.clear();self.sound_drag=None;self.alert_animation=Default::default();self.last_level=0;self.peak_level=0;self.peak_until=None;self.drag_device=None;self.drag_sent=None;self.toggle_visual=None;self.sound_tick=None;
         self.hover=None;
         self.status=None;
         self.config=crate::config::Config::load();
@@ -311,15 +307,14 @@ impl Settings {
     }
     pub fn clickable(&self)->bool {self.hover.is_some() && !matches!(self.hover,Some(Hit::Search|Hit::NotificationMenuDismiss|Hit::Audio(SoundHit::DismissMenu)))}
     fn set_alert_open(&mut self,open:bool){
-        if self.alert_open==open{return;}
-        self.alert_open=open;
-        self.alert_motion=Some((std::time::Instant::now(),self.alert_phase,if open{1.0}else{0.0}));
+        if self.alert_animation.open==open{return;}
+        self.alert_animation.set_open(open,ALERT_HEIGHT,std::time::Instant::now());
         self.hover=None;
     }
-    pub fn close_sound_menu(&mut self)->bool{let was=self.alert_open;if was{self.set_alert_open(false);}let notification=self.notification_menu.open;if notification{self.notification_menu.set_open(false);self.hover=None;}was||notification}
+    pub fn close_sound_menu(&mut self)->bool{let was=self.alert_animation.open;if was{self.set_alert_open(false);}let notification=self.notification_menu.animation.open;if notification{self.notification_menu.set_open(false);self.hover=None;}was||notification}
     pub fn sound_menu_key(&mut self,size:[u32;2],key:u32)->bool{
-        if self.notification_menu.open{return self.notification_menu_key(key);}
-        if !self.alert_open{return false;}
+        if self.notification_menu.animation.open{return self.notification_menu_key(key);}
+        if !self.alert_animation.open{return false;}
         if key==1{self.close_sound_menu();return true;}
         let selected=ALERT_ITEMS.iter().position(|(id,_)|*id==self.config.sound.alert_sound.as_str()).unwrap_or(0);
         let current=match self.hover{Some(Hit::Audio(SoundHit::MenuItem(i)))=>i,_=>selected};
@@ -341,8 +336,8 @@ impl Settings {
         }
         true
     }
-    fn alert_offset(&self)->f32{crate::animation::list_height(0.0,ALERT_HEIGHT,4.0,self.alert_phase)}
-    pub fn sound_animating(&self)->bool{self.alert_motion.is_some()||!self.mixer_motion.is_empty()||self.tab_motion.is_some()}
+    fn alert_offset(&self)->f32{self.alert_animation.gap}
+    pub fn sound_animating(&self)->bool{self.alert_animation.active()||!self.mixer_motion.is_empty()||self.tab_motion.is_some()}
     pub fn toggles_animating(&self)->bool{self.toggle_visual.as_ref().is_some_and(|v|v.iter().any(|x|x.active()))}
     pub fn poll_toggles(&mut self)->bool{
         let prefs=&self.config.notifications;let app=self.notification_app.as_ref().and_then(|k|prefs.apps.get(k)).cloned().unwrap_or_default();
@@ -352,7 +347,7 @@ impl Settings {
         for (v,on) in visual.iter_mut().zip(targets){changed|=v.update(on,now);}
         changed
     }
-    pub fn sound_pending(&self)->bool{self.audio.as_ref().is_some_and(|a|a.pending()||a.measuring)||self.sound_drag.is_some()}
+    pub fn sound_pending(&self)->bool{self.page==Page::Sound&&(self.audio.as_ref().is_some_and(|a|!a.ready||a.pending()||a.measuring)||self.sound_drag.is_some())}
     pub fn text_cursor(&self)->bool{self.hover==Some(Hit::Search)}
     pub fn search_focused(&self)->bool{self.search_focused}
     pub fn unfocus_search(&mut self)->bool{let was=self.search_focused;self.search_focused=false;was}
@@ -474,7 +469,6 @@ impl Settings {
             Some(Hit::Audio(h))=>self.sound_activate(size,p,h),
             Some(Hit::WallpaperFile(i))=>self.wallpaper.select(i),
             Some(Hit::WallpaperAdd)=>self.wallpaper.add_photo(wallpaper_aspect(self.wallpaper_output)),
-            Some(Hit::WallpaperSpaces)=>{self.wallpaper.status=Some("Niri / swaybg uses one wallpaper for all Spaces. Per-workspace backgrounds are not supported.".into());}
             Some(Hit::CropPan|Hit::CropZoom)=>{let hit=target.unwrap();let p=design_point(p);if let Some(e)=self.wallpaper.editor.as_mut(){
                 if hit==Hit::CropZoom{let r=crop_controls(size)[0].1;e.set_zoom(1.0+3.0*((p[0] as f32-r.0[0])/r.0[2]).clamp(0.0,1.0));}
                 self.crop_drag=Some((hit,p));
@@ -490,7 +484,7 @@ impl Settings {
         let mut s=Self::default();s.select(Page::Notifications);s.notification_tab=2;s.notification_tab_visual=2.0;s
     }
     pub fn notification_active(&self)->bool{self.page==Page::Notifications}
-    pub fn notification_animating(&self)->bool{self.notification_tab_motion.is_some()||self.notification_menu.motion.is_some()}
+    pub fn notification_animating(&self)->bool{self.notification_tab_motion.is_some()||self.notification_menu.animation.active()}
     pub fn poll_notifications(&mut self)->bool{
         if !self.notification_active(){return false;}
         let now=std::time::Instant::now();let mut animated=self.notification_menu.tick(now);
@@ -513,7 +507,7 @@ impl Settings {
         self.notification_selected(kind).and_then(|i|items.get(i)).map(|s|s.to_string()).unwrap_or_else(||format!("{} seconds",self.config.notifications.duration.clamp(1,60)))
     }
     fn toggle_notification_menu(&mut self,size:[u32;2],kind:usize){
-        if self.notification_menu.kind==Some(kind)&&self.notification_menu.open{self.notification_menu.set_open(false);self.hover=None;return;}
+        if self.notification_menu.kind==Some(kind)&&self.notification_menu.animation.open{self.notification_menu.set_open(false);self.hover=None;return;}
         if self.notification_menu.kind!=Some(kind){self.notification_menu=NotificationMenu{kind:Some(kind),..Default::default()};}
         self.notification_menu.set_open(true);self.hover=None;
         // Scroll just enough to keep the whole downward-opening picker on screen.
@@ -528,7 +522,7 @@ impl Settings {
         }
     }
     fn select_notification_item(&mut self,i:usize){
-        if !self.notification_menu.open{return;}
+        if !self.notification_menu.animation.open{return;}
         match self.notification_menu.kind{
             Some(0)=>{if let Some((value,_))=NOTIFICATION_POSITIONS.get(i){self.notification_save("position",toml_edit::value(*value));}}
             Some(1)=>{if let Some((_,value))=NOTIFICATION_DURATIONS.get(i){self.notification_save("duration",toml_edit::value(i64::from(*value)));}}
@@ -566,8 +560,8 @@ impl Settings {
             if let Some(kind)=self.notification_menu.kind{
                 if contains(view,p){
                     let header=notification_picker_rect(row(372.0,kind));
-                    if let Some(hit)=notification_menu_hit(kind,header,self.notification_menu.open,self.notification_menu.phase,self.notification_menu.gap(),p){return Some(hit);}
-                }else if self.notification_menu.open{return Some(Hit::NotificationMenuDismiss);}
+                    if let Some(hit)=notification_menu_hit(kind,header,self.notification_menu.animation.open,self.notification_menu.animation.phase,self.notification_menu.gap(),p){return Some(hit);}
+                }else if self.notification_menu.animation.open{return Some(Hit::NotificationMenuDismiss);}
             }
         }
         if !contains(view,p){return None;}
@@ -675,7 +669,7 @@ impl Settings {
         if self.notification_tab==0{
             if let Some(kind)=self.notification_menu.kind{
                 let mut overlay=LayerNode{clip:Some(view),..Default::default()};
-                self.notification_picker(&mut overlay,notification_picker_rect(row(372.0,kind)),kind,self.notification_menu.gap(),crate::animation::list_reveal(self.notification_menu.phase));
+                self.notification_picker(&mut overlay,notification_picker_rect(row(372.0,kind)),kind,self.notification_menu.gap(),self.notification_menu.animation.opacity());
                 root.children.push(overlay);
             }
         }
@@ -724,9 +718,11 @@ impl Settings {
         wallpaper_button(root,wallpaper_add(c,aspect),"Add Photo…",!self.wallpaper.busy(),self.hover==Some(Hit::WallpaperAdd));
         let spaces=wallpaper_spaces(c);let [sx,sy,sw,sh]=spaces.0;
         root.children.push(LayerNode{panel:Some(plate(spaces,7.0,GROUP_FILL)),..Default::default()});
-        root.children.push(row_label([sx+10.0,sy,sw-66.0,sh],"Show on all Spaces",14.0,FG,1));
-        // swaybg is a global background layer shared by all workspaces.
-        add_toggle(root,toggle_rect(spaces),true,self.hover==Some(Hit::WallpaperSpaces));
+        root.children.push(row_label([sx+10.0,sy+1.0,sw-66.0,19.0],"Show on all Spaces",14.0,FG,1));
+        root.children.push(row_label([sx+10.0,sy+20.0,sw-66.0,14.0],"Required by the current Niri / swaybg backend",10.0,SECONDARY,1));
+        // The global background is always enabled on this backend.
+        let mut locked=LayerNode::default();locked.transform.opacity=0.42;
+        add_toggle(&mut locked,toggle_rect(spaces),true,false);root.children.push(locked);
         let bw1=116.0;let bw2=150.0;
         wallpaper_button(root,Rect([sx+sw-bw1-bw2-8.0,sy+sh+8.0,bw1,27.0]),"Screen Saver…",false,false);
         wallpaper_button(root,Rect([sx+sw-bw2,sy+sh+8.0,bw2,27.0]),"Clock Appearance…",false,false);
@@ -1077,7 +1073,7 @@ fn add_slider(root:&mut LayerNode,r:Rect,v:f32,enabled:bool){
     root.children.push(LayerNode{panel:Some(plate(Rect([x+w*v-7.0,mid-7.0,14.0,14.0]),7.0,if enabled{[1.0;4]}else{[0.87,0.87,0.88,1.0]})),..Default::default()});
 }
 impl Settings{
-    pub fn sound_active(&self)->bool{self.audio.is_some()}
+    pub fn sound_active(&self)->bool{self.page==Page::Sound&&self.audio.is_some()}
     fn devices_for(&self,input:bool)->&[crate::audio::Device]{self.audio.as_ref().map_or(&[] as &[crate::audio::Device],|a|if input{a.state.inputs.as_slice()}else{a.state.outputs.as_slice()})}
     fn sound_devices(&self)->&[crate::audio::Device]{self.devices_for(self.sound_input)}
     fn tab_layout(&self)->SoundTabLayout{SoundTabLayout::new(self.devices_for(false).len(),self.devices_for(true).len(),self.tab_visual)}
@@ -1104,17 +1100,12 @@ impl Settings{
         Some(match h{SoundHit::StreamVolume(_)|SoundHit::AppVolume(_)=>mixer_volume(r),SoundHit::ExpandApp(_)=>mixer_expand(r),_=>mixer_mute(r)})
     }
     pub fn poll_sound(&mut self)->bool{
-        let Some(a)=self.audio.as_mut()else{return false;};let changed=a.poll();let level=a.level();
+        let Some(a)=self.audio.as_mut()else{return false;};let changed=a.poll();if self.page!=Page::Sound{return false;}let level=a.level();
         let now=std::time::Instant::now();
         self.sound_tick=Some(now);
         let mut animated=!self.mixer_motion.is_empty();
         self.mixer_motion.retain(|_,track|!track.sample(now).1);
-        if let Some((start,from,to))=self.alert_motion{
-            let p=crate::animation::progress(now.saturating_duration_since(start).as_secs_f32(),crate::animation::LIST_EXPAND_SECONDS*(to-from).abs().max(0.05));
-            self.alert_phase=if p>=1.0{to}else{from+(to-from)*p};
-            if p>=1.0{self.alert_motion=None;}
-            animated=true;
-        }
+        animated|=self.alert_animation.tick(now);
         if let Some(track)=self.tab_motion{let (value,done)=track.sample(now);self.tab_visual=value;animated=true;if done{self.tab_motion=None;}}
         let previous=(self.last_level,self.peak_level);
         self.last_level=level;
@@ -1148,7 +1139,7 @@ impl Settings{
         let scroll=self.sound_scroll.min(self.sound_max_scroll(c));
         // The picker is painted last and owns the same region for input.
         // During closing, its still-visible portion must not click through.
-        if let Some(hit)=alert_overlay_hit(c,scroll,self.alert_open,self.alert_phase,self.alert_offset(),p){return Some(hit);}
+        if let Some(hit)=alert_overlay_hit(c,scroll,self.alert_animation.open,self.alert_animation.phase,self.alert_offset(),p){return Some(hit);}
         let a=self.audio.as_ref()?;
         let count=self.sound_device_count();let input=self.sound_input;
         let after=scroll;
@@ -1204,11 +1195,11 @@ impl Settings{
                 }
             }
             SoundHit::MenuItem(index)=>{
-                if self.alert_open{if let Some((key,_))=ALERT_ITEMS.get(index){let mut prefs=self.config.sound.clone();prefs.alert_sound=(*key).into();self.save_sound(prefs);self.set_alert_open(false);}}
+                if self.alert_animation.open{if let Some((key,_))=ALERT_ITEMS.get(index){let mut prefs=self.config.sound.clone();prefs.alert_sound=(*key).into();self.save_sound(prefs);self.set_alert_open(false);}}
             }
             SoundHit::DismissMenu=>{self.close_sound_menu();}
             SoundHit::Effects=>{let mut s=self.config.sound.clone();s.interface_sounds=!s.interface_sounds;self.save_sound(s);}
-            SoundHit::AlertSound=>{self.set_alert_open(!self.alert_open);}
+            SoundHit::AlertSound=>{self.set_alert_open(!self.alert_animation.open);}
             SoundHit::Preview=>crate::audio::play(&self.config.sound),
             _=>{let Some(a)=self.audio.as_mut()else{return;};match h{
                 SoundHit::Mute(input)=>a.toggle_mute(input),
@@ -1292,7 +1283,7 @@ impl Settings{
         let alert=value(SoundHit::AlertVolume,self.config.sound.alert_volume as f32/100.0);
         let tone=match self.config.sound.alert_sound.as_str(){"glass"=>"Glass","pop"=>"Pop","none"=>"None",_=>"Default"};
         let gap=self.alert_offset();
-        let opacity=crate::animation::list_reveal(self.alert_phase);
+        let opacity=self.alert_animation.opacity();
         add_group(&mut body,c,EFFECTS_TOP-scroll,"Sound Effects",&[("Interface sounds",""),("Alert volume",""),("Alert sound",""),("Test sound","")],false,false);
         add_sound_button(&mut body,target(SoundHit::Preview),"Play",true,self.hover==Some(Hit::Audio(SoundHit::Preview)));
         add_toggle_progress(&mut body,target(SoundHit::Effects),self.toggle_progress(2,self.config.sound.interface_sounds),self.hover==Some(Hit::Audio(SoundHit::Effects)));
@@ -1326,7 +1317,7 @@ impl Settings{
         let list=group_rect(c,DEVICES_TOP-after,device_rows(count));let [lx,ly,lw,_]=list.0;
         body.children.push(label([lx+4.0,ly-23.0,lw-8.0,22.0],if is_input{"Input devices"}else{"Output devices"},13.0,FG));
         let current=a.requested_device(is_input);
-        if count==0{body.children.push(label([lx+12.0,ly+8.0,lw-24.0,24.0],"No devices available",13.0,SECONDARY));}
+        if count==0{body.children.push(label([lx+12.0,ly+8.0,lw-24.0,24.0],if !a.ready{"Loading audio devices…"}else if a.state.error.is_some(){"Audio backend unavailable"}else{"No devices available"},13.0,SECONDARY));}
         let mut rows=LayerNode{clip:Some(device_clip),..Default::default()};
         for (i,d) in self.devices_for(is_input).iter().enumerate(){
             let r=device_row(c,i,after);if r.intersect(device_clip).is_none(){continue;}
@@ -1368,7 +1359,7 @@ impl Settings{
                 let text=if !enabled{"N/A"}else if (v-0.5).abs()<0.005{"Center"}else{"Reset"};
                 add_sound_button(body,target,text,enabled,self.hover==Some(Hit::Audio(SoundHit::ResetBalance)));
             }else{
-                let text=format!("{:.0}%",v*100.0);body.children.push(row_label([x+w+5.0,y,52.0,18.0],&text,11.0,SECONDARY,3));
+                let text=if !a.ready{"—".into()}else{format!("{:.0}%",v*100.0)};body.children.push(row_label([x+w+5.0,y,52.0,18.0],&text,11.0,SECONDARY,3));
             }
         }
         if !is_input{
@@ -1396,13 +1387,13 @@ impl Settings{
         // Shared controls remain fully opaque and track the changing section height.
         let r=target(SoundHit::AlertVolume);add_slider(&mut body,r,alert,true);
         let [x,y,w,_]=r.0;body.children.push(row_label([x+w+5.0,y,52.0,18.0],&format!("{:.0}%",alert*100.0),11.0,SECONDARY,3));
-        let server=if a.state.server.contains("PipeWire"){"PipeWire"}else if a.state.server.is_empty(){"Unavailable"}else{"PulseAudio"};
+        let server=if !a.ready{"Loading…"}else if a.state.server.contains("PipeWire"){"PipeWire"}else if a.state.server.is_empty(){"Unavailable"}else{"PulseAudio"};
         add_group(&mut body,c,visual.advanced_top-scroll,"Advanced",&[("Audio backend",server),("Devices","Refresh ›")],false,false);
         let after=scroll+mixer_top(count,is_input)-visual.mixer_top;
         if let Some(err)=self.status.as_ref().or(a.command_error.as_ref()).or(a.state.error.as_ref()){let [x,y,w,_]=sound_row(c,visual.advanced_top,2,scroll).0;body.children.push(label([x,y+5.0,w,38.0],err,12.0,SECONDARY));}
         let (rows,mixer_height)=self.mixer_rows();
         let mixer=mixer_top(count,is_input);
-        let empty=if a.state.stream_error.is_some(){"Audio mixer unavailable"}else{"No active playback streams"};
+        let empty=if !a.ready{"Loading audio streams…"}else if a.state.error.is_some()||a.state.stream_error.is_some(){"Audio mixer unavailable"}else{"No active playback streams"};
         if rows.is_empty(){add_group(&mut body,c,mixer-after,"Audio Mixer",&[(empty,"")],false,false);}
         else{
             let groups=a.app_groups();
@@ -1712,7 +1703,7 @@ mod tests{
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
     #[test]fn opaque_light_window_and_integrated_sidebar(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,WINDOW_FILL);
@@ -1736,7 +1727,7 @@ mod tests{
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -1834,7 +1825,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         s.select(Page::Appearance);s.select(Page::Language);
         s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());

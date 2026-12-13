@@ -211,3 +211,63 @@ impl ToggleMotion{
         assert_eq!(t.value,0.0);assert!(!t.active());
     }
 }
+
+
+/// Shared settings dropdown motion. Opening retains the soft settling tail;
+/// closing starts at the actual visible height and only moves toward zero.
+#[derive(Clone,Copy,Debug,Default)]
+pub struct DropdownMotion{
+    pub open:bool,pub phase:f32,pub gap:f32,
+    motion:Option<(std::time::Instant,f32,f32,f32)>,
+}
+impl DropdownMotion{
+    pub fn active(&self)->bool{self.motion.is_some()}
+    pub fn set_open(&mut self,open:bool,height:f32,now:std::time::Instant){
+        if self.open==open{return;}
+        self.open=open;
+        self.motion=Some((now,self.phase,self.gap,height));
+    }
+    pub fn tick(&mut self,now:std::time::Instant)->bool{
+        let Some((start,phase,gap,height))=self.motion else{return false;};
+        let fraction=if self.open{(1.0-phase).max(0.05)}else{(gap/height.max(1.0)).clamp(0.05,1.0)};
+        let seconds=if self.open{LIST_EXPAND_SECONDS}else{0.110};
+        let p=progress(now.saturating_duration_since(start).as_secs_f32(),seconds*fraction);
+        if self.open{
+            self.phase=phase+(1.0-phase)*p;
+            self.gap=list_height(gap,height,4.0,p);
+        }else{
+            let remain=1.0-smoothstep(0.0,1.0,p);
+            self.phase=phase*remain;self.gap=gap*remain;
+        }
+        if p>=1.0{self.phase=if self.open{1.0}else{0.0};self.gap=if self.open{height}else{0.0};self.motion=None;}
+        true
+    }
+    pub fn opacity(&self)->f32{
+        // Text reaches full clarity at ~74% of opening, instead of at the end.
+        list_reveal((self.phase*1.35).min(1.0))
+    }
+}
+#[cfg(test)]mod dropdown_motion_tests{
+    use super::*;
+    use std::time::{Instant,Duration};
+    #[test]fn close_never_grows_even_when_retargeted_during_opening(){
+        let start=Instant::now();
+        for ms in [50,151,260,300]{
+            let mut d=DropdownMotion::default();
+            d.set_open(true,106.0,start);
+            let close=start+Duration::from_millis(ms);
+            d.tick(close);let gap=d.gap;
+            d.set_open(false,106.0,close);
+            d.tick(close);assert_eq!(d.gap,gap);
+            let mut previous=d.gap;
+            for step in 1..=12{d.tick(close+Duration::from_millis(step*10));assert!(d.gap<=previous+0.0001);previous=d.gap;}
+            assert_eq!(d.gap,0.0);assert!(!d.active());
+        }
+    }
+    #[test]fn text_reveals_earlier(){
+        let d=DropdownMotion{phase:0.6,..Default::default()};
+        assert!(d.opacity()>list_reveal(d.phase));
+        let d=DropdownMotion{phase:0.75,..Default::default()};
+        assert_eq!(d.opacity(),1.0);
+    }
+}
