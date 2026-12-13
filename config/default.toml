@@ -28,6 +28,8 @@ opacity = 0.30
 reduce_transparency = false
 # Liquid Glass: false = Clear, true = Tinted
 liquid_glass_tinted = false
+# Material mode: false = Frosted Glass, true = Liquid Glass.
+liquid_glass_enabled = false
 # Optional Appearance override (35–100 percent): launcher_opacity = 82
 # Fixed in code: corner_radius = 27.0.
 # Edge softness of the silhouette (px).

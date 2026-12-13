@@ -42,7 +42,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,SidebarScrollbar,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,ThemeChoice(bool),GlassDensity,LauncherOpacity,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,DisplaySelect(usize),DisplayPicker(usize),DisplayItem(usize),DisplayDismiss,DisplayRefresh,DisplayKeep,DisplayRevert,DisplayCustomInput,DisplayCustomApply,DisplayCustomCancel,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,SidebarScrollbar,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,ThemeChoice(bool),GlassMaterial(bool),GlassDensity,LauncherOpacity,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,DisplaySelect(usize),DisplayPicker(usize),DisplayItem(usize),DisplayDismiss,DisplayRefresh,DisplayKeep,DisplayRevert,DisplayCustomInput,DisplayCustomApply,DisplayCustomCancel,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const NOTIFICATION_POSITIONS:[(&str,&str);4]=[("top-right","Top right"),("top-left","Top left"),("bottom-right","Bottom right"),("bottom-left","Bottom left")];
@@ -330,6 +330,11 @@ fn glass_preview_rect(c:Rect)->Rect{
     let width=(w*0.69).min(340.0).max(100.0);
     Rect([x+w-12.0-width,y+8.0,width,112.0])
 }
+fn glass_material_rect(c:Rect,liquid:bool)->Rect{
+    let [x,y,_,_]=group_rect(c,219.0,5).0;
+    let right=glass_preview_rect(c).0[0];
+    Rect([x+12.0,y+39.0+if liquid{30.0}else{0.0},(right-x-24.0).max(1.0),26.0])
+}
 fn glass_density_rect(c:Rect)->Rect{
     let [x,y,w,h]=glass_preview_rect(c).0;
     Rect([x+19.0,y+h+4.0,w-38.0,24.0])
@@ -341,7 +346,7 @@ fn glass_density_at(c:Rect,p:[f64;2])->u32{
 // An optical test scene, not a flat wallpaper thumbnail. Wide alternating
 // stripes remain visible after frosting and cross both edges of the lens.
 // Use the actual Settings glass pipeline, including its backdrop sampling.
-fn glass_material_preview(c:Rect,level:u32)->LayerNode{
+fn glass_material_preview(c:Rect,level:u32,liquid:bool)->LayerNode{
     let r=glass_preview_rect(c);let [x,y,w,h]=r.0;
     let mut bg=plate(r,8.0,[0.09,0.20,0.40,1.0]);bg.transition=0.0;
     let mut art=LayerNode{panel:Some(bg),mask_to_panel:true,..Default::default()};
@@ -358,8 +363,8 @@ fn glass_material_preview(c:Rect,level:u32)->LayerNode{
     // A lens covers only the middle, so the straight reference lines
     // above/below and beside it reveal the displacement at its contour.
     let lens=Rect([x+w*0.10,y+h*0.23,w*0.80,h*0.54]);
-    art.children.extend(glass_control(lens,false,level));
-    art.children.push(row_label(lens.0,"Liquid Glass",14.0,[255;4],2));
+    art.children.extend(glass_control(lens,false,level,liquid));
+    art.children.push(row_label(lens.0,if liquid{"Liquid Glass"}else{"Frosted Glass"},14.0,[255;4],2));
     art
 }
 fn theme_choice_rect(c:Rect,dark:bool)->Rect{
@@ -443,6 +448,7 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     }
     if page==Page::Appearance{
         for dark in [false,true]{if contains(theme_choice_rect(l.content,dark),p){return Some(Hit::ThemeChoice(dark));}}
+        for liquid in [false,true]{if contains(glass_material_rect(l.content,liquid),p){return Some(Hit::GlassMaterial(liquid));}}
         if contains(glass_density_rect(l.content),p){return Some(Hit::GlassDensity);}
     }
     if page==Page::Focus && contains(toggle_rect(notification_row(l.content,59.0,0,0.0)),p){return Some(Hit::NotificationFlag(0));}
@@ -710,6 +716,12 @@ impl Settings {
             Some(Hit::PositionUp)=>self.change_position(true),
             Some(Hit::ReduceTransparency)=>self.toggle_transparency(),
             Some(Hit::ThemeChoice(dark))=>self.set_system_theme(dark),
+            Some(Hit::GlassMaterial(liquid))=>{
+                match crate::config::set_glass_material(liquid){
+                    Ok(())=>{self.config=crate::config::Config::load();self.status=None;},
+                    Err(e)=>self.status=Some(format!("Could not save Glass material: {e}")),
+                }
+            }
             Some(Hit::GlassDensity)=>{if let Some(l)=layout(size){
                 let value=glass_density_at(l.content,design_point(p));
                 self.save_glass_level(value);self.glass_drag=Some((value,std::time::Instant::now()));
@@ -1410,7 +1422,7 @@ impl Settings {
         }
 
         let [x,y,_,h]=search.0;
-        let [shadow,glass]=search_glass_surface(search,self.search_focused,self.material_level());
+        let [shadow,glass]=search_glass_surface(search,self.search_focused,self.material_level(),self.config.glass.liquid_glass_enabled);
         sidebar.children.push(shadow);
         sidebar.children.push(glass);
         sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
@@ -1426,7 +1438,7 @@ impl Settings {
         let [group_x,_,group_w,_]=group_rect(l.content,59.0,1).0;
         let back=nav_rect(l.content,false);let forward=nav_rect(l.content,true);
         let nav=Rect([back.0[0],back.0[1],60.0,32.0]);
-        content.children.extend(nav_surface(nav,self.material_level()));
+        content.children.extend(nav_surface(nav,self.material_level(),self.config.glass.liquid_glass_enabled));
         for (r,target,enabled) in [(back,Hit::Back,self.can_back()),(forward,Hit::Forward,self.can_forward())]{
             if enabled && self.hover==Some(target){content.children.push(nav_hover(nav,r));}
             content.children.push(nav_arrow(r,target==Hit::Forward,enabled));
@@ -1484,8 +1496,16 @@ impl Settings {
                 content.children.push(LayerNode{panel:Some(surface),..Default::default()});
                 let level=self.material_level();
                 let preview=glass_preview_rect(l.content);
-                content.children.push(label([mx+12.0,my+9.0,(preview.0[0]-mx-18.0).max(1.0),24.0],"Liquid Glass",13.0,FG));
-                content.children.push(glass_material_preview(l.content,level));
+                let liquid=self.config.glass.liquid_glass_enabled;
+                content.children.push(label([mx+12.0,my+9.0,(preview.0[0]-mx-18.0).max(1.0),24.0],"Glass",13.0,FG));
+                for choice in [false,true]{
+                    let rect=glass_material_rect(l.content,choice);
+                    let mut button=plate(rect,7.0,if choice==liquid{[0.52,0.56,0.62,0.24]}else{[0.52,0.56,0.62,0.08]});
+                    button.outline=if choice==liquid{ACCENT}else{[0.0;4]};button.outline_width=if choice==liquid{1.0}else{0.0};
+                    content.children.push(LayerNode{panel:Some(button),..Default::default()});
+                    content.children.push(row_label(rect.0,if choice{"Liquid"}else{"Frosted"},12.0,FG,2));
+                }
+                content.children.push(glass_material_preview(l.content,level,liquid));
                 let slider=glass_density_rect(l.content);let [sx,sy,sw,sh]=slider.0;
                 // Neutral slider like macOS; white thumb, no blue progress fill.
                 content.children.push(LayerNode{panel:Some(plate(Rect([sx,sy+sh*0.5-2.0,sw,4.0]),2.0,[0.78,0.79,0.81,1.0])),..Default::default()});
@@ -2146,11 +2166,14 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 }
 // Compact glass material for the two header controls only. Use one
 // continuous capsule so the arrows do not have individual reflective edges.
-fn glass_control(rect:Rect,focused:bool,level:u32)->[LayerNode;2]{
+fn glass_control(rect:Rect,focused:bool,level:u32,liquid:bool)->[LayerNode;2]{
     let radius=rect.0[3]*0.5;
-    let mut glass=plate(rect,radius,[1.0,1.0,1.0,0.20+0.52*(level.min(100) as f32/100.0)]);
+    let density=level.min(100) as f32/100.0;
+    let tint=if liquid{0.10+0.36*density}else{0.20+0.52*density};
+    let mut glass=plate(rect,radius,[1.0,1.0,1.0,tint]);
     glass.transition=0.0;
-    glass.glass=0.88;
+    // Also selects the optical profile in both local glass passes.
+    glass.glass=if liquid{0.88}else{0.35};
     glass.outline=if focused{ACCENT}else{[0.0,0.0,0.0,0.12]};
     glass.outline_width=if focused{1.0}else{0.7};
     let mut shadow=control_shadow(rect,radius);if let Some(p)=shadow.panel.as_mut(){p.fill[3]=0.022;}
@@ -2164,11 +2187,11 @@ fn sidebar_search_view(rect:Rect,clip:Rect,categories:LayerNode)->LayerNode{
     LayerNode{panel:Some(mask),mask_to_panel:true,mask_extend_below:true,
         clip:Some(clip),children:vec![categories],..Default::default()}
 }
-fn search_glass_surface(rect:Rect,focused:bool,level:u32)->[LayerNode;2]{
-    glass_control(rect,focused,level)
+fn search_glass_surface(rect:Rect,focused:bool,level:u32,liquid:bool)->[LayerNode;2]{
+    glass_control(rect,focused,level,liquid)
 }
-fn nav_surface(rect:Rect,level:u32)->[LayerNode;2]{
-    glass_control(rect,false,level)
+fn nav_surface(rect:Rect,level:u32,liquid:bool)->[LayerNode;2]{
+    glass_control(rect,false,level,liquid)
 }
 fn control_shadow(rect:Rect,radius:f32)->LayerNode{
     let [x,y,w,h]=rect.0;
@@ -2414,7 +2437,7 @@ mod tests{
         let l=layout(INITIAL).unwrap();
         let r=nav_rect(l.content,false);
         let rect=Rect([r.0[0],r.0[1],60.0,32.0]);
-        let nodes=nav_surface(rect,0);
+        let nodes=nav_surface(rect,0,false);
         let shadow=nodes[0].panel.unwrap();
         let capsule=nodes[1].panel.unwrap();
         assert_eq!(shadow.shadow_softness,12.0);
@@ -2422,13 +2445,15 @@ mod tests{
         assert_eq!(capsule.rect,rect.0);
         assert_eq!(capsule.outline,[0.0,0.0,0.0,0.12]);
         assert_eq!(capsule.outline_width,0.7);
-        assert_eq!(capsule.glass,0.88);
+        assert_eq!(capsule.glass,0.35);
+        let liquid=nav_surface(rect,0,true)[1].panel.unwrap();
+        assert_eq!(liquid.glass,0.88);assert!(liquid.fill[3]<capsule.fill[3]);
         assert_eq!(capsule.fill[3],0.20);
-        assert!((nav_surface(rect,100)[1].panel.unwrap().fill[3]-0.72).abs()<0.00001);
+        assert!((nav_surface(rect,100,false)[1].panel.unwrap().fill[3]-0.72).abs()<0.00001);
         assert_eq!(shadow.glass,0.0);
         let search=search_rect(l.sidebar);
         for focused in [false,true]{
-            let field=search_glass_surface(search,focused,0)[1].panel.unwrap();
+            let field=search_glass_surface(search,focused,0,false)[1].panel.unwrap();
             assert_eq!(field.rect,search.0);
             assert_eq!(field.glass,capsule.glass);
             assert_eq!(field.fill,capsule.fill);
@@ -2655,6 +2680,8 @@ mod settings_structure_tests{
         assert!(r.intersect(search_rect(l.sidebar)).is_some());
         let [x,y,w,h]=search_rect(l.sidebar).0;
         assert_eq!(hit(MINIMUM,Page::General,[(x+w*0.5)as f64,(y+h*0.5)as f64],scroll,""),Some(Hit::Search));
+        for liquid in [false,true]{let [x,y,w,h]=glass_material_rect(l.content,liquid).0;
+            assert_eq!(hit(MINIMUM,Page::Appearance,[(x+w*0.5)as f64,(y+h*0.5)as f64],0.0,""),Some(Hit::GlassMaterial(liquid)));}
         let [x,y,w,h]=glass_density_rect(l.content).0;
         assert_eq!(hit(MINIMUM,Page::Appearance,[(x+w*0.5)as f64,(y+h*0.5)as f64],0.0,""),Some(Hit::GlassDensity));
         assert_eq!(glass_density_at(l.content,[x as f64,y as f64]),0);

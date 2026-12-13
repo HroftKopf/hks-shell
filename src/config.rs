@@ -72,6 +72,8 @@ pub struct Glass {
     pub liquid_glass_tinted: bool,
     /// Continuous material density, 0 (Clear) to 100 (Tinted).
     pub liquid_glass_level: Option<u32>,
+    /// False = Frosted Glass; true = Liquid Glass (clearer, refractive material).
+    pub liquid_glass_enabled: bool,
     /// Legacy key, accepted but ignored. See CORNER_RADIUS.
     pub corner_radius: f32,
     pub edge_feather: f32,
@@ -118,6 +120,7 @@ impl Default for Glass {
             launcher_opacity:None,
             liquid_glass_tinted:false,
             liquid_glass_level:None,
+            liquid_glass_enabled:false,
             corner_radius: CORNER_RADIUS, // total smoothed corner extent
             edge_feather: 0.75,
             material_fade_width: 20.0,
@@ -196,6 +199,10 @@ impl Config {
         params.base_alpha=if self.glass.liquid_glass_level.is_none()&&!self.glass.liquid_glass_tinted{0.82}
             else if density>=1.0{0.94}else{0.46+0.48*density};
         params.highlight_strength=0.22-0.14*density;
+        if self.glass.liquid_glass_enabled {
+            params.base_alpha=0.20+0.40*density;
+            params.highlight_strength=0.26-0.12*density;
+        }
         if let Some(value)=self.glass.launcher_opacity{params.base_alpha=value.clamp(35,100) as f32/100.0;}
         if self.glass.reduce_transparency{params.base_alpha=1.0;params.highlight_strength=0.0;}
         params
@@ -233,6 +240,15 @@ fn theme_text(text:&str,theme:Theme)->Result<String,String>{
     let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
 }
 pub(crate) fn set_theme(theme:Theme)->Result<(),String>{edit_config(|text|theme_text(text,theme))}
+pub(crate) fn set_glass_material(liquid:bool)->Result<(),String>{
+    edit_config(|text|glass_material_text(text,liquid))
+}
+fn glass_material_text(text:&str,liquid:bool)->Result<String,String>{
+    let out=update_setting_text(text,"glass","liquid_glass_enabled",toml_edit::value(liquid))?;
+    let mut doc=out.parse::<toml_edit::DocumentMut>().map_err(|e|e.to_string())?;
+    if let Some(table)=doc.get_mut("glass").and_then(|i|i.as_table_like_mut()){table.remove("launcher_opacity");}
+    let out=doc.to_string();toml::from_str::<Config>(&out).map_err(|e|e.to_string())?;Ok(out)
+}
 pub(crate) fn set_liquid_glass_level(level:u32)->Result<(),String>{
     edit_config(|text|liquid_glass_level_text(text,level))
 }
@@ -440,6 +456,16 @@ mod notification_tests{
 }
 
 #[cfg(test)]mod liquid_glass_tests{
+    #[test]fn material_switch_preserves_density_and_selects_clearer_launcher(){
+        use super::*;
+        let before="[glass]\nliquid_glass_level=50\nlauncher_opacity=95\n";
+        let liquid:Config=toml::from_str(&glass_material_text(before,true).unwrap()).unwrap();
+        let frost:Config=toml::from_str(&glass_material_text(before,false).unwrap()).unwrap();
+        assert!(liquid.glass.liquid_glass_enabled);assert!(!frost.glass.liquid_glass_enabled);
+        assert_eq!(liquid.liquid_glass_level(),50);assert_eq!(liquid.glass.launcher_opacity,None);
+        assert!(liquid.glass_params().base_alpha<frost.glass_params().base_alpha);
+        assert!(liquid.glass_params().highlight_strength>frost.glass_params().highlight_strength);
+    }
     use super::*;
     #[test]fn preset_persists_without_changing_explicit_opacity(){
         let clear:Config=toml::from_str("").unwrap();assert!(!clear.glass.liquid_glass_tinted);

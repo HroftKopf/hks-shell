@@ -102,6 +102,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Replace the covered pixels instead of blending a second copy of them.
     let scale = max(u.raster.w, 0.001);
     let depth = max(-d / scale, 0.0);
+    let blur_scale = select(1.0, 0.18, u.raster.z > 0.6);
     let lens = exp(-depth * depth / 45.0) * smoothstep(0.0, 1.0, depth);
     let displacement = normal * (9.0 * scale * u.raster.z * lens) * u.raster.xy / dims;
     let sample_uv = uv + displacement;
@@ -111,7 +112,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if (coverage <= 0.0001) { return original; }
     var soft=textureSampleLevel(blurred_horizontal,backdrop_sampler,sample_uv,0.0)*GAUSS_WEIGHTS[0];
     for(var i=1u;i<13u;i+=1u){
-        let delta=vec2<f32>(0.0,GAUSS_OFFSETS[i]/dims.y);
+        let delta=vec2<f32>(0.0,GAUSS_OFFSETS[i]*blur_scale/dims.y);
         soft+=(textureSampleLevel(blurred_horizontal,backdrop_sampler,sample_uv+delta,0.0)+
                textureSampleLevel(blurred_horizontal,backdrop_sampler,sample_uv-delta,0.0))*GAUSS_WEIGHTS[i];
     }
