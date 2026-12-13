@@ -42,6 +42,8 @@ pub struct LayerNode {
     pub mask_to_panel:bool,
     /// Optional logical-pixel blur of this isolated subtree.
     pub blur:f32,
+    /// Soft top edge of an isolated viewport, in local design pixels.
+    pub fade_top:f32,
     pub children:Vec<LayerNode>,
 }
 impl LayerNode {
@@ -75,7 +77,7 @@ mod tests {
     #[test]
     fn child_inherits_transform_opacity_clip_and_order() {
         let root=LayerNode{transform:Transform{origin:[10.0,20.0],scale:2.0,opacity:0.5},
-            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,blur:0.0,label:None,icon:None,
+            clip:Some(Rect([0.0,0.0,40.0,40.0])),panel:Some(panel()),mask_to_panel:false,blur:0.0,fade_top:0.0,label:None,icon:None,
             children:vec![LayerNode{transform:Transform{origin:[5.0,6.0],scale:1.0,opacity:0.5},
                 panel:Some(panel()),..Default::default()}]};
         let mut out=Vec::new();
@@ -105,7 +107,7 @@ pub enum CompositeCommand {
     Draw(PositionedPanel, Rect),
     Text(Label,Rect),
     Icon(SceneIcon,Rect),
-    Begin {opacity:f32, mask:Option<PositionedPanel>, clip:Rect,blur:f32},
+    Begin {opacity:f32, mask:Option<PositionedPanel>, clip:Rect,blur:f32,fade_top:f32},
     End,
 }
 impl LayerNode {
@@ -134,8 +136,9 @@ impl LayerNode {
         });
         let mask=if self.mask_to_panel {panel} else {None};
         let blur=self.blur.max(0.0)*t.scale;
-        let isolate=mask.is_some() || blur>0.01 || (opacity<1.0 && (!self.children.is_empty() || ([self.panel.is_some(),self.label.is_some(),self.icon.is_some()].into_iter().filter(|v|*v).count()>1)));
-        if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip,blur});}
+        let fade_top=self.fade_top.max(0.0)*t.scale;
+        let isolate=mask.is_some() || blur>0.01 || fade_top>0.01 || (opacity<1.0 && (!self.children.is_empty() || ([self.panel.is_some(),self.label.is_some(),self.icon.is_some()].into_iter().filter(|v|*v).count()>1)));
+        if isolate {out.push(CompositeCommand::Begin{opacity,mask,clip,blur,fade_top});}
         if let Some(mut p)=panel {
             if !isolate {p.panel.opacity*=opacity;}
             out.push(CompositeCommand::Draw(p,clip));
@@ -193,5 +196,15 @@ mod transform_contract_tests {
         let plan=root.composition(Rect([0.0,0.0,2000.0,1000.0]));
         let CompositeCommand::Draw(p,_)=&plan[0] else {panic!("expected panel")};
         assert_eq!(p.geometry_scale,3.0);assert_eq!(p.panel.rect[3],162.0);assert_eq!(p.panel.radius,81.0);
+    }
+}
+
+#[cfg(test)]mod viewport_fade_tests{
+    use super::*;
+    #[test]fn fade_is_isolated_and_scaled_with_viewport(){
+        let n=LayerNode{clip:Some(Rect([5.0,40.0,100.0,200.0])),fade_top:18.0,transform:Transform{scale:1.2,..Default::default()},..Default::default()};
+        let plan=n.composition(Rect([0.0,0.0,500.0,500.0]));
+        match &plan[0]{CompositeCommand::Begin{fade_top,clip,mask,..}=>{assert!((*fade_top-21.6).abs()<0.001);assert_eq!(clip.0[1],48.0);assert!(mask.is_none());},_=>panic!("expected isolated viewport")}
+        assert!(matches!(plan.last(),Some(CompositeCommand::End)));
     }
 }

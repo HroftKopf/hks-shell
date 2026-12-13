@@ -68,5 +68,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         }
         rgba/=256.0;
     }
-    return rgba * mask * clamp(u.style.y,0.0,1.0);
+    // Only groups explicitly requesting a soft viewport edge use this.
+    let edge = select(1.0,smoothstep(0.0,max(u.raster.z,0.001),logical.y-u.clip.y),u.raster.z>0.01);
+    return rgba * mask * edge * clamp(u.style.y,0.0,1.0);
 }

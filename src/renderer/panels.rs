@@ -34,6 +34,9 @@ pub(super) struct PanelUniform {
     planes: [[f32;4]; PLANES],
 }
 impl PanelUniform {
+    // Group composition does not use panel glass strength. Reuse that
+    // uniform lane for a logical-pixel edge fade without changing ABI.
+    pub(super) fn set_group_top_fade(&mut self,fade:f32){self.raster[2]=fade.max(0.0);}
     /// Conservative physical coverage. Include AA and the complete soft
     /// shadow support, then intersect with the inherited logical clip.
     /// Full-target triangles are safe only when raster work is scissored.

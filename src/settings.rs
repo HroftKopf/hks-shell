@@ -1354,6 +1354,10 @@ impl Settings {
         let search=search_rect(l.sidebar);
         let mut visible=categories.clone();
         visible.clip=Some(sidebar_hit_view(l.sidebar));
+        // Fade normal content to zero before the hard clip. The separate
+        // refracted copy inside the search remains visible, but no sharp
+        // slivers of labels or icons emerge at the bottom of the capsule.
+        visible.fade_top=18.0;
         sidebar.children.push(visible);
         if let Some(bar)=sidebar_scrollbar(l.sidebar,self.sidebar_scroll,&self.query){
             let alpha=if self.sidebar_drag.is_some(){0.58}else if self.hover==Some(Hit::SidebarScrollbar){0.45}else{0.30};

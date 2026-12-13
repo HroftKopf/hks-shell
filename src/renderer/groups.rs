@@ -119,7 +119,7 @@ impl GroupRenderer {
         }
         self.ensure_targets(device,context.buffer,max_depth);
         let mut draws=vec![(0,PreparedDraw::Clear)];
-        let mut groups:Vec<(f32,Option<PositionedPanel>,Rect,f32)>=Vec::new();
+        let mut groups:Vec<(f32,Option<PositionedPanel>,Rect,f32,f32)>=Vec::new();
         let mut own_background=false;
         self.text.start(queue,context);
         let mut text_slot=0;
@@ -127,8 +127,8 @@ impl GroupRenderer {
         let mut group_slot=0;
         for command in commands {
             match command {
-                CompositeCommand::Begin{opacity,mask,clip,blur}=>{
-                    groups.push((opacity,mask,clip,blur));
+                CompositeCommand::Begin{opacity,mask,clip,blur,fade_top}=>{
+                    groups.push((opacity,mask,clip,blur,fade_top));
                     draws.push((groups.len(),PreparedDraw::Clear));
                     own_background=mask.is_some();
                 }
@@ -139,7 +139,7 @@ impl GroupRenderer {
                     if let Some(mut uniform)=PanelUniform::resolve_scaled(panel,context,clip,&curve,scale) {
                         // The isolated parent applies its coverage once at End.
                         // Its own fill must not be multiplied by that coverage twice.
-                        if groups.last().is_some_and(|(_,mask,_,_)| mask.is_some_and(|m:PositionedPanel|m.panel.rect==panel.rect)) {
+                        if groups.last().is_some_and(|(_,mask,_,_,_)| mask.is_some_and(|m:PositionedPanel|m.panel.rect==panel.rect)) {
                             // Only the first draw of the group is its own background (see flag below).
                             if own_background {uniform.style[2]=1.0;}
                         }
@@ -168,7 +168,7 @@ impl GroupRenderer {
                     }}
                 }
                 CompositeCommand::End=>{
-                    let (opacity,mask,clip,blur)=groups.pop().expect("balanced group plan");
+                    let (opacity,mask,clip,blur,fade_top)=groups.pop().expect("balanced group plan");
                     let masked=mask.is_some();
                     let positioned=mask.unwrap_or(PositionedPanel{panel:Panel{rect:rect.0,radius:1.0,transition:0.0,
                         fill:[0.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0,glass:0.0},geometry_scale:1.0});
@@ -178,6 +178,7 @@ impl GroupRenderer {
                     uniform.style[1]=opacity;
                     uniform.style[2]=if masked {1.0}else{0.0};
                     uniform.style[3]=blur;
+                    uniform.set_group_top_fade(fade_top);
                     let depth=groups.len();
                     let Some(scissor)=uniform.scissor(context,masked)else{continue;};
                     if self.group_slots.get(group_slot).is_none_or(|s|s.depth!=depth) {
