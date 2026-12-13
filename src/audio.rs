@@ -182,3 +182,24 @@ pub fn play(prefs:&crate::config::Sound){
     });
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn devices_and_balance(){let d=parse_devices("Sink #2\n Name: sink.a\n Description: Speakers\n Mute: no\n Volume: front-left: 32768 / 50% / 0 dB, front-right: 65536 / 100% / 0 dB\n",false);assert_eq!(d[0].description,"Speakers");assert_eq!(d[0].volume(),100);assert!(d[0].stereo());assert_eq!(d[0].balance(),0.75);assert!(parse_devices("Source #1\n Name: sink.a.monitor\n",true).is_empty());}}
+
+#[cfg(test)]
+mod mute_tests{
+    use super::*;
+    #[test]fn rapid_mute_and_stale_snapshots(){
+        let (tx,commands)=mpsc::channel();let (updates,rx)=mpsc::channel();
+        let device=Device{name:"sink".into(),..Default::default()};
+        let snapshot=Snapshot{outputs:vec![device],output:"sink".into(),..Default::default()};
+        let mut audio=Audio{tx,rx,state:snapshot.clone(),command_error:None,peak:Arc::new(AtomicU8::new(0)),measuring:false,active:Arc::new(Mutex::new(None)),wanted:Arc::new(AtomicBool::new(false)),alive:Arc::new(AtomicBool::new(true)),meter_source:None,next:0,confirmed:0,snapshot_revision:0,pending_mutes:Vec::new()};
+        audio.toggle_mute(false);assert!(audio.muted(false));
+        audio.toggle_mute(false);assert!(!audio.muted(false));
+        let (id,action)=commands.recv().unwrap();
+        updates.send(Update::Ack(id,action,None)).unwrap();audio.poll();
+        assert!(!audio.muted(false));
+        let (id,action)=commands.recv().unwrap();
+        updates.send(Update::Ack(id,action,Some("failed".into()))).unwrap();audio.poll();
+        assert!(audio.muted(false));
+        updates.send(Update::Snapshot(0,snapshot)).unwrap();audio.poll();
+        assert!(audio.muted(false));
+    }
+}

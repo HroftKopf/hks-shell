@@ -103,7 +103,7 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
             }
             wl_keyboard::Event::Key{key,state:WEnum::Value(wl_keyboard::KeyState::Pressed),..}=>{
                 if let Some(settings)=s.settings.as_mut(){
-                    if key==1 && settings.close_sound_menu(){s.dirty=true;return;}
+                    if settings.sound_menu_key(s.size,key){s.dirty=true;return;}
                     if settings.search_focused(){
                         let text=s.keymap.as_ref().map(|state|state.key_get_utf8((key+8).into())).unwrap_or_default();
                         let ctrl=s.keymap.as_ref().is_some_and(|state|state.mod_name_is_active(xkb::MOD_NAME_CTRL,xkb::STATE_MODS_EFFECTIVE));

@@ -184,7 +184,28 @@ impl Settings {
         let next=p.and_then(|p|self.active_hit(size,p));let changed=next!=self.hover||previous!=self.sidebar_scroll;self.hover=next;changed
     }
     pub fn clickable(&self)->bool {self.hover.is_some() && !matches!(self.hover,Some(Hit::Search|Hit::Audio(SoundHit::DismissMenu)))}
-    pub fn close_sound_menu(&mut self)->bool{self.sound_menu.take().is_some()}
+    pub fn close_sound_menu(&mut self)->bool{let was=self.sound_menu.take().is_some();if was{self.hover=None;}was}
+    pub fn sound_menu_key(&mut self,size:[u32;2],key:u32)->bool{
+        if self.sound_menu.is_none(){return false;}
+        if key==1{self.close_sound_menu();return true;}
+        let Some(l)=layout(size)else{return true;};
+        let menu=self.sound_menu.as_mut().unwrap();
+        let (_,count)=menu_layout(l.content,self.sound_scroll,menu);
+        let selected=menu.items.iter().position(|(id,_)|id==&menu.selected).unwrap_or(0);
+        let current=match self.hover{Some(Hit::Audio(SoundHit::MenuItem(i)))=>i,_=>selected};
+        if menu.items.is_empty(){return true;}
+        match key{
+            103|108=>{
+                let next=if key==103{current.saturating_sub(1)}else{(current+1).min(menu.items.len()-1)};
+                if next<menu.first{menu.first=next;}
+                if next>=menu.first+count{menu.first=next.saturating_add(1).saturating_sub(count);}
+                self.hover=Some(Hit::Audio(SoundHit::MenuItem(next)));
+            }
+            28|96=>{self.sound_activate(size,[0.0,0.0],SoundHit::MenuItem(current));self.hover=None;}
+            _=>{}
+        }
+        true
+    }
     pub fn sound_pending(&self)->bool{self.audio.as_ref().is_some_and(|a|a.pending())}
     pub fn text_cursor(&self)->bool{self.hover==Some(Hit::Search)}
     pub fn search_focused(&self)->bool{self.search_focused}
@@ -685,6 +706,16 @@ fn sidebar_shadow(rect:Rect)->LayerNode{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn sound_dropdown_stays_inside_view_and_scrolls(){
+        let menu=SoundMenu{kind:SoundMenuKind::Device(true),items:(0..20).map(|i|(i.to_string(),format!("Device {i}"))).collect(),selected:"12".into(),first:12};
+        for size in [MINIMUM,INITIAL,[1800,1000]]{
+            let l=layout(size).unwrap();let (rect,count)=menu_layout(l.content,0.0,&menu);
+            let [x,y,w,h]=rect.0;let [cx,cy,cw,ch]=sound_view(l.content).0;
+            assert!(count>=1&&count<=7);
+            assert!(x>=cx&&x+w<=cx+cw+0.001&&y>=cy&&y+h<=cy+ch+0.001);
+            assert!(contains(rect,[f64::from(menu_row(rect,0).0[0]+1.0),f64::from(menu_row(rect,0).0[1]+1.0)]));
+        }
+    }
     #[test]fn sidebar_fixed_and_gap_has_no_controls(){
         let a=panels(INITIAL);let b=panels([INITIAL[0]+200,700]);
         assert_eq!(a[0].0[2],SIDEBAR*UI_SCALE);
