@@ -54,6 +54,15 @@ struct AnimatedCard{
     leaving:bool,hovered:bool,
 }
 fn duration(ms:u64)->Duration{Duration::from_millis(ms)}
+fn bottom_anchored(position:&str)->bool{matches!(position,"bottom-left"|"bottom-right")}
+// Animation coordinates measure distance from the anchored screen edge.
+// Reflect the complete card rectangle for bottom anchors, including its
+// height and animated slide. Growing or shrinking the surface then preserves
+// the screen-space position of existing cards.
+fn anchored_rect(mut r:Rect,surface_height:u32,position:&str)->Rect{
+    if bottom_anchored(position){r.0[1]=surface_height as f32-r.0[1]-r.0[3];}
+    r
+}
 fn height(c:&Card)->f32{
     let body_rows:f32=if c.body.is_empty(){0.0}else if c.body.contains('\n')||c.body.chars().count()>40{2.0}else{1.0};
     (49.0+body_rows*15.0).max(64.0)+if c.actions.is_empty(){0.0}else{29.0}
@@ -120,6 +129,7 @@ impl View{
     }
     pub fn position(&self)->&str{&self.position}
     pub fn size(&self)->[u32;2]{[WIDTH,self.surface_height]}
+    fn card_rect(&self,a:&AnimatedCard)->Rect{anchored_rect(a.rect(self.now),self.surface_height,&self.position)}
     fn reconcile(&mut self,cards:Vec<Card>,now:Instant){
         let required=stack_height(cards.iter());
         self.surface_height=self.surface_height.max(required);
@@ -173,7 +183,7 @@ impl View{
         for a in &self.cards{
             let opacity=a.alpha.sample(self.now).0;
             if opacity<=0.04||(!for_blur&&a.leaving){continue;}
-            let [x,y,w,h]=a.rect(self.now).0;
+            let [x,y,w,h]=self.card_rect(a).0;
             let curve=crate::geometry::Curve::for_rect(1.0,RADIUS,w,h);
             result.extend(curve.region_at((w,h),(sw as i32,sh as i32),(1.0,1.0),RADIUS,[x+w*0.5,y+h*0.5]));
         }
@@ -182,7 +192,7 @@ impl View{
     fn hit(&self,p:[f64;2])->Option<(u32,i32)>{
         for a in self.cards.iter().rev(){
             if a.leaving||a.alpha.sample(self.now).0<=0.04{continue;}
-            let c=&a.card;let r=a.rect(self.now);if !inside(r,p){continue;}
+            let c=&a.card;let r=self.card_rect(a);if !inside(r,p){continue;}
             if inside(close_rect(r),p){return Some((c.id,-2));}
             for (j,ar) in action_rects(r,c.actions.len()).into_iter().enumerate(){if inside(ar,p){return Some((c.id,j as i32));}}
             return Some((c.id,if c.default{-1}else{-3}));
@@ -211,7 +221,7 @@ impl View{
     pub fn scene(&self,backdrop:bool)->LayerNode{
         let mut root=LayerNode::default();
         for a in &self.cards{
-            let c=&a.card;let r=a.rect(self.now);let [x,y,w,h]=r.0;
+            let c=&a.card;let r=self.card_rect(a);let [x,y,w,h]=r.0;
             let opacity=a.alpha.sample(self.now).0;
             if opacity<=0.0{continue;}
             let mut group=LayerNode{transform:Transform{opacity,..Default::default()},..Default::default()};
@@ -272,6 +282,34 @@ fn text(r:Rect,s:&str,size:f32,color:[u8;4],align:u8)->LayerNode{LayerNode{label
                 assert_eq!(i[1]+i[3]*0.5,r.0[1]+r.0[3]*0.5);
             }
         }
+    }
+    #[test]fn bottom_stack_and_motion_are_mirrored(){
+        let now=Instant::now();
+        let a=AnimatedCard::new(example(1),PAD,now,false);
+        let mut card=example(2);card.actions=vec!["Open".into()];
+        let mut b=AnimatedCard::new(card,PAD+height(&a.card)+GAP,now,false);
+        let sh=stack_height([&a.card,&b.card].into_iter());
+        let end=now+duration(ENTER_MS);
+        for position in ["top-left","top-right","bottom-left","bottom-right"]{
+            let first=anchored_rect(a.rect(end),sh,position).0;
+            let second=anchored_rect(b.rect(end),sh,position).0;
+            let start=anchored_rect(b.rect(now),sh,position).0;
+            if bottom_anchored(position){
+                assert_eq!(first[1]+first[3],sh as f32-PAD);
+                assert_eq!(first[1]-second[1]-second[3],GAP);
+                assert_eq!(start[1]-second[1],10.0);
+                let grown=anchored_rect(a.rect(end),sh+100,position).0;
+                assert_eq!(grown[1]-first[1],100.0);
+            }else{
+                assert_eq!(first[1],PAD);
+                assert_eq!(second[1]-first[1]-first[3],GAP);
+                assert_eq!(second[1]-start[1],10.0);
+            }
+        }
+        let settled=anchored_rect(b.rect(end),sh,"bottom-right").0;
+        b.exit(end,false);
+        let exiting=anchored_rect(b.rect(end+duration(EXIT_MS)),sh,"bottom-right").0;
+        assert_eq!(exiting[1]-settled[1],6.0);
     }
     #[test]fn stack_regions_do_not_overlap(){
         let now=Instant::now();let a=AnimatedCard::new(example(1),PAD,now,false);

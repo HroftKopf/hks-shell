@@ -67,3 +67,7 @@ Disable Keep history to stop storing future messages; Clear all removes existing
 When the visible limit is reached, a new banner immediately replaces the oldest
 active banner. The older notification remains in History if permitted by its
 history policy. There is no hidden banner backlog; evicted banners do not return.
+
+Top-corner stacks grow downward; bottom-corner stacks grow upward. Entrance,
+exit and reflow motion are mirrored vertically for bottom anchors. Blur and
+pointer hit regions follow the same animated card geometry.
