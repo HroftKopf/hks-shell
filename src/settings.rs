@@ -1502,7 +1502,8 @@ impl Settings {
                 let level=self.material_level();
                 let preview=glass_preview_rect(l.content);
                 let liquid=self.config.glass.liquid_glass_enabled;
-                content.children.push(label([mx+12.0,my+4.0,mw-24.0,24.0],"System glass style",13.0,FG));
+                let tight=l.content.0[1]+l.content.0[3]-(my+mh+4.0)<18.0;
+                if !tight||self.status.is_none(){content.children.push(label([mx+12.0,my+4.0,mw-24.0,24.0],"System glass style",13.0,FG));}
                 for choice in [false,true]{
                     let rect=glass_material_rect(l.content,choice);
                     let mut button=plate(rect,7.0,if choice==liquid{[0.52,0.56,0.62,0.24]}else{[0.52,0.56,0.62,0.08]});
@@ -1521,7 +1522,9 @@ impl Settings {
                     Some("Reduce transparency is enabled in Launcher; the launcher stays opaque.")
                 }else{None}).or(self.system_theme_status.as_deref());
                 if let Some(status)=status{
-                    content.children.push(label([mx+4.0,my+mh+8.0,mw-8.0,38.0],status,12.0,SECONDARY));
+                    let available=(l.content.0[1]+l.content.0[3]-(my+mh+4.0)).max(0.0);
+                    if available>=18.0{content.children.push(label([mx+4.0,my+mh+4.0,mw-8.0,available.min(38.0)],status,12.0,SECONDARY));}
+                    else if self.status.is_some(){content.children.push(label([mx+12.0,my+4.0,mw-24.0,24.0],if status.contains("not applied"){"Niri profile not applied — enlarge window"}else if status.contains("saved"){"System glass style — saved"}else{"System glass style"},11.0,SECONDARY));}
                 }
             }
             Page::Displays=>self.display_scene(&mut content,l.content),

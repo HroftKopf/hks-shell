@@ -67,7 +67,7 @@ fn apply_to(main:&Path,liquid:bool)->Result<(),String>{
         // includes, before touching the live config or managed profile.
         let candidate=install_main(&original,&format!("include \"{tmp_name}\""));
         stage(&tmp_main,&candidate,Some(meta.permissions())).map_err(err)?;
-        let checked=Command::new("niri").arg("--config").arg(&tmp_main).arg("validate").output().map_err(err)?;
+        let checked=Command::new("niri").arg("validate").arg("--config").arg(&tmp_main).output().map_err(err)?;
         if !checked.status.success(){
             let detail=String::from_utf8_lossy(&checked.stderr);
             return Err(format!("Niri validation failed: {}",detail.lines().last().unwrap_or("see niri validate")));
