@@ -40,7 +40,7 @@ impl Page {
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),Refresh,MenuItem(usize),DismissMenu}
+enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundMenuKind{Alert}
 struct SoundMenu{kind:SoundMenuKind,items:Vec<(String,String)>,selected:String,first:usize}
@@ -59,6 +59,8 @@ pub struct Settings {
     audio:Option<crate::audio::Audio>,
     sound_scroll:f32,
     sound_input:bool,
+    tab_visual:f32,
+    expanded_apps:std::collections::BTreeSet<u64>,
     sound_drag:Option<(SoundHit,f32)>,
     sound_menu:Option<SoundMenu>,
     last_level:u8,
@@ -70,7 +72,7 @@ pub struct Settings {
     sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:None,sound_scroll:0.0,sound_input:false,sound_drag:None,sound_menu:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,sound_menu:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -168,7 +170,7 @@ impl Settings {
     fn show_page(&mut self,page:Page){
         self.page=page;
         self.audio=if page==Page::Sound{Some(crate::audio::Audio::new())}else{None};
-        self.sound_scroll=0.0;self.sound_input=false;self.sound_drag=None;self.sound_menu=None;self.last_level=0;self.peak_level=0;self.peak_until=None;self.drag_device=None;self.drag_sent=None;self.toggle_visual=None;self.sound_tick=None;
+        self.sound_scroll=0.0;self.sound_input=false;self.tab_visual=0.0;self.expanded_apps.clear();self.sound_drag=None;self.sound_menu=None;self.last_level=0;self.peak_level=0;self.peak_until=None;self.drag_device=None;self.drag_sent=None;self.toggle_visual=None;self.sound_tick=None;
         self.hover=None;
         self.status=None;
         self.config=crate::config::Config::load();
@@ -217,7 +219,7 @@ impl Settings {
         }
         true
     }
-    pub fn sound_animating(&self)->bool{self.toggle_visual.is_some_and(|v|v.iter().any(|x|*x>0.0&&*x<1.0))}
+    pub fn sound_animating(&self)->bool{(self.tab_visual-if self.sound_input{1.0}else{0.0}).abs()>0.001||self.toggle_visual.is_some_and(|v|v.iter().any(|x|*x>0.0&&*x<1.0))}
     pub fn sound_pending(&self)->bool{self.audio.as_ref().is_some_and(|a|a.pending()||a.measuring)||self.sound_drag.is_some()}
     pub fn text_cursor(&self)->bool{self.hover==Some(Hit::Search)}
     pub fn search_focused(&self)->bool{self.search_focused}
@@ -463,8 +465,8 @@ fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&s
         if i>0{
             group.children.push(LayerNode{panel:Some(plate(Rect([gx+12.0,yy,gw-24.0,1.0]),0.5,[0.28,0.34,0.39,0.085])),..Default::default()});
         }
-        group.children.push(label([gx+12.0,yy+8.0,(value_x-gx-22.0).max(1.0),24.0],name,14.0,FG));
-        if !value.is_empty(){group.children.push(right_label([value_x,yy+8.0,(gx+gw-12.0-value_x).max(1.0),24.0],value,14.0,if action{ACCENT_TEXT}else{SECONDARY}));}
+        group.children.push(row_label([gx+12.0,yy,(value_x-gx-22.0).max(1.0),ROW_H],name,14.0,FG,1));
+        if !value.is_empty(){group.children.push(row_label([value_x,yy,(gx+gw-12.0-value_x).max(1.0),ROW_H],value,14.0,if action{ACCENT_TEXT}else{SECONDARY},3));}
     }
     group.clip=Some(Rect([gx,gy,gw,gh]));
     root.children.push(group);
@@ -494,8 +496,8 @@ fn add_toggle_progress(root:&mut LayerNode,rect:Rect,t:f32,hover:bool){
 // Sound uses the same group layout as other pages, with its own scrolling
 // viewport below the fixed navigation header.
 const EFFECTS_TOP:f32=59.0;
-const TABS_TOP:f32=239.0;
-const DEVICES_TOP:f32=279.0;
+const TABS_TOP:f32=261.0;
+const DEVICES_TOP:f32=301.0;
 const METER_SEGMENTS:usize=20;
 fn sound_view(content:Rect)->Rect{let [x,y,w,h]=content.0;Rect([x,y+52.0,w,(h-52.0).max(0.0)])}
 fn device_rows(count:usize)->usize{count.max(1)}
@@ -506,6 +508,9 @@ fn sound_limit(content:Rect,count:usize,input:bool,streams:usize)->f32{(mixer_to
 fn mixer_row(c:Rect,count:usize,input:bool,index:usize,scroll:f32)->Rect{sound_row(c,mixer_top(count,input),index,scroll)}
 fn mixer_volume(r:Rect)->Rect{let [x,y,w,h]=r.0;let left=x+w*0.52;Rect([left,y+(h-18.0)*0.5,(x+w-106.0-left).max(16.0),18.0])}
 fn mixer_mute(r:Rect)->Rect{toggle_rect(r)}
+fn mixer_expand(r:Rect)->Rect{let [x,y,_,h]=r.0;Rect([x+8.0,y+(h-24.0)*0.5,24.0,24.0])}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum MixerRow{App(u64),Stream(u32)}
 fn sound_row(content:Rect,top:f32,index:usize,scroll:f32)->Rect{let [x,y,w,_]=group_rect(content,top-scroll,1).0;Rect([x,y+index as f32*ROW_H,w,ROW_H])}
 fn tabs_rect(content:Rect,scroll:f32)->Rect{
     let [x,_,w,_]=group_rect(content,0.0,1).0;
@@ -534,7 +539,7 @@ fn sound_target(content:Rect,h:SoundHit,scroll:f32,count:usize,input:bool)->Rect
         _=>return Rect([0.0;4]),
     };
     let r=sound_row(content,top,i,scroll);let [x,y,w,hgt]=r.0;
-    match h{SoundHit::AlertSound=>Rect([x+w*0.43,y+4.0,w*0.57-12.0,ROW_H-8.0]),SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume=>slider_rect(r),SoundHit::ResetBalance=>Rect([x+w-68.0,y+4.0,56.0,ROW_H-8.0]),SoundHit::TestChannel(right)=>Rect([x+w-if right{72.0}else{136.0},y+5.0,60.0,ROW_H-10.0]),SoundHit::Mute(_)|SoundHit::Effects=>toggle_rect(r),_=>Rect([x+w*0.5,y,w*0.5,hgt])}
+    match h{SoundHit::AlertSound=>Rect([x+w-108.0,y+4.0,96.0,ROW_H-8.0]),SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume=>slider_rect(r),SoundHit::ResetBalance=>Rect([x+w-68.0,y+4.0,56.0,ROW_H-8.0]),SoundHit::TestChannel(right)=>Rect([x+w-if right{72.0}else{136.0},y+5.0,60.0,ROW_H-10.0]),SoundHit::Mute(_)|SoundHit::Effects=>toggle_rect(r),SoundHit::Preview=>Rect([x+w-72.0,y+5.0,60.0,hgt-10.0]),_=>Rect([x+w*0.5,y,w*0.5,hgt])}
 }
 fn add_slider(root:&mut LayerNode,r:Rect,v:f32,enabled:bool){
     let [x,y,w,h]=r.0;let v=v.clamp(0.0,1.0);let mid=y+h*0.5;
@@ -547,13 +552,14 @@ impl Settings{
     pub fn sound_active(&self)->bool{self.audio.is_some()}
     fn sound_devices(&self)->&[crate::audio::Device]{self.audio.as_ref().map_or(&[] as &[crate::audio::Device],|a|if self.sound_input{a.state.inputs.as_slice()}else{a.state.outputs.as_slice()})}
     fn sound_device_count(&self)->usize{self.sound_devices().len()}
-    fn stream_count(&self)->usize{self.audio.as_ref().map_or(0,|a|a.state.streams.len())}
+    fn mixer_rows(&self)->Vec<MixerRow>{let mut rows=Vec::new();if let Some(a)=self.audio.as_ref(){for group in a.app_groups(){rows.push(MixerRow::App(group.key));if self.expanded_apps.contains(&group.key)&&group.members.len()>1{rows.extend(group.members.into_iter().map(MixerRow::Stream));}}}rows}
+    fn stream_count(&self)->usize{self.mixer_rows().len()}
     fn sound_max_scroll(&self,c:Rect)->f32{sound_limit(c,self.sound_device_count(),self.sound_input,self.stream_count())}
     fn stream_target(&self,c:Rect,h:SoundHit,scroll:f32)->Option<Rect>{
-        let id=match h{SoundHit::StreamVolume(id)|SoundHit::StreamMute(id)=>id,_=>return None};
-        let i=self.audio.as_ref()?.state.streams.iter().position(|d|d.name.parse::<u32>().ok()==Some(id))?;
+        let row=match h{SoundHit::StreamVolume(id)|SoundHit::StreamMute(id)=>MixerRow::Stream(id),SoundHit::AppVolume(id)|SoundHit::AppMute(id)|SoundHit::ExpandApp(id)=>MixerRow::App(id),_=>return None};
+        let i=self.mixer_rows().iter().position(|d|*d==row)?;
         let r=mixer_row(c,self.sound_device_count(),self.sound_input,i,scroll);
-        Some(if matches!(h,SoundHit::StreamVolume(_)){mixer_volume(r)}else{mixer_mute(r)})
+        Some(match h{SoundHit::StreamVolume(_)|SoundHit::AppVolume(_)=>mixer_volume(r),SoundHit::ExpandApp(_)=>mixer_expand(r),_=>mixer_mute(r)})
     }
     pub fn poll_sound(&mut self)->bool{
         let Some(a)=self.audio.as_mut()else{return false;};let changed=a.poll();let level=a.level();
@@ -566,6 +572,9 @@ impl Settings{
             let next=if (*v-target).abs()<0.005{target}else{target+(*v-target)*(-dt/0.033).exp()};
             animated|=next!=*v;*v=next;
         }
+        let tab_target=if self.sound_input{1.0}else{0.0};
+        let next=if (self.tab_visual-tab_target).abs()<0.004{tab_target}else{tab_target+(self.tab_visual-tab_target)*(-dt/0.029).exp()};
+        animated|=next!=self.tab_visual;self.tab_visual=next;
         let previous=(self.last_level,self.peak_level);
         self.last_level=level;
         if !a.measuring||a.muted(true){self.peak_level=0;self.peak_until=None;}
@@ -580,6 +589,7 @@ impl Settings{
         if h==SoundHit::AlertVolume{self.config.sound.alert_volume=value;return;}
         let now=std::time::Instant::now();
         if self.drag_sent.is_some_and(|(last,old)|old==value||(!final_value&&now.duration_since(last).as_millis()<33)){return;}
+        if let SoundHit::AppVolume(key)=h{if let Some(a)=self.audio.as_mut(){let members=a.app_members(key).into_iter().filter(|d|!d.channels.is_empty()).map(|d|(d.name,d.channels)).collect::<Vec<_>>();if !members.is_empty(){a.send(crate::audio::Action::AppVolume(key,members,value));self.drag_sent=Some((now,value));}}return;}
         let Some(d)=self.drag_device.as_ref()else{return;};
         let action=match h{
             SoundHit::Volume(input)=>crate::audio::Action::Volume(input,d.name.clone(),d.channels.clone(),value),
@@ -602,7 +612,10 @@ impl Settings{
         let a=self.audio.as_ref()?;
         let count=self.sound_device_count();let input=self.sound_input;
         let scroll=self.sound_scroll.min(self.sound_max_scroll(c));
-        for (i,d) in a.state.streams.iter().enumerate(){if let Ok(id)=d.name.parse::<u32>(){let r=mixer_row(c,count,input,i,scroll);if !d.channels.is_empty()&&contains(mixer_volume(r),p){return Some(SoundHit::StreamVolume(id));}if contains(mixer_mute(r),p){return Some(SoundHit::StreamMute(id));}}}
+        for (i,row) in self.mixer_rows().into_iter().enumerate(){let r=mixer_row(c,count,input,i,scroll);match row{
+            MixerRow::App(key)=>{let members=a.app_members(key);if members.len()>1&&contains(mixer_expand(r),p){return Some(SoundHit::ExpandApp(key));}if members.iter().any(|d|!d.channels.is_empty())&&contains(mixer_volume(r),p){return Some(SoundHit::AppVolume(key));}if contains(mixer_mute(r),p){return Some(SoundHit::AppMute(key));}}
+            MixerRow::Stream(id)=>{if a.display_stream(id).is_some_and(|d|!d.channels.is_empty())&&contains(mixer_volume(r),p){return Some(SoundHit::StreamVolume(id));}if contains(mixer_mute(r),p){return Some(SoundHit::StreamMute(id));}}
+        }}
         for tab in [false,true]{if contains(tab_rect(c,scroll,tab),p){return Some(SoundHit::Tab(tab));}}
         for i in 0..count{if contains(device_row(c,i,scroll),p){return Some(SoundHit::DeviceRow(i));}}
         let controls=[SoundHit::Volume(input),SoundHit::Balance,SoundHit::ResetBalance,SoundHit::Mute(input),SoundHit::TestChannel(false),SoundHit::TestChannel(true),SoundHit::Meter,SoundHit::Effects,SoundHit::AlertVolume,SoundHit::AlertSound,SoundHit::Preview,SoundHit::Refresh];
@@ -616,7 +629,7 @@ impl Settings{
     fn save_sound(&mut self,prefs:crate::config::Sound){match crate::config::save_sound(&prefs){Ok(())=>{self.config.sound=prefs;self.status=None;},Err(e)=>self.status=Some(e)}}
     fn sound_activate(&mut self,size:[u32;2],p:[f64;2],h:SoundHit){
         use crate::audio::Action;
-        if matches!(h,SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume|SoundHit::StreamVolume(_)){if let Some(l)=layout(size){let v=self.sound_fraction(sound_content(l.content),h,sound_point(p));self.drag_device=self.audio.as_ref().and_then(|a|match h{SoundHit::StreamVolume(id)=>a.display_stream(id),_=>a.display_device(matches!(h,SoundHit::Volume(true)))});self.drag_sent=None;self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);}return;}
+        if matches!(h,SoundHit::Volume(_)|SoundHit::Balance|SoundHit::AlertVolume|SoundHit::StreamVolume(_)|SoundHit::AppVolume(_)){if let Some(l)=layout(size){let v=self.sound_fraction(sound_content(l.content),h,sound_point(p));self.drag_device=self.audio.as_ref().and_then(|a|match h{SoundHit::StreamVolume(id)=>a.display_stream(id),_=>a.display_device(matches!(h,SoundHit::Volume(true)))});self.drag_sent=None;self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);}return;}
         match h{
             SoundHit::Tab(input)=>{
                 if self.sound_input!=input{
@@ -626,6 +639,7 @@ impl Settings{
                     if let Some(l)=layout(size){self.sound_scroll=self.sound_scroll.min(self.sound_max_scroll(sound_content(l.content)));}
                 }
             }
+            SoundHit::ExpandApp(key)=>{if !self.expanded_apps.remove(&key){self.expanded_apps.insert(key);}self.hover=None;}
             SoundHit::DeviceRow(index)=>{
                 let input=self.sound_input;
                 let Some(name)=self.sound_devices().get(index).map(|d|d.name.clone())else{return;};
@@ -645,6 +659,7 @@ impl Settings{
             _=>{let Some(a)=self.audio.as_mut()else{return;};match h{
                 SoundHit::Mute(input)=>a.toggle_mute(input),
                 SoundHit::StreamMute(id)=>{if let Some(d)=a.display_stream(id){a.send(Action::StreamMute(d.name,!d.muted));}}
+                SoundHit::AppMute(key)=>{let members=a.app_members(key);if !members.is_empty(){let on=!members.iter().all(|d|d.muted);a.send(Action::AppMute(key,members.into_iter().map(|d|d.name).collect(),on));}}
                 SoundHit::ResetBalance=>{if let Some(d)=a.display_device(false){a.send(Action::Balance(d.name.clone(),d.volume(),0.5));}}
                 SoundHit::TestChannel(right)=>{if let Some(d)=a.display_device(false){a.send(Action::TestChannel(d.name.clone(),right));}}
                 SoundHit::Meter=>a.toggle_meter(),
@@ -670,22 +685,22 @@ impl Settings{
         let balance=value(SoundHit::Balance,output.map_or(0.5,|d|d.balance()));
         let alert=value(SoundHit::AlertVolume,self.config.sound.alert_volume as f32/100.0);
         let tone=match self.config.sound.alert_sound.as_str(){"glass"=>"Glass","pop"=>"Pop","none"=>"None",_=>"Default"};
-        add_group(&mut body,c,EFFECTS_TOP-scroll,"Sound Effects",&[("Interface sounds",""),("Alert volume",""),("Alert sound",""),("Test sound","Play ›")],false,false);
+        add_group(&mut body,c,EFFECTS_TOP-scroll,"Sound Effects",&[("Interface sounds",""),("Alert volume",""),("Alert sound",""),("Test sound","")],false,false);
         add_select(&mut body,target(SoundHit::AlertSound),tone,true,self.hover==Some(Hit::Audio(SoundHit::AlertSound)),None);
+        let [x,y,w,h]=sound_row(c,EFFECTS_TOP,3,scroll).0;
+        add_sound_button(&mut body,Rect([x+w-72.0,y+5.0,60.0,h-10.0]),"Play",true,self.hover==Some(Hit::Audio(SoundHit::Preview)));
         add_toggle_progress(&mut body,target(SoundHit::Effects),self.toggle_progress(2,self.config.sound.interface_sounds),self.hover==Some(Hit::Audio(SoundHit::Effects)));
 
         // Integrated segmented selector and directly selectable device list.
         let tabs=tabs_rect(c,scroll);let mut track=plate(tabs,7.0,[0.90,0.90,0.91,1.0]);track.transition=0.0;
         body.children.push(LayerNode{panel:Some(track),..Default::default()});
+        let left=tab_rect(c,scroll,false);let right=tab_rect(c,scroll,true);
+        let mut r=left;r.0[0]+=(right.0[0]-left.0[0])*self.tab_visual;
+        let mut fill=plate(r,5.0,[1.0;4]);fill.transition=0.0;fill.outline=[0.0,0.0,0.0,0.07];fill.outline_width=0.6;
+        body.children.push(LayerNode{panel:Some(fill),..Default::default()});
         for (i,name) in [(false,"Output"),(true,"Input")]{
-            let r=tab_rect(c,scroll,i);let [x,y,w,h]=r.0;
-            if i==is_input||self.hover==Some(Hit::Audio(SoundHit::Tab(i))){
-                let mut fill=plate(r,5.0,if i==is_input{[1.0;4]}else{[0.95,0.95,0.96,1.0]});fill.transition=0.0;
-                if i==is_input{fill.outline=[0.0,0.0,0.0,0.07];fill.outline_width=0.6;}
-                body.children.push(LayerNode{panel:Some(fill),..Default::default()});
-            }
-            let text_w=if i{27.0}else{43.0};
-            body.children.push(label([x+(w-text_w)*0.5,y+5.0,text_w+8.0,h],name,13.0,FG));
+            let r=tab_rect(c,scroll,i);
+            body.children.push(row_label(r.0,name,13.0,FG,2));
         }
         let list=group_rect(c,DEVICES_TOP-scroll,device_rows(count));let [lx,ly,lw,lh]=list.0;
         body.children.push(label([lx+4.0,ly-23.0,lw-8.0,22.0],if is_input{"Input devices"}else{"Output devices"},13.0,FG));
@@ -721,7 +736,7 @@ impl Settings{
                 let text=if !enabled{"N/A"}else if (v-0.5).abs()<0.005{"Center"}else{"Reset"};
                 add_sound_button(&mut body,target,text,enabled,self.hover==Some(Hit::Audio(SoundHit::ResetBalance)));
             }else{
-                let text=format!("{:.0}%",v*100.0);body.children.push(right_label([x+w+5.0,y-3.0,41.0,25.0],&text,11.0,SECONDARY));
+                let text=format!("{:.0}%",v*100.0);body.children.push(row_label([x+w+5.0,y,52.0,18.0],&text,11.0,SECONDARY,3));
             }
         }
         if !is_input{
@@ -744,23 +759,49 @@ impl Settings{
         add_sound_button(&mut body,Rect([x+meter_w+4.0,y+4.0,70.0,h-8.0]),mic_label,!muted&&input.is_some(),self.hover==Some(Hit::Audio(SoundHit::Meter)));
         }
         if let Some(err)=self.status.as_ref().or(a.command_error.as_ref()).or(a.state.error.as_ref()){let [x,y,w,_]=sound_row(c,advanced_top(count,is_input),2,scroll).0;body.children.push(label([x,y+5.0,w,38.0],err,12.0,SECONDARY));}
-        let streams=&a.state.streams;
+        let rows=self.mixer_rows();
         let mixer=mixer_top(count,is_input);
         let empty=if a.state.stream_error.is_some(){"Audio mixer unavailable"}else{"No active playback streams"};
-        if streams.is_empty(){add_group(&mut body,c,mixer-scroll,"Audio Mixer",&[(empty,"")],false,false);}
+        if rows.is_empty(){add_group(&mut body,c,mixer-scroll,"Audio Mixer",&[(empty,"")],false,false);}
         else{
-            let labels=streams.iter().map(|d|(d.description.as_str(),"")).collect::<Vec<_>>();
-            add_group(&mut body,c,mixer-scroll,"Audio Mixer",&labels,false,false);
-            for (i,d) in streams.iter().enumerate(){
-                let Ok(id)=d.name.parse::<u32>()else{continue;};
+            let groups=a.app_groups();
+            let rect=group_rect(c,mixer-scroll,rows.len());let [gx,gy,gw,_]=rect.0;
+            body.children.push(row_label([gx+4.0,gy-23.0,gw-8.0,22.0],"Audio Mixer",13.0,FG,1));
+            let mut plate_bg=plate(rect,9.0,GROUP_FILL);plate_bg.transition=0.0;
+            body.children.push(LayerNode{panel:Some(plate_bg),..Default::default()});
+            for (i,entry) in rows.into_iter().enumerate(){
                 let row=mixer_row(c,count,is_input,i,scroll);
                 if row.intersect(sound_view(c)).is_none(){continue;}
-                let Some(d)=a.display_stream(id)else{continue;};
-                let h=SoundHit::StreamVolume(id);let v=value(h,d.volume() as f32/100.0);
-                let r=mixer_volume(row);add_slider(&mut body,r,v,!d.channels.is_empty());
-                let [x,y,w,_]=r.0;
-                body.children.push(right_label([x+w+5.0,y-3.0,42.0,25.0],&format!("{:.0}%",v*100.0),11.0,SECONDARY));
-                add_toggle(&mut body,mixer_mute(row),d.muted,self.hover==Some(Hit::Audio(SoundHit::StreamMute(id))));
+                let [x,y,w,h]=row.0;
+                if i>0{body.children.push(LayerNode{panel:Some(plate(Rect([x+12.0,y,w-24.0,1.0]),0.5,[0.28,0.34,0.39,0.085])),..Default::default()});}
+                let (volume,mute,display,muted,mixed,enabled)=match entry{
+                    MixerRow::App(key)=>{
+                        let Some(group)=groups.iter().find(|g|g.key==key)else{continue;};
+                        let members=a.app_members(key);let muted=members.iter().all(|d|d.muted);
+                        let mixed=!muted&&members.iter().any(|d|d.muted);
+                        let v=members.iter().map(|d|d.volume()).max().unwrap_or(0);
+                        if group.members.len()>1{
+                            let r=mixer_expand(row);let [ex,ey,ew,eh]=r.0;
+                            let name=if self.expanded_apps.contains(&key){"filetype:settings-dropdown"}else{"filetype:settings-nav-forward"};
+                            body.children.push(LayerNode{icon:Some(SceneIcon{name:name.into(),rect:Rect([ex+(ew-13.0)*0.5,ey+(eh-13.0)*0.5,13.0,13.0]),opacity:1.0}),..Default::default()});
+                        }
+                        body.children.push(LayerNode{icon:Some(SceneIcon{name:format!("mixer-app:{}",group.icon),rect:Rect([x+35.0,y+(h-23.0)*0.5,23.0,23.0]),opacity:1.0}),..Default::default()});
+                        body.children.push(row_label([x+65.0,y,(w*0.52-76.0).max(1.0),h],&group.title,14.0,FG,1));
+                        (SoundHit::AppVolume(key),SoundHit::AppMute(key),v,muted,mixed,members.iter().any(|d|!d.channels.is_empty()))
+                    }
+                    MixerRow::Stream(id)=>{
+                        let Some(d)=a.display_stream(id)else{continue;};
+                        let name=if d.media_name.is_empty(){format!("Stream {id}")}else{d.media_name.clone()};
+                        body.children.push(row_label([x+65.0,y,(w*0.52-76.0).max(1.0),h],&name,12.0,SECONDARY,1));
+                        (SoundHit::StreamVolume(id),SoundHit::StreamMute(id),d.volume(),d.muted,false,!d.channels.is_empty())
+                    }
+                };
+                let v=value(volume,display as f32/100.0);let r=mixer_volume(row);add_slider(&mut body,r,v,enabled);
+                let [x,y,w,h]=r.0;body.children.push(row_label([x+w+5.0,y,42.0,h],&format!("{:.0}%",v*100.0),11.0,SECONDARY,3));
+                let r=mixer_mute(row);let [x,y,w,h]=r.0;
+                if self.hover==Some(Hit::Audio(mute)){body.children.push(LayerNode{panel:Some(plate(r,5.0,[0.0,0.0,0.0,0.05])),..Default::default()});}
+                let icon=if muted{"filetype:settings-audio-muted"}else if mixed{"filetype:settings-audio-mixed"}else{"filetype:settings-audio-speaker"};
+                body.children.push(LayerNode{icon:Some(SceneIcon{name:icon.into(),rect:Rect([x+(w-17.0)*0.5,y+(h-17.0)*0.5,17.0,17.0]),opacity:1.0}),..Default::default()});
             }
         }
         root.children.push(body);
@@ -785,8 +826,8 @@ impl Settings{
                 let hovered=self.hover==Some(Hit::Audio(SoundHit::MenuItem(index)));
                 if hovered{popup.children.push(LayerNode{panel:Some(plate(r,5.0,ACCENT)),..Default::default()});}
                 let color=if hovered{[255;4]}else{FG};
-                if key==&menu.selected{popup.children.push(label([x+7.0,y+5.0,20.0,h],"✓",14.0,color));}
-                popup.children.push(label([x+29.0,y+5.0,w-39.0,h],title,13.0,color));
+                if key==&menu.selected{popup.children.push(row_label([x+7.0,y,20.0,h],"✓",14.0,color,2));}
+                popup.children.push(row_label([x+29.0,y,w-39.0,h],title,13.0,color,1));
             }
             if menu.items.len()>count&&count>0{let track=h-12.0;let thumb=track*count as f32/menu.items.len() as f32;let offset=(track-thumb)*first as f32/(menu.items.len()-count) as f32;popup.children.push(LayerNode{panel:Some(plate(Rect([x+w-4.0,y+6.0+offset,2.0,thumb]),1.0,[0.4,0.4,0.4,0.45])),..Default::default()});}
             root.children.push(popup);
@@ -811,7 +852,7 @@ fn menu_layout(c:Rect,scroll:f32,menu:&SoundMenu)->(Rect,usize){
     let space=if down{below}else{above};
     let count=preferred.min(((space-10.0)/MENU_ROW).floor().max(1.0) as usize);
     let h=count as f32*MENU_ROW+10.0;
-    let w=aw.max(320.0).min((cw-16.0).max(1.0));
+    let w=aw.max(120.0).min((cw-16.0).max(1.0));
     let x=(ax+aw-w).clamp(cx+4.0,(cx+cw-w-4.0).max(cx+4.0));
     let y=(if down{ay+ah+4.0}else{ay-h-4.0}).clamp(top,(bottom-h).max(top));
     (Rect([x,y,w,h]),count)
@@ -830,7 +871,7 @@ fn add_sound_button(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool
     let mut surface=plate(r,5.0,if hover&&enabled{[0.88,0.91,0.96,1.0]}else{[0.985,0.985,0.99,1.0]});
     surface.transition=0.0;surface.outline=[0.0,0.0,0.0,0.065];surface.outline_width=0.6;
     root.children.push(LayerNode{panel:Some(surface),..Default::default()});
-    root.children.push(right_label([x+3.0,y+3.0,w-6.0,h],name,11.0,if enabled{FG}else{MUTED}));
+    root.children.push(row_label([x+3.0,y,w-6.0,h],name,11.0,if enabled{FG}else{MUTED},2));
 }
 fn add_select(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool,icon:Option<&str>){
     let [x,y,w,h]=r.0;
@@ -839,7 +880,7 @@ fn add_select(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool,icon:
     // Text and chevron are inset and clipped by their own bounds. No isolated texture needed.
     let mut control=LayerNode{panel:Some(surface),..Default::default()};
     let inset=if let Some(icon)=icon{control.children.push(LayerNode{icon:Some(SceneIcon{name:icon.into(),rect:Rect([x+7.0,y+(h-16.0)*0.5,16.0,16.0]),opacity:if enabled{0.85}else{0.4}}),..Default::default()});27.0}else{8.0};
-    control.children.push(right_label([x+inset,y+4.0,(w-inset-24.0).max(1.0),h],name,13.0,if enabled{FG}else{MUTED}));
+    control.children.push(row_label([x+inset,y,(w-inset-24.0).max(1.0),h],name,13.0,if enabled{FG}else{MUTED},2));
     control.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-dropdown".into(),rect:Rect([x+w-21.0,y+(h-16.0)*0.5,16.0,16.0]),opacity:if enabled{1.0}else{0.4}}),..Default::default()});
     root.children.push(control);
 }
@@ -850,11 +891,12 @@ fn search_label(rect:Rect,query:&str,focused:bool)->LayerNode{
     node.label.as_mut().unwrap().input_caret=Some(focused);
     node
 }
+fn row_label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4],align:u8)->LayerNode{let mut n=label(rect,text,font_size,color);n.label.as_mut().unwrap().row_align=align;n}
 fn label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
-    LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,input_caret:None,align_right:false}),..Default::default()}
+    LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,input_caret:None,row_align:0,align_right:false}),..Default::default()}
 }
 fn right_label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
-    LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,input_caret:None,align_right:true}),..Default::default()}
+    LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,input_caret:None,row_align:0,align_right:true}),..Default::default()}
 }
 fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
     Panel{rect:rect.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0}
@@ -985,7 +1027,7 @@ mod tests{
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
     #[test]fn opaque_light_window_and_integrated_sidebar(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_input:false,sound_drag:None,sound_menu:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,sound_menu:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,WINDOW_FILL);
@@ -1009,7 +1051,7 @@ mod tests{
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_input:false,sound_drag:None,sound_menu:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,sound_menu:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -1107,7 +1149,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_input:false,sound_drag:None,sound_menu:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,sound_menu:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         s.select(Page::Appearance);s.select(Page::Language);
         s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());

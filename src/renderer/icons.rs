@@ -228,6 +228,8 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     ("settings-dropdown", include_bytes!("../../assets/icons/settings/dropdown.svg")),
     ("settings-audio-mic", include_bytes!("../../assets/icons/settings/audio-mic.svg")),
     ("settings-audio-speaker", include_bytes!("../../assets/icons/settings/audio-speaker.svg")),
+    ("settings-audio-muted", include_bytes!("../../assets/icons/settings/audio-muted.svg")),
+    ("settings-audio-mixed", include_bytes!("../../assets/icons/settings/audio-mixed.svg")),
     ("settings-audio-headphones", include_bytes!("../../assets/icons/settings/audio-headphones.svg")),
     ("settings-audio-display", include_bytes!("../../assets/icons/settings/audio-display.svg")),
     ("settings-wifi", include_bytes!("../../assets/icons/settings/wifi.svg")),
@@ -307,6 +309,12 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
 /// Resolve an icon name (or absolute path) from the `.desktop` `Icon=` key to a
 /// decoded source. Returns `None` if it can't be found or decoded.
 pub fn resolve_icon(name: &str) -> Option<IconSource> {
+    if let Some(app)=name.strip_prefix("mixer-app:"){
+        let app=app.trim_end_matches(".desktop");
+        let candidates=match app.to_ascii_lowercase().as_str(){"zen"|"zen-bin"|"zen-browser"=>vec![app,"app.zen_browser.zen","zen-browser","zen"],"dota2"=>vec![app,"steam_icon_570"],_=>vec![app]};
+        for candidate in candidates{if !candidate.is_empty()&&!candidate.starts_with("mixer-app:"){if let Some(icon)=resolve_icon(candidate){return Some(icon);}}}
+        return resolve_icon("filetype:settings-audio-speaker");
+    }
     // Bundled file-type icon: "filetype:<key>".
     if let Some(key) = name.strip_prefix("filetype:") {
         let bytes = FILETYPE_ICONS

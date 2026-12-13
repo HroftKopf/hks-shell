@@ -194,7 +194,7 @@ fn preview_scene(size:[u32;2])->LayerNode {
         let rows=vertical_rows(layout.sidebar,14.0,32.0,10.0,5);
         for ((r,name),icon) in rows.into_iter().zip(["Settings","Launcher","Language","Appearance","About"]).zip(["preferences-system","system-search","preferences-desktop-locale","preferences-desktop-theme","help-about"]) {
             let [x,y,w,h]=r.0;
-            sidebar.children.push(LayerNode{clip:Some(r),label:Some(Label{text:name.into(),rect:Rect([x+28.0,y+8.0,w-28.0,h]),font_size:16.0,color:[240,240,240,255],input_caret:None,align_right:false}),
+            sidebar.children.push(LayerNode{clip:Some(r),label:Some(Label{text:name.into(),rect:Rect([x+28.0,y+8.0,w-28.0,h]),font_size:16.0,color:[240,240,240,255],input_caret:None,row_align:0,align_right:false}),
                 icon:Some(SceneIcon{name:icon.into(),rect:Rect([x,y+8.0,18.0,18.0]),opacity:1.0}),..Default::default()});
         }
         let [x,y,cw,ch]=layout.content.0;
@@ -203,10 +203,10 @@ fn preview_scene(size:[u32;2])->LayerNode {
             panel:Some(panel([0.0,0.0,cw,ch],[0.18,0.18,0.19,0.48])),
             mask_to_panel:true,
             children:vec![
-                LayerNode{label:Some(Label{text:"Scene composition".into(),rect:Rect([20.0,22.0,(cw-40.0).max(1.0),32.0]),font_size:18.0,color:[255;4],input_caret:None,align_right:false}),..Default::default()},
+                LayerNode{label:Some(Label{text:"Scene composition".into(),rect:Rect([20.0,22.0,(cw-40.0).max(1.0),32.0]),font_size:18.0,color:[255;4],input_caret:None,row_align:0,align_right:false}),..Default::default()},
                 LayerNode{panel:Some(panel([cw*0.12,ch*0.15,cw*0.55,ch*0.55],[0.3,0.45,0.65,0.8])),..Default::default()},
                 LayerNode{panel:Some(panel([cw*0.37,ch*0.35,cw*0.73,ch*0.75],[0.45,0.3,0.65,0.8])),..Default::default()},
-                LayerNode{label:Some(Label{text:"Clipped text inside group".into(),rect:Rect([cw*0.65,ch*0.60,260.0,40.0]),font_size:20.0,color:[255;4],input_caret:None,align_right:false}),..Default::default()},
+                LayerNode{label:Some(Label{text:"Clipped text inside group".into(),rect:Rect([cw*0.65,ch*0.60,260.0,40.0]),font_size:20.0,color:[255;4],input_caret:None,row_align:0,align_right:false}),..Default::default()},
             ],..Default::default()
         };
         root.children.extend([sidebar,content]);

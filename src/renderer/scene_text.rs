@@ -4,7 +4,7 @@ use super::{hierarchy::{Label,Rect,SceneIcon},scale::RenderContext};
 pub struct SceneText {
     fonts:FontSystem,swash:SwashCache,atlas:TextAtlas,viewport:Viewport,
     slots:Vec<TextRenderer>,
-    shapes:Vec<(String,[u32;5],Buffer)>,
+    shapes:Vec<(String,[u32;6],Buffer)>,
     icons:super::IconCache,
 }
 impl SceneText {
@@ -27,17 +27,17 @@ impl SceneText {
         if w<=0.0 || h<=0.0 || label.font_size<=0.0 {return false;}
         let [sx,sy]=context.raster_scale();
         let [bx,by,bw,bh]=bounds.0;
-        let key=[w.to_bits(),h.to_bits(),label.font_size.to_bits(),u32::from(label.align_right),u32::from(label.input_caret.is_some())];
+        let key=[w.to_bits(),h.to_bits(),label.font_size.to_bits(),u32::from(label.align_right),u32::from(label.input_caret.is_some()),u32::from(label.row_align)];
         while self.slots.len()<=index {
             self.slots.push(TextRenderer::new(&mut self.atlas,device,wgpu::MultisampleState::default(),None));
-            self.shapes.push((String::new(),[0;5],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
+            self.shapes.push((String::new(),[0;6],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
         }
         let (cached_text,cached_key,buffer)=&mut self.shapes[index];
         if *cached_key!=key || *cached_text!=label.text {
             *buffer=Buffer::new(&mut self.fonts,Metrics::new(label.font_size,label.font_size*1.35));
             buffer.set_size(Some(w),Some(h));
-            if label.input_caret.is_some(){buffer.set_wrap(glyphon::cosmic_text::Wrap::None);}
-            buffer.set_text(&label.text,&Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),Shaping::Advanced,if label.align_right{Some(glyphon::cosmic_text::Align::Right)}else{None});
+            if label.input_caret.is_some()||label.row_align!=0{buffer.set_wrap(glyphon::cosmic_text::Wrap::None);}
+            buffer.set_text(&label.text,&Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),Shaping::Advanced,if label.row_align==2{Some(glyphon::cosmic_text::Align::Center)}else if label.align_right||label.row_align==3{Some(glyphon::cosmic_text::Align::Right)}else{None});
             buffer.shape_until_scroll(&mut self.fonts,false);
             *cached_key=key;
             cached_text.clone_from(&label.text);
@@ -49,7 +49,7 @@ impl SceneText {
         let (top,scroll,line_w)=if label.input_caret.is_some(){
             let line_w=buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max);
             (y+(h-label.font_size*1.35)*0.5,(line_w+2.0-w).max(0.0),line_w)
-        }else{(y,0.0,0.0)};
+        }else if label.row_align!=0{(y+(h-label.font_size*1.35)*0.5,0.0,0.0)}else{(y,0.0,0.0)};
         // IconCache reserves the final incomplete alpha bucket, so this
         // custom glyph ID cannot collide with a cached icon.
         const CARET_ID:u16=u16::MAX;
@@ -77,7 +77,7 @@ impl SceneText {
         let [bx,by,bw,bh]=clip.0;
         while self.slots.len()<=index {
             self.slots.push(TextRenderer::new(&mut self.atlas,device,wgpu::MultisampleState::default(),None));
-            self.shapes.push((String::new(),[0;5],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
+            self.shapes.push((String::new(),[0;6],Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0))));
         }
         let empty=Buffer::new(&mut self.fonts,Metrics::new(16.0,22.0));
         let glyph=[CustomGlyph{id:super::IconCache::compose(base,icon.opacity),left:0.0,top:0.0,

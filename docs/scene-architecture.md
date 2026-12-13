@@ -758,3 +758,5 @@ mute, optimistic feedback, channel-ratio preservation and the existing
 33ms coalesced slider writer. The outer scroll extent follows stream count.
 Playback streams can appear/disappear as apps start or stop audio; this is
 not a persistent list of installed applications or a full routing editor.
+
+Sound: compact centered alert selector and menu, single-line vertically centered row labels, 22px extra spacing before a sliding Output/Input selection. Audio mixer groups streams by application identity; groups expand to reveal individual media streams. Group volume/mute are asynchronous batched actions with optimistic feedback; icon lookup uses application metadata and falls back to a speaker. Group volume displays maximum member volume, group mute indicates all or mixed mute state. No new persistence mechanism: the audio server controls restoration between runs.
