@@ -122,6 +122,7 @@ impl IconCache {
         }
         let source = self.sources.get(base as usize)?;
         let data = match source {
+            IconSource::Raster(img) if self.ids.iter().any(|(name,id)|name.starts_with("wallpaper-photo:")&&*id==Some(base))=>wallpaper_fill(img,w,h),
             IconSource::ModeBlur {base,level} => {
                 // A 32px glyph contains the original 24px icon and a 4px
                 // transparent border; premultiplied RGBA stays premultiplied.
@@ -344,6 +345,7 @@ fn mixer_icon_aliases(app:&str)->&'static [&'static str]{
 /// Resolve an icon name (or absolute path) from the `.desktop` `Icon=` key to a
 /// decoded source. Returns `None` if it can't be found or decoded.
 pub fn resolve_icon(name: &str) -> Option<IconSource> {
+    if let Some(path)=name.strip_prefix("wallpaper-photo:"){return Some(IconSource::Raster(image::open(path).ok()?.to_rgba8()));}
     if let Some(app)=name.strip_prefix("mixer-app:"){
         let (hint,title)=app.split_once('\n').unwrap_or((app,app));
         let hint=hint.trim_end_matches(".desktop");
@@ -479,6 +481,13 @@ mod settings_icon_quality_tests{
 
 /// Rasterize one decoded source at `w`x`h` into premultiplied RGBA for
 /// filtering and caching. Conversion to straight RGBA happens at upload.
+fn wallpaper_fill(img:&image::RgbaImage,w:u32,h:u32)->Vec<u8>{
+    let mut source=img.clone();
+    for p in source.pixels_mut(){let a=p.0[3] as u16;for c in &mut p.0[..3]{*c=((*c as u16*a+127)/255) as u8;}}
+    let mut out=image::DynamicImage::ImageRgba8(source).resize_to_fill(w,h,image::imageops::FilterType::Lanczos3).to_rgba8().into_raw();
+    for p in out.chunks_exact_mut(4){let a=p[3];for c in &mut p[..3]{*c=(*c).min(a);}}
+    out
+}
 fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
     let data = match source {
         IconSource::Svg(tree) => {
@@ -584,3 +593,5 @@ mod mixer_icon_identity_tests{
         assert!(mixer_icon_aliases("Unrelated App").is_empty());
     }
 }
+
+#[cfg(test)]mod wallpaper_fill_tests{use super::*;#[test]fn full_frame_no_letterbox(){let img=image::RgbaImage::from_pixel(100,100,image::Rgba([30,50,80,255]));for (w,h) in [(344,144),(192,108),(108,192)]{let b=wallpaper_fill(&img,w,h);assert_eq!(b.len(),(w*h*4) as usize);assert!(b.chunks_exact(4).all(|p|p==[30,50,80,255]));}}}

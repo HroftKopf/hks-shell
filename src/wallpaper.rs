@@ -78,9 +78,9 @@ fn save_history(current:&Path,previous:Option<&Path>)->Result<(),String>{
     })();
     let _=fs::remove_file(&tmp);result.map_err(|e|e.to_string())
 }
-// The preview models a desktop in Fill mode: preserve proportions, center crop.
+// Keep source proportions in the cache; crop only for the actual display frame.
 fn preview_image(img:&image::DynamicImage)->image::DynamicImage{
-    img.resize_to_fill(384,216,image::imageops::FilterType::Lanczos3)
+    img.thumbnail(640,640)
 }
 fn thumb(path:&Path)->Option<PathBuf>{
     use std::hash::{Hash,Hasher};
@@ -90,7 +90,7 @@ fn thumb(path:&Path)->Option<PathBuf>{
     let cache=std::env::var_os("XDG_CACHE_HOME").filter(|p|!p.is_empty()).map(PathBuf::from)
         .or_else(||std::env::var_os("HOME").map(PathBuf::from).map(|p|p.join(".cache")))?.join("hks-shell/wallpapers");
     fs::create_dir_all(&cache).ok()?;
-    let dest=cache.join(format!("{:016x}-v2.png",hash.finish()));
+    let dest=cache.join(format!("{:016x}-v3.png",hash.finish()));
     if dest.is_file(){return Some(dest);}
     let mut reader=image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits=image::Limits::default();limits.max_image_width=Some(16384);limits.max_image_height=Some(16384);limits.max_alloc=Some(256*1024*1024);
@@ -237,11 +237,12 @@ impl Wallpaper{
 #[cfg(test)]
 mod tests{
     use super::*;
-    #[test]fn previews_fill_the_entire_landscape_frame(){
+    #[test]fn previews_keep_source_aspect_for_dynamic_display_crop(){
         for (w,h) in [(400,400),(800,300),(200,400),(640,360)]{
             let image=image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w,h,image::Rgba([17,29,41,255])));
             let preview=preview_image(&image).to_rgba8();
-            assert_eq!(preview.dimensions(),(384,216));
+            assert!(preview.width()<=640&&preview.height()<=640);
+            assert!((preview.width() as f32/preview.height() as f32-w as f32/h as f32).abs()<0.02);
             assert!(preview.pixels().all(|p|p.0==[17,29,41,255]));
         }
     }

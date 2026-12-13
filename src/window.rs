@@ -20,7 +20,7 @@ impl WindowSpec {
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use raw_window_handle::{RawDisplayHandle,RawWindowHandle,WaylandDisplayHandle,WaylandWindowHandle};
-use wayland_client::{Connection,Dispatch,Proxy,QueueHandle,delegate_noop,globals::{registry_queue_init,GlobalListContents},protocol::{wl_compositor,wl_registry,wl_surface,wl_seat,wl_pointer,wl_keyboard}};
+use wayland_client::{Connection,Dispatch,Proxy,QueueHandle,delegate_noop,globals::{registry_queue_init,GlobalListContents},protocol::{wl_compositor,wl_registry,wl_surface,wl_seat,wl_pointer,wl_keyboard,wl_output}};
 use wayland_protocols::xdg::shell::client::{xdg_wm_base,xdg_surface,xdg_toplevel};
 use wayland_protocols::wp::{viewporter::client::{wp_viewporter,wp_viewport},fractional_scale::v1::client::{wp_fractional_scale_manager_v1,wp_fractional_scale_v1}};
 use crate::renderer::{groups::GroupRenderer,hierarchy::{Label,SceneIcon,Rect,LayerNode,Transform},layout::{horizontal_split,vertical_rows},panels::Panel,scale::RenderContext};
@@ -28,6 +28,7 @@ use crate::renderer::{groups::GroupRenderer,hierarchy::{Label,SceneIcon,Rect,Lay
 use wayland_protocols::ext::background_effect::v1::client::{ext_background_effect_manager_v1 as bg,ext_background_effect_surface_v1 as bg_surface};
 use wayland_client::{WEnum,protocol::wl_region};
 use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,wp_cursor_shape_device_v1::{WpCursorShapeDeviceV1,Shape}};
+struct Monitor{proxy:wl_output::WlOutput,size:Option<[u32;2]>,rotated:bool}
 struct Preview {
     size:[u32;2], pending:[u32;2], scale:f32, configured:bool, dirty:bool, closed:bool, blur_supported:bool,
     spec:WindowSpec,
@@ -37,8 +38,19 @@ struct Preview {
     cursor_manager:Option<WpCursorShapeManagerV1>,cursor:Option<WpCursorShapeDeviceV1>,
     pointer_position:Option<[f64;2]>,pointer_serial:u32,
     keymap:Option<xkbcommon::xkb::State>,
+    monitors:std::collections::BTreeMap<u32,Monitor>,entered_outputs:Vec<u32>,
 }
 impl Preview {
+    fn bind_monitor(&mut self,registry:&wl_registry::WlRegistry,name:u32,version:u32,qh:&QueueHandle<Self>){
+        if self.settings.is_none()||self.monitors.contains_key(&name){return;}
+        let proxy:wl_output::WlOutput=registry.bind(name,version.min(4),qh,name);
+        self.monitors.insert(name,Monitor{proxy,size:None,rotated:false});
+    }
+    fn update_monitor(&mut self){
+        let size=self.entered_outputs.iter().rev().filter_map(|id|self.monitors.get(id))
+            .chain(self.monitors.values()).find_map(|m|m.size.map(|[w,h]|if m.rotated{[h,w]}else{[w,h]}));
+        if let Some(settings)=self.settings.as_mut(){self.dirty|=settings.set_wallpaper_output(size);}
+    }
     fn hover(&mut self,p:Option<[f64;2]>){
         self.pointer_position=p;
         if let Some(s)=self.settings.as_mut(){
@@ -125,7 +137,16 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
     }
 }
 impl Dispatch<wl_registry::WlRegistry,GlobalListContents> for Preview {
-    fn event(_: &mut Self,_:&wl_registry::WlRegistry,_:wl_registry::Event,_:&GlobalListContents,_:&Connection,_:&QueueHandle<Self>) {}
+    fn event(s:&mut Self,r:&wl_registry::WlRegistry,e:wl_registry::Event,_:&GlobalListContents,_:&Connection,qh:&QueueHandle<Self>){
+        match e{
+            wl_registry::Event::Global{name,interface,version} if interface=="wl_output"=>s.bind_monitor(r,name,version,qh),
+            wl_registry::Event::GlobalRemove{name}=>{
+                if let Some(m)=s.monitors.remove(&name){if m.proxy.version()>=3{m.proxy.release();}}
+                s.entered_outputs.retain(|id|*id!=name);s.update_monitor();
+            }
+            _=>{}
+        }
+    }
 }
 delegate_noop!(Preview: ignore wl_compositor::WlCompositor);
 delegate_noop!(Preview: ignore wl_region::WlRegion);
@@ -137,7 +158,35 @@ impl Dispatch<bg::ExtBackgroundEffectManagerV1,()> for Preview {
         }
     }
 }
-delegate_noop!(Preview: ignore wl_surface::WlSurface);
+impl Dispatch<wl_output::WlOutput,u32> for Preview{
+    fn event(s:&mut Self,_:&wl_output::WlOutput,e:wl_output::Event,id:&u32,_:&Connection,_:&QueueHandle<Self>){
+        let Some(m)=s.monitors.get_mut(id)else{return;};
+        match e{
+            wl_output::Event::Mode{flags:WEnum::Value(flags),width,height,..} if flags.contains(wl_output::Mode::Current)&&width>0&&height>0=>m.size=Some([width as u32,height as u32]),
+            wl_output::Event::Geometry{transform:WEnum::Value(t),..}=>m.rotated=matches!(t,wl_output::Transform::_90|wl_output::Transform::_270|wl_output::Transform::Flipped90|wl_output::Transform::Flipped270),
+            _=>return,
+        }
+        s.update_monitor();
+    }
+}
+impl Dispatch<wl_surface::WlSurface,()> for Preview{
+    fn event(s:&mut Self,surface:&wl_surface::WlSurface,e:wl_surface::Event,_:&(),_:&Connection,_:&QueueHandle<Self>){
+        if surface!=&s.surface{return;}
+        match e{
+            wl_surface::Event::Enter{output}=>{
+                if let Some(id)=s.monitors.iter().find_map(|(id,m)|(m.proxy==output).then_some(*id)){
+                    s.entered_outputs.retain(|n|*n!=id);s.entered_outputs.push(id);s.update_monitor();
+                }
+            }
+            wl_surface::Event::Leave{output}=>{
+                if let Some(id)=s.monitors.iter().find_map(|(id,m)|(m.proxy==output).then_some(*id)){
+                    s.entered_outputs.retain(|n|*n!=id);s.update_monitor();
+                }
+            }
+            _=>{}
+        }
+    }
+}
 delegate_noop!(Preview: ignore wp_viewporter::WpViewporter);
 delegate_noop!(Preview: ignore wp_viewport::WpViewport);
 delegate_noop!(Preview: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
@@ -239,7 +288,8 @@ fn run_window(settings:bool) {
     let cursor_manager:Option<WpCursorShapeManagerV1>=if settings{globals.bind(&qh,1..=1,()).ok()}else{None};
     let _seat:Option<wl_seat::WlSeat>=if settings{globals.bind(&qh,1..=8,()).ok()}else{None};
     let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false,blur_supported:false,spec,
-        settings:settings.then(crate::settings::Settings::default),surface:surface.clone(),pointer:None,keyboard:None,cursor_manager,cursor:None,pointer_position:None,pointer_serial:0,keymap:None};
+        settings:settings.then(crate::settings::Settings::default),surface:surface.clone(),pointer:None,keyboard:None,cursor_manager,cursor:None,pointer_position:None,pointer_serial:0,keymap:None,monitors:Default::default(),entered_outputs:Vec::new()};
+    for g in globals.contents().clone_list(){if g.interface=="wl_output"{state.bind_monitor(globals.registry(),g.name,g.version,&qh);}}
     surface.commit();
     while !state.configured && !state.closed {events.blocking_dispatch(&mut state).expect("initial configure");}
     if state.closed {return;}
