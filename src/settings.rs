@@ -762,8 +762,13 @@ impl Settings{
             }
             rows.children.push(LayerNode{icon:Some(SceneIcon{name:audio_icon(is_input,Some(d)).into(),rect:Rect([x+9.0,y+(h-18.0)*0.5,18.0,18.0]),opacity:1.0}),..Default::default()});
             let name=if d.description.is_empty(){&d.name}else{&d.description};
-            rows.children.push(label([x+36.0,y+6.0,(w-66.0).max(1.0),24.0],name,13.0,FG));
-            if selected{rows.children.push(right_label([x+w-27.0,y+5.0,18.0,24.0],if a.device_pending(is_input){"…"}else{"✓"},14.0,ACCENT_TEXT));}
+            rows.children.push(row_label([x+36.0,y,(w-66.0).max(1.0),h],name,13.0,FG,1));
+            if selected{
+                let size=16.0;
+                let accessory=Rect([x+w-18.0-size*0.5,y+(h-size)*0.5,size,size]);
+                if a.device_pending(is_input){rows.children.push(row_label([accessory.0[0],y,size,h],"…",14.0,ACCENT_TEXT,2));}
+                else{rows.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-checkmark".into(),rect:accessory,opacity:1.0}),..Default::default()});}
+            }
         }
         body.children.push(rows);
         let ctrl=controls_top(count)-after;
