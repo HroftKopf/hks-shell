@@ -6,6 +6,7 @@ use wgpu::util::DeviceExt;
 
 use super::composition::ColorTarget;
 struct GroupSlot {buffer:wgpu::Buffer,bind:wgpu::BindGroup,snapshot:PanelUniform,depth:usize}
+enum PreparedDraw{Clear,Panel(usize,[u32;4]),Text(usize),Composite(usize,[u32;4])}
 pub struct GroupRenderer {
     panels:PanelRenderer,
     text:super::scene_text::SceneText,
@@ -74,7 +75,7 @@ impl GroupRenderer {
             }
         }
         self.ensure_targets(device,context.buffer,max_depth);
-        clear(encoder,destination);
+        let mut draws=vec![(0,PreparedDraw::Clear)];
         let mut groups:Vec<(f32,Option<PositionedPanel>,Rect)>=Vec::new();
         let mut own_background=false;
         self.text.start(queue,context);
@@ -84,8 +85,8 @@ impl GroupRenderer {
         for command in commands {
             match command {
                 CompositeCommand::Begin{opacity,mask,clip}=>{
-                    clear(encoder,&self.targets[groups.len()].view);
                     groups.push((opacity,mask,clip));
+                    draws.push((groups.len(),PreparedDraw::Clear));
                     own_background=mask.is_some();
                 }
                 CompositeCommand::Draw(positioned,clip)=>{
@@ -100,27 +101,22 @@ impl GroupRenderer {
                             if own_background {uniform.style[2]=1.0;}
                         }
                         own_background=false;
+                        let Some(scissor)=uniform.scissor(context,true)else{continue;};
                         if let Some(slot)=self.panel_slots.get_mut(panel_slot) {self.panels.update_uniform(queue,slot,uniform);}
                         else {self.panel_slots.push(self.panels.prepare_uniform(device,uniform));}
-                        let view=self.view(destination,groups.len());
-                        let mut pass=begin(encoder,view,wgpu::LoadOp::Load);
-                        self.panels.draw_one(&mut pass,&self.panel_slots[panel_slot]);
+                        draws.push((groups.len(),PreparedDraw::Panel(panel_slot,scissor)));
                         panel_slot+=1;
                     }
                 }
                 CompositeCommand::Text(label,clip)=>{
                     if self.text.prepare(device,queue,text_slot,&label,clip,context) {
-                        let view=self.view(destination,groups.len());
-                        let mut pass=begin(encoder,view,wgpu::LoadOp::Load);
-                        self.text.draw(text_slot,&mut pass);
+                        draws.push((groups.len(),PreparedDraw::Text(text_slot)));
                         text_slot+=1;
                     }
                 }
                 CompositeCommand::Icon(icon,clip)=>{
                     if self.text.prepare_icon(device,queue,text_slot,&icon,clip,context) {
-                        let view=self.view(destination,groups.len());
-                        let mut pass=begin(encoder,view,wgpu::LoadOp::Load);
-                        self.text.draw(text_slot,&mut pass);text_slot+=1;
+                        draws.push((groups.len(),PreparedDraw::Text(text_slot)));text_slot+=1;
                     }
                 }
                 CompositeCommand::End=>{
@@ -134,6 +130,7 @@ impl GroupRenderer {
                     uniform.style[1]=opacity;
                     uniform.style[2]=if masked {1.0}else{0.0};
                     let depth=groups.len();
+                    let Some(scissor)=uniform.scissor(context,masked)else{continue;};
                     if self.group_slots.get(group_slot).is_none_or(|s|s.depth!=depth) {
                         let buffer=device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                             label:Some("group uniform"),contents:bytemuck::bytes_of(&uniform),
@@ -151,19 +148,51 @@ impl GroupRenderer {
                         let slot=&mut self.group_slots[group_slot];
                         if slot.snapshot!=uniform {queue.write_buffer(&slot.buffer,0,bytemuck::bytes_of(&uniform));slot.snapshot=uniform;}
                     }
-                    let view=self.view(destination,groups.len());
-                    let mut pass=begin(encoder,view,wgpu::LoadOp::Load);
-                    pass.set_pipeline(&self.pipeline);
-                    pass.set_bind_group(0,&self.group_slots[group_slot].bind,&[]);
-                    pass.draw(0..3,0..1);
+                    draws.push((depth,PreparedDraw::Composite(group_slot,scissor)));
                     group_slot+=1;
                     own_background=false;
                 }
             }
         }
+        // Prepare everything first, then execute consecutive draws into the
+        // same target in a single pass. Preserve painter order and group clears.
+        let mut pass:Option<wgpu::RenderPass<'_>>=None;
+        let mut target=usize::MAX;
+        let mut passes=0usize;
+        let mut panel_pixels=0u64;
+        for (depth,draw) in draws{
+            let clear=matches!(&draw,PreparedDraw::Clear);
+            if depth!=target||clear||pass.is_none(){
+                drop(pass.take());
+                pass=Some(begin(encoder,self.view(destination,depth),if clear{wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)}else{wgpu::LoadOp::Load}));
+                target=depth;passes+=1;
+            }
+            let p=pass.as_mut().unwrap();
+            match draw{
+                PreparedDraw::Clear=>{}
+                PreparedDraw::Panel(i,[x,y,w,h])=>{
+                    p.set_scissor_rect(x,y,w,h);panel_pixels+=u64::from(w)*u64::from(h);
+                    self.panels.draw_one(p,&self.panel_slots[i]);
+                }
+                PreparedDraw::Text(i)=>{
+                    p.set_scissor_rect(0,0,context.buffer.0,context.buffer.1);
+                    self.text.draw(i,p);
+                }
+                PreparedDraw::Composite(i,[x,y,w,h])=>{
+                    p.set_scissor_rect(x,y,w,h);panel_pixels+=u64::from(w)*u64::from(h);
+                    p.set_pipeline(&self.pipeline);p.set_bind_group(0,&self.group_slots[i].bind,&[]);p.draw(0..3,0..1);
+                }
+            }
+        }
+        drop(pass);
+        if std::env::var_os("HKS_SETTINGS_PROFILE").is_some(){
+            eprintln!("[settings-render] passes={passes} panels={panel_slot} text={text_slot} groups={group_slot} analytic_pixels={panel_pixels} buffer={}x{}",context.buffer.0,context.buffer.1);
+        }
         self.text_used=text_slot;
-        self.panel_slots.truncate(panel_slot);
-        self.group_slots.truncate(group_slot);
+        // Keep a small high-water pool: hover/menu insertion must not churn
+        // GPU buffers every time a single additional element appears.
+        self.panel_slots.truncate(panel_slot.max(128));
+        self.group_slots.truncate(group_slot.max(16));
     }
     pub fn finish_text(&mut self) {self.text.finish(self.text_used);}
     fn view<'a>(&'a self,destination:&'a wgpu::TextureView,depth:usize)->&'a wgpu::TextureView {

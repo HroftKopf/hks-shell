@@ -32,6 +32,25 @@ pub(super) struct PanelUniform {
     planes: [[f32;4]; PLANES],
 }
 impl PanelUniform {
+    /// Conservative physical coverage. Include AA and the complete soft
+    /// shadow support, then intersect with the inherited logical clip.
+    /// Full-target triangles are safe only when raster work is scissored.
+    pub(super) fn scissor(&self,context:RenderContext,limit_to_panel:bool)->Option<[u32;4]>{
+        let [sx,sy]=context.raster_scale();
+        let clip=Rect(self.clip);
+        let area=if limit_to_panel{
+            let [x,y,w,h]=self.rect;
+            let pad=self.style[3].max(0.0)+2.0/sx.min(sy);
+            clip.intersect(Rect([x-pad,y-pad,w+2.0*pad,h+2.0*pad]))?
+        }else{clip};
+        let [x,y,w,h]=area.0;
+        let x0=((x*sx).floor() as u32).min(context.buffer.0);
+        let y0=((y*sy).floor() as u32).min(context.buffer.1);
+        let x1=(((x+w)*sx).ceil() as u32).min(context.buffer.0);
+        let y1=(((y+h)*sy).ceil() as u32).min(context.buffer.1);
+        if x1<=x0||y1<=y0{return None;}
+        Some([x0,y0,x1-x0,y1-y0])
+    }
     fn resolve(panel: Panel, context: RenderContext) -> Option<Self> {
         Self::resolve_clipped(panel,context,Rect([0.0,0.0,context.logical.0 as f32,context.logical.1 as f32]))
     }
@@ -207,5 +226,20 @@ mod scaled_tests {
         let mut b=p;b.rect=b.rect.map(|x|x*2.0);b.radius*=2.0;b.outline_width*=2.0;
         let b=PanelUniform::resolve_scaled(b,c,clip,&curve,2.0).unwrap();
         assert_eq!(a.planes,b.planes);assert_eq!(a.panel[2]*2.0,b.panel[2]);assert_eq!(a.panel[3],b.panel[3]);
+    }
+}
+
+#[cfg(test)]mod scissor_tests{
+    use super::*;
+    #[test]fn bounds_include_shadow_and_clip(){
+        let c=RenderContext::new(2800,1200,1.2,1.2);
+        let p=Panel{rect:[100.0,100.0,40.0,20.0],radius:8.0,transition:0.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:10.0};
+        let u=PanelUniform::resolve(p,c).unwrap();let [x,y,w,h]=u.scissor(c,true).unwrap();
+        assert!(x<=108&&y<=108&&x+w>=180&&y+h>=156);
+        assert!(w<100&&h<100);
+        let u=PanelUniform::resolve_clipped(p,c,Rect([110.0,110.0,10.0,10.0])).unwrap();
+        assert_eq!(u.scissor(c,true),Some([132,132,12,12]));
+        let u=PanelUniform::resolve_clipped(p,c,Rect([500.0,500.0,10.0,10.0])).unwrap();
+        assert!(u.scissor(c,true).is_none());
     }
 }

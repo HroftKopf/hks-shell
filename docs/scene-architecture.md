@@ -710,3 +710,10 @@ uses optimistic UI with per-command acknowledgements, stale-snapshot
 rejection and separate reader/writer workers. Pending commands poll at 16ms;
 normal Sound polling stays at 100ms UI / 1s backend. Mic capture teardown on
 mute is off the UI thread; closing the page still guarantees process cleanup.
+
+Settings rendering now prepares ordered draws before encoding and batches
+consecutive operations by target. Physical scissor bounds include full shadow
+and AA support; analytic shaders no longer run across the entire window for
+every tiny control. Select fields do not need isolated group textures. A small
+high-water pool prevents hover-induced allocation churn. HKS_SETTINGS_PROFILE=1
+reports CPU wall time and pass/draw/pixel counts for diagnosis.

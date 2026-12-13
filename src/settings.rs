@@ -630,7 +630,8 @@ fn add_select(root:&mut LayerNode,r:Rect,name:&str,enabled:bool,hover:bool){
     let [x,y,w,h]=r.0;
     let mut surface=plate(r,6.0,if hover&&enabled{[0.91,0.91,0.93,1.0]}else{[0.97,0.97,0.98,1.0]});
     surface.outline=[0.86,0.86,0.88,1.0];surface.outline_width=0.6;
-    let mut control=LayerNode{panel:Some(surface),mask_to_panel:true,..Default::default()};
+    // Text and chevron are inset and clipped by their own bounds. No isolated texture needed.
+    let mut control=LayerNode{panel:Some(surface),..Default::default()};
     control.children.push(right_label([x+8.0,y+4.0,(w-32.0).max(1.0),h],name,13.0,if enabled{FG}else{MUTED}));
     control.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-dropdown".into(),rect:Rect([x+w-21.0,y+(h-16.0)*0.5,16.0,16.0]),opacity:if enabled{1.0}else{0.4}}),..Default::default()});
     root.children.push(control);

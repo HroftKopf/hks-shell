@@ -96,7 +96,7 @@ impl SceneText {
     pub fn draw(&self,index:usize,pass:&mut wgpu::RenderPass<'_>) {
         if let Err(e)=self.slots[index].render(&self.atlas,&self.viewport,pass) {eprintln!("scene text render: {e:?}");}
     }
-    pub fn finish(&mut self,used:usize) {self.slots.truncate(used);self.shapes.truncate(used);self.atlas.trim();}
+    pub fn finish(&mut self,used:usize) {self.slots.truncate(used.max(128));self.shapes.truncate(used.max(128));self.atlas.trim();}
 }
 
 // Snap the origin and the extent independently; the same logical icon size

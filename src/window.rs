@@ -278,6 +278,7 @@ fn run_window(settings:bool) {
         let (opacity,settled)=if settings{(1.0,true)}else{intro.sample(std::time::Instant::now())};
         if !settled {state.dirty=true;}
         if state.dirty {
+            let frame_start=std::time::Instant::now();
             let limit=device.limits().max_texture_dimension_2d;
             let raster_scale=preview_raster_scale(state.size,state.scale,limit);
             let context=RenderContext::new(state.size[0],state.size[1],state.scale,raster_scale);
@@ -334,6 +335,7 @@ fn run_window(settings:bool) {
                     queue.submit(Some(encoder.finish()));
                     queue.present(frame);
                     renderer.finish_text();
+                    if settings&&std::env::var_os("HKS_SETTINGS_PROFILE").is_some(){eprintln!("[settings-frame] CPU wall {:.3} ms",frame_start.elapsed().as_secs_f64()*1000.0);}
                     state.dirty=!settled;
                 }
                 wgpu::CurrentSurfaceTexture::Lost|wgpu::CurrentSurfaceTexture::Outdated=>{applied=None;}
