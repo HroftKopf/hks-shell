@@ -787,3 +787,11 @@ extends downward from its original header, with invariant x/y/width and
 one shared outline/shadow. Option clipping and hit regions use the same
 selector bounds, not the enclosing Sound Effects width. Lower rows still
 shift by the animated height; the existing reversible fade/blur is retained.
+
+Alert picker now overlays the unchanged Sound layout rather than expanding
+it. Its width and top anchor remain fixed; the lower edge animates over
+subsequent controls. Scroll limits and all underlying hit rectangles are
+independent of disclosure phase. Overlay input takes priority, including
+during closing. The shadow reuses the navigation control parameters and
+fades with reveal progress. A centered single downward chevron replaces
+the double chevrons.
