@@ -351,7 +351,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
     let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
         let mut scrolled=false;
-        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_toggles();state.dirty|=s.poll_notifications();state.dirty|=s.poll_displays();state.dirty|=s.poll_wallpaper();scrolled=s.poll_scroll(state.size);state.dirty|=scrolled;}
+        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_toggles();state.dirty|=s.poll_system_theme();state.dirty|=s.poll_notifications();state.dirty|=s.poll_displays();state.dirty|=s.poll_wallpaper();scrolled=s.poll_scroll(state.size);state.dirty|=scrolled;}
         if scrolled{state.hover(state.pointer_position);}
         if let Some(n)=state.notification.as_mut(){
             let previous=n.position().to_owned();state.dirty|=n.poll();if n.finished(){break;}
@@ -434,7 +434,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 _=>{std::thread::sleep(std::time::Duration::from_millis(16));}
             }
         }
-        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending()||s.scroll_animating()||s.toggles_animating()||s.notification_active()||s.displays_active());
+        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending()||s.scroll_animating()||s.toggles_animating()||s.notification_active()||s.displays_active()||s.system_theme_pending());
         if state.dirty || audio_active || banner {
             events.dispatch_pending(&mut state).expect("preview dispatch");
             let _=conn.flush();

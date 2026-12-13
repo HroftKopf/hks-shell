@@ -78,7 +78,10 @@ pub struct Settings {
     history:Vec<Page>,
     history_index:usize,
     sidebar_scroll:f32,
-    scroll_motion:[crate::animation::SmoothScroll;5],
+    scroll_motion:[crate::animation::SmoothScroll;6],
+    launcher_scroll:f32,
+    system_theme_job:Option<std::sync::mpsc::Receiver<Result<(),String>>>,
+    system_theme_status:Option<String>,
     displays:crate::displays::Displays,display_scroll:f32,display_menu:Option<usize>,display_motion:crate::animation::DropdownMotion,
     display_custom:Option<(String,String)>,
     notification_scroll:f32,notification_tab:u8,notification_app:Option<String>,notification_index:crate::notifications::HistoryIndex,
@@ -114,7 +117,7 @@ pub struct Settings {
     sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -277,14 +280,28 @@ fn theme_choice_rect(c:Rect,dark:bool)->Rect{
     let width=(w*0.43).min(168.0);let left=x+w-12.0-width;
     Rect([left+if dark{width*0.5}else{0.0},y+4.0,width*0.5,h-8.0])
 }
-fn appearance_opacity_rect(c:Rect)->Rect{slider_rect(notification_row(c,59.0,2,0.0))}
+fn appearance_opacity_rect(c:Rect)->Rect{slider_rect(notification_row(c,167.0,1,0.0))}
 fn appearance_opacity_at(c:Rect,p:[f64;2])->u32{
     let [x,_,w,_]=appearance_opacity_rect(c).0;
     (35.0+65.0*((p[0] as f32-x)/w).clamp(0.0,1.0)).round() as u32
 }
 fn transparency_row(content:Rect)->Rect{
-    let [x,y,w,_]=group_rect(content,59.0,4).0;
-    Rect([x,y+3.0*ROW_H,w,ROW_H])
+    notification_row(content,167.0,2,0.0)
+}
+fn launcher_view(c:Rect)->Rect{
+    let [x,y,w,h]=c.0;Rect([x,y+55.0,w,(h-55.0).max(0.0)])
+}
+fn launcher_limit(c:Rect)->f32{
+    padded_scroll_limit(590.0-55.0,launcher_view(c).0[3])
+}
+fn launcher_scrolled(c:Rect,scroll:f32)->Rect{let [x,y,w,h]=c.0;Rect([x,y-scroll.clamp(0.0,launcher_limit(c)),w,h])}
+fn launcher_hit(c:Rect,p:[f64;2],scroll:f32)->Option<Hit>{
+    if !contains(launcher_view(c),p){return None;}
+    let c=launcher_scrolled(c,scroll);
+    for (r,hit) in [(position_rect(c,false),Hit::PositionDown),(position_rect(c,true),Hit::PositionUp),(appearance_opacity_rect(c),Hit::LauncherOpacity),(toggle_rect(transparency_row(c)),Hit::ReduceTransparency)]{
+        if contains(r,p){return Some(hit);}
+    }
+    None
 }
 fn toggle_rect(row:Rect)->Rect{
     let [x,y,w,h]=row.0;Rect([x+w-12.0-38.0,y+(h-22.0)*0.5,38.0,22.0])
@@ -298,14 +315,9 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     if page==Page::General && contains(config_rect(l.content),p){return Some(Hit::OpenConfig);}
     if page==Page::Appearance{
         for dark in [false,true]{if contains(theme_choice_rect(l.content,dark),p){return Some(Hit::ThemeChoice(dark));}}
-        if contains(appearance_opacity_rect(l.content),p){return Some(Hit::LauncherOpacity);}
-        if contains(toggle_rect(transparency_row(l.content)),p){return Some(Hit::ReduceTransparency);}
     }
     if page==Page::Focus && contains(toggle_rect(notification_row(l.content,59.0,0,0.0)),p){return Some(Hit::NotificationFlag(0));}
-    if page==Page::Launcher{
-        if contains(position_rect(l.content,false),p){return Some(Hit::PositionDown);}
-        if contains(position_rect(l.content,true),p){return Some(Hit::PositionUp);}
-    }
+    if page==Page::Launcher{if let Some(h)=launcher_hit(l.content,p,0.0){return Some(h);}}
     let view=sidebar_view(l.sidebar);
     if !contains(view,p){return None;}
     category_rows(l.sidebar,scroll,query).into_iter().find_map(|(r,page)|contains(r,p).then_some(Hit::Category(page)))
@@ -319,11 +331,15 @@ impl Settings {
         if self.page==Page::Notifications{if let Some(l)=layout(size){if let Some(h)=self.notification_hit(l.content,design_point(p)){return Some(h);}}}
         if self.page==Page::Wallpaper{if let Some(l)=layout(size){let p=design_point(p);if !self.wallpaper.busy()&&contains(wallpaper_add(l.content,wallpaper_aspect(self.wallpaper_output)),p){return Some(Hit::WallpaperAdd);}if !self.wallpaper.busy()&&contains(wallpaper_view(l.content),p){if let Some((i,_))=wallpaper_rows(l.content,self.wallpaper.files.len(),self.wallpaper_scroll,wallpaper_aspect(self.wallpaper_output)).into_iter().find(|(_,r)|contains(*r,p)){return Some(Hit::WallpaperFile(i));}}}}
         if self.page==Page::Sound{if let Some(l)=layout(size){if let Some(h)=self.sound_hit(sound_content(l.content),sound_point(p)){return Some(Hit::Audio(h));}}}
-        hit(size,self.page,design_point(p),self.sidebar_scroll,&self.query).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,Hit::LauncherOpacity=>!self.config.glass.reduce_transparency,_=>true})
+        let p=design_point(p);
+        let hit=if self.page==Page::Launcher&&layout(size).is_some_and(|l|contains(launcher_view(l.content),p)){
+            layout(size).and_then(|l|launcher_hit(l.content,p,self.launcher_scroll))
+        }else{hit(size,self.page,p,self.sidebar_scroll,&self.query)};
+        hit.filter(|h|match h{Hit::ThemeChoice(_)=>self.system_theme_job.is_none(),Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,Hit::LauncherOpacity=>!self.config.glass.reduce_transparency,_=>true})
     }
     fn show_page(&mut self,page:Page){
         if self.page==Page::Displays&&page!=Page::Displays{self.displays.decide(false);}
-        self.page=page;self.appearance_drag=None;
+        self.page=page;self.appearance_drag=None;self.launcher_scroll=0.0;self.scroll_motion[5].cancel();
         self.display_menu=None;self.display_motion=Default::default();self.display_custom=None;self.display_scroll=0.0;self.scroll_motion[4].cancel();
         if page==Page::Displays{self.displays.refresh();}
         self.scroll_motion[1].cancel();self.scroll_motion[2].cancel();self.scroll_motion[3].cancel();
@@ -352,7 +368,7 @@ impl Settings {
         let page=self.history[self.history_index];self.show_page(page);
     }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
-        if let Some(old)=self.appearance_drag{if let (Some(p),Some(l))=(p,layout(size)){let v=appearance_opacity_at(l.content,design_point(p));self.appearance_drag=Some(v);return v!=old;}else{return self.release();}}
+        if let Some(old)=self.appearance_drag{if let (Some(p),Some(l))=(p,layout(size)){let v=appearance_opacity_at(launcher_scrolled(l.content,self.launcher_scroll),design_point(p));self.appearance_drag=Some(v);return v!=old;}else{return self.release();}}
         if let Some((hit,old))=self.crop_drag{
             if let (Some(p),Some(e))=(p,self.wallpaper.editor.as_mut()){
                 let p=design_point(p);
@@ -467,6 +483,7 @@ impl Settings {
         if let Some(e)=self.wallpaper.editor.as_mut(){if contains(crop_image_rect(size,e),design_point(p)){e.set_zoom(e.zoom*(1.0-delta*0.002).clamp(0.8,1.2));return true;}return false;}
         if self.sound_drag.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some(){return false;}
         let c=sound_content(l.content);let now=std::time::Instant::now();
+        if self.page==Page::Launcher&&contains(launcher_view(l.content),design_point(p)){return self.scroll_motion[5].wheel(self.launcher_scroll,delta/UI_SCALE,launcher_limit(l.content),now);}
         if self.page==Page::Displays&&contains(notification_view(l.content),design_point(p)){let limit=self.display_limit(l.content);return self.scroll_motion[4].wheel(self.display_scroll,delta/UI_SCALE,limit,now);}
         if self.page==Page::Notifications&&contains(self.notification_scroll_view(l.content),design_point(p)){let limit=self.notification_limit(l.content);return self.scroll_motion[3].wheel(self.notification_scroll,delta/UI_SCALE,limit,now);}
         if self.page==Page::Wallpaper&&contains(wallpaper_view(l.content),design_point(p)){
@@ -486,6 +503,7 @@ impl Settings {
         let now=std::time::Instant::now();
         let limit=scroll_limit(l.sidebar,&self.query);
         let mut changed=self.scroll_motion[0].tick(&mut self.sidebar_scroll,limit,now);
+        if self.page==Page::Launcher{changed|=self.scroll_motion[5].tick(&mut self.launcher_scroll,launcher_limit(l.content),now);}
         if self.page==Page::Displays{let limit=self.display_limit(l.content);changed|=self.scroll_motion[4].tick(&mut self.display_scroll,limit,now);}
         if self.page==Page::Notifications{let limit=self.notification_limit(l.content);changed|=self.scroll_motion[3].tick(&mut self.notification_scroll,limit,now);}
         if self.page==Page::Wallpaper{
@@ -515,11 +533,8 @@ impl Settings {
             Some(Hit::PositionDown)=>self.change_position(false),
             Some(Hit::PositionUp)=>self.change_position(true),
             Some(Hit::ReduceTransparency)=>self.toggle_transparency(),
-            Some(Hit::ThemeChoice(dark))=>{
-                let theme=if dark{crate::renderer::theme::Theme::Dark}else{crate::renderer::theme::Theme::Light};
-                if theme!=self.config.theme{match crate::config::set_theme(theme){Ok(())=>{self.config=crate::config::Config::load();self.status=None;},Err(e)=>self.status=Some(e)}}
-            }
-            Some(Hit::LauncherOpacity)=>{if let Some(l)=layout(size){self.appearance_drag=Some(appearance_opacity_at(l.content,design_point(p)));}}
+            Some(Hit::ThemeChoice(dark))=>self.set_system_theme(dark),
+            Some(Hit::LauncherOpacity)=>{if let Some(l)=layout(size){self.appearance_drag=Some(appearance_opacity_at(launcher_scrolled(l.content,self.launcher_scroll),design_point(p)));}}
             Some(Hit::DisplaySelect(i))=>{self.displays.select(i);self.display_menu=None;self.display_motion=Default::default();}
             Some(Hit::DisplayPicker(i))=>self.open_display_menu(size,i),
             Some(Hit::DisplayItem(i))=>self.choose_display(i),
@@ -1052,6 +1067,30 @@ impl Settings {
             Err(err)=>self.status=Some(format!("Could not save: {err}")),
         }
     }
+    pub fn system_theme_pending(&self)->bool{self.system_theme_job.is_some()}
+    fn set_system_theme(&mut self,dark:bool){
+        if self.system_theme_pending(){return;}
+        let theme=if dark{crate::renderer::theme::Theme::Dark}else{crate::renderer::theme::Theme::Light};
+        if let Err(e)=crate::config::set_theme(theme){self.system_theme_status=Some(format!("Could not save shell theme: {e}"));return;}
+        self.config=crate::config::Config::load();
+        self.system_theme_status=Some("Applying system appearance…".into());
+        let (tx,rx)=std::sync::mpsc::channel();self.system_theme_job=Some(rx);
+        std::thread::spawn(move||{let _=tx.send(apply_desktop_color_scheme(dark));});
+    }
+    pub fn poll_system_theme(&mut self)->bool{
+        let Some(rx)=self.system_theme_job.as_ref()else{return false;};
+        let result=match rx.try_recv(){
+            Ok(result)=>result,
+            Err(std::sync::mpsc::TryRecvError::Empty)=>return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected)=>Err("Theme helper stopped".into()),
+        };
+        self.system_theme_job=None;
+        self.system_theme_status=Some(match result{
+            Ok(())=>"System color scheme updated. Compatible apps follow it.".into(),
+            Err(e)=>format!("Shell theme saved; system change failed: {e}"),
+        });
+        true
+    }
     fn toggle_transparency(&mut self){
         match crate::config::toggle_reduce_transparency(){
             Ok(())=>{self.config=crate::config::Config::load();self.status=Some("Saved. Applies to the launcher.".into());}
@@ -1217,29 +1256,39 @@ impl Settings {
                 if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+234.0,group_w-8.0,55.0],status,12.0,SECONDARY));}
             }
             Page::Launcher=>{
+                let c=launcher_scrolled(l.content,self.launcher_scroll);
+                let view=launcher_view(l.content);
+                let mut body=LayerNode{clip:Some(view),..Default::default()};
                 let width=format!("{} px · fixed",self.config.launcher_width());
-                add_group(&mut content,l.content,59.0,"Window",&[("Width",&width),("Vertical position","")],false,false);
-                let minus=position_rect(l.content,false);
-                let plus=position_rect(l.content,true);
-                let [gx,gy,gw,_]=group_rect(l.content,59.0,2).0;
+                add_group(&mut body,c,59.0,"Window",&[("Width",&width),("Vertical position","")],false,false);
+                let minus=position_rect(c,false);
+                let plus=position_rect(c,true);
+                let [gx,gy,gw,_]=group_rect(c,59.0,2).0;
                 let position=format!("{}%",self.config.position_percent());
                 let value_left=gx+gw*0.52;
-                content.children.push(right_label([value_left,gy+ROW_H+9.0,(minus.0[0]-value_left-9.0).max(1.0),24.0],&position,13.0,SECONDARY));
+                body.children.push(right_label([value_left,gy+ROW_H+9.0,(minus.0[0]-value_left-9.0).max(1.0),24.0],&position,13.0,SECONDARY));
                 for (rect,target,enabled,symbol) in [(minus,Hit::PositionDown,self.config.position_percent()>20,"−"),(plus,Hit::PositionUp,self.config.position_percent()<60,"+") ]{
                     let [bx,by,bw,bh]=rect.0;
                     let fill=if enabled && self.hover==Some(target){[0.28,0.34,0.39,0.20]}else{[0.28,0.34,0.39,0.08]};
-                    content.children.push(LayerNode{panel:Some(plate(rect,7.0,fill)),..Default::default()});
-                    content.children.push(label([bx+8.0,by+2.0,bw-8.0,bh],symbol,15.0,if enabled{FG}else{MUTED}));
+                    body.children.push(LayerNode{panel:Some(plate(rect,7.0,fill)),..Default::default()});
+                    body.children.push(label([bx+8.0,by+2.0,bw-8.0,bh],symbol,15.0,if enabled{FG}else{MUTED}));
                 }
-                add_group(&mut content,l.content,167.0,"Navigation",&[("Mode selector","Tab"),("Browse results","Down"),("Close launcher","Esc")],false,false);
-                if let Some(status)=&self.status{content.children.push(label([gx+4.0,y+310.0,gw-8.0,44.0],status,12.0,SECONDARY));}
-            }
-            Page::Appearance=>{
-                let p=self.config.glass_params();
-                let radius=format!("{:.0} px",p.radius);
+                let p=self.config.glass_params();let radius=format!("{:.0} px",p.radius);
                 let reduced=self.config.glass.reduce_transparency;
                 let opacity=self.appearance_drag.unwrap_or((p.base_alpha*100.0).round() as u32);
-                add_group(&mut content,l.content,59.0,"Theme",&[("Appearance",""),("Launcher material",if reduced{"Opaque"}else{"Glass"}),("Launcher opacity",""),("Reduce transparency","")],false,false);
+                add_group(&mut body,c,167.0,"Material",&[("Launcher material",if reduced{"Opaque"}else{"Glass"}),("Launcher opacity",""),("Reduce transparency","")],false,false);
+                let slider=appearance_opacity_rect(c);
+                add_slider(&mut body,slider,(opacity.saturating_sub(35) as f32/65.0).clamp(0.0,1.0),!reduced);
+                let [x,y,w,h]=slider.0;
+                body.children.push(row_label([x+w+5.0,y,52.0,h],&format!("{opacity}%"),11.0,SECONDARY,3));
+                add_toggle_progress(&mut body,toggle_rect(transparency_row(c)),self.toggle_progress(3,reduced),self.hover==Some(Hit::ReduceTransparency));
+                add_group(&mut body,c,311.0,"Corners",&[("Launcher corner radius",&radius),("Corners","Continuous")],false,false);
+                add_group(&mut body,c,419.0,"Navigation",&[("Mode selector","Tab"),("Browse results","Down"),("Close launcher","Esc")],false,false);
+                if let Some(status)=&self.status{body.children.push(label([gx+4.0,c.0[1]+558.0,gw-8.0,32.0],status,12.0,SECONDARY));}
+                content.children.push(body);
+            }
+            Page::Appearance=>{
+                add_group(&mut content,l.content,59.0,"Theme",&[("Appearance","")],false,false);
                 for (dark,name) in [(false,"Light"),(true,"Dark")]{
                     let r=theme_choice_rect(l.content,dark);let active=self.config.theme.is_dark()==dark;
                     let mut fill=plate(r,5.0,if active{ACCENT}else if self.hover==Some(Hit::ThemeChoice(dark)){[0.93,0.93,0.94,1.0]}else{[0.985,0.985,0.99,1.0]});
@@ -1247,13 +1296,8 @@ impl Settings {
                     content.children.push(LayerNode{panel:Some(fill),..Default::default()});
                     content.children.push(row_label(r.0,name,13.0,if active{[255;4]}else{FG},2));
                 }
-                let slider=appearance_opacity_rect(l.content);
-                add_slider(&mut content,slider,(opacity.saturating_sub(35) as f32/65.0).clamp(0.0,1.0),!reduced);
-                let [x,y,w,h]=slider.0;
-                content.children.push(row_label([x+w+5.0,y,52.0,h],&format!("{opacity}%"),11.0,SECONDARY,3));
-                add_toggle_progress(&mut content,toggle_rect(transparency_row(l.content)),self.toggle_progress(3,reduced),self.hover==Some(Hit::ReduceTransparency));
-                add_group(&mut content,l.content,239.0,"Windows",&[("Launcher corner radius",&radius),("Corners","Continuous")],false,false);
-                if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+346.0,group_w-8.0,36.0],status,12.0,SECONDARY));}
+                let status=self.system_theme_status.as_deref().unwrap_or("Sets the system color scheme and hks-shell appearance. Apps with their own theme may not follow it.");
+                content.children.push(label([group_x+4.0,y+135.0,group_w-8.0,70.0],status,12.0,SECONDARY));
             }
             Page::Displays=>self.display_scene(&mut content,l.content),
             Page::Notifications=>self.notification_scene(&mut content,l.content),
@@ -2086,7 +2130,7 @@ mod tests{
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
     #[test]fn opaque_light_window_and_integrated_sidebar(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,WINDOW_FILL);
@@ -2110,7 +2154,7 @@ mod tests{
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -2169,7 +2213,8 @@ mod tests{
     #[test]fn transparency_toggle_hit_and_removed_close(){
         let size=MINIMUM;let l=layout(size).unwrap();
         let [x,y,_,_]=toggle_rect(transparency_row(l.content)).0;
-        assert_eq!(hit(size,Page::Appearance,[(x+4.0)as f64,(y+4.0)as f64],0.0,""),Some(Hit::ReduceTransparency));
+        assert_eq!(hit(size,Page::Launcher,[(x+4.0)as f64,(y+4.0)as f64],0.0,""),Some(Hit::ReduceTransparency));
+        assert_ne!(hit(size,Page::Appearance,[(x+4.0)as f64,(y+4.0)as f64],0.0,""),Some(Hit::ReduceTransparency));
         assert_eq!(hit(size,Page::General,[(l.sidebar.0[0]+24.0)as f64,(l.sidebar.0[1]+24.0)as f64],0.0,""),Some(Hit::Search));
     }
     #[test]fn sidebar_scroll_exposes_last_category(){
@@ -2208,7 +2253,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         s.select(Page::Appearance);s.select(Page::Language);
         s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());
@@ -2280,4 +2325,36 @@ fn display_map_rects(frame:Rect,outputs:&[crate::displays::Output])->Vec<Rect>{
     let [x,y,w,h]=frame.0;let scale=(w/width).min(h/height).max(0.0);
     let ox=x+(w-width*scale)*0.5;let oy=y+(h-height*scale)*0.5;
     outputs.iter().map(|o|Rect([ox+(o.x as f32-min_x)*scale,oy+(o.y as f32-min_y)*scale,o.width as f32*scale,o.height as f32*scale])).collect()
+}
+
+
+// The GTK Settings portal publishes this GNOME interface preference to
+// sandboxed and native applications. Do not overwrite custom GTK/Qt themes
+// or modify compositor configuration as a side effect of a color preference.
+fn desktop_color_scheme(dark:bool)->&'static str{if dark{"prefer-dark"}else{"prefer-light"}}
+fn apply_desktop_color_scheme(dark:bool)->Result<(),String>{
+    let schema="org.gnome.desktop.interface";
+    let key="color-scheme";
+    let expected=desktop_color_scheme(dark);
+    let output=std::process::Command::new("gsettings").args(["set",schema,key,expected]).output()
+        .map_err(|e|format!("gsettings: {e}"))?;
+    if !output.status.success(){return Err(String::from_utf8_lossy(&output.stderr).trim().chars().take(180).collect());}
+    let output=std::process::Command::new("gsettings").args(["get",schema,key]).output()
+        .map_err(|e|format!("gsettings: {e}"))?;
+    if !output.status.success()||String::from_utf8_lossy(&output.stdout).trim().trim_matches('\'')!=expected{
+        return Err("System preference did not persist".into());
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod desktop_theme_tests{
+    use super::*;
+    #[test]fn system_scheme_values(){assert_eq!(desktop_color_scheme(true),"prefer-dark");assert_eq!(desktop_color_scheme(false),"prefer-light");}
+    #[test]fn launcher_controls_follow_scroll(){
+        let c=Rect([0.0,0.0,600.0,400.0]);
+        for scroll in [0.0,60.0,100.0]{
+            let r=appearance_opacity_rect(launcher_scrolled(c,scroll)).0;
+            assert_eq!(launcher_hit(c,[(r[0]+r[2]*0.5)as f64,(r[1]+r[3]*0.5)as f64],scroll),Some(Hit::LauncherOpacity));
+        }
+    }
 }
