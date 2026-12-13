@@ -499,6 +499,7 @@ const DEVICES_TOP:f32=301.0;
 const METER_SEGMENTS:usize=20;
 fn sound_view(content:Rect)->Rect{let [x,y,w,h]=content.0;Rect([x,y+52.0,w,(h-52.0).max(0.0)])}
 fn device_rows(count:usize)->usize{count.max(1)}
+fn device_list_surface(list:Rect)->Rect{let [x,y,w,h]=list.0;Rect([x,y-2.0,w,h+4.0])}
 fn controls_top(count:usize)->f32{DEVICES_TOP+23.0+ROW_H*device_rows(count) as f32+15.0}
 fn advanced_top(count:usize,input:bool)->f32{controls_top(count)+ROW_H*(if input{3.0}else{4.0})+36.0}
 fn mixer_top(count:usize,input:bool)->f32{advanced_top(count,input)+23.0+ROW_H*2.0+50.0}
@@ -746,13 +747,13 @@ impl Settings{
             let r=tab_rect(c,after,i);
             body.children.push(row_label(r.0,name,13.0,FG,2));
         }
-        let list=group_rect(c,DEVICES_TOP-after,device_rows(count));let [lx,ly,lw,lh]=list.0;
+        let list=group_rect(c,DEVICES_TOP-after,device_rows(count));let [lx,ly,lw,_]=list.0;
         body.children.push(label([lx+4.0,ly-23.0,lw-8.0,22.0],if is_input{"Input devices"}else{"Output devices"},13.0,FG));
-        let mut list_surface=plate(list,9.0,GROUP_FILL);list_surface.transition=0.0;
+        let mut list_surface=plate(device_list_surface(list),9.0,GROUP_FILL);list_surface.transition=0.0;
         body.children.push(LayerNode{panel:Some(list_surface),..Default::default()});
         let current=a.requested_device(is_input);
         if count==0{body.children.push(label([lx+12.0,ly+8.0,lw-24.0,24.0],"No devices available",13.0,SECONDARY));}
-        let mut rows=LayerNode{clip:Some(Rect([lx,ly,lw,lh])),..Default::default()};
+        let mut rows=LayerNode{clip:Some(device_list_surface(list)),..Default::default()};
         for (i,d) in self.sound_devices().iter().enumerate(){
             let r=device_row(c,i,after);if r.intersect(sound_view(c)).is_none(){continue;}
             let [x,y,w,h]=r.0;let selected=d.name.as_str()==current;let hovered=self.hover==Some(Hit::Audio(SoundHit::DeviceRow(i)));
@@ -834,7 +835,7 @@ impl Settings{
                             let name=if self.expanded_apps.contains(&key){"filetype:settings-dropdown"}else{"filetype:settings-nav-forward"};
                             body.children.push(LayerNode{icon:Some(SceneIcon{name:name.into(),rect:Rect([ex+(ew-13.0)*0.5,ey+(eh-13.0)*0.5,13.0,13.0]),opacity:1.0}),..Default::default()});
                         }
-                        body.children.push(LayerNode{icon:Some(SceneIcon{name:format!("mixer-app:{}",group.icon),rect:Rect([x+35.0,y+(h-23.0)*0.5,23.0,23.0]),opacity:1.0}),..Default::default()});
+                        body.children.push(LayerNode{icon:Some(SceneIcon{name:format!("mixer-app:{}\n{}",group.icon,group.title),rect:Rect([x+35.0,y+(h-23.0)*0.5,23.0,23.0]),opacity:1.0}),..Default::default()});
                         body.children.push(row_label([x+65.0,y,(w*0.52-76.0).max(1.0),h],&group.title,14.0,FG,1));
                         (SoundHit::AppVolume(key),SoundHit::AppMute(key),v,muted,mixed,members.iter().any(|d|!d.channels.is_empty()))
                     }
@@ -989,7 +990,10 @@ mod tests{
         for count in [0,1,3,20]{
             let list=group_rect(c,DEVICES_TOP,device_rows(count));
             let ctrl=group_rect(c,controls_top(count),4);
-            assert!(list.0[1]+list.0[3]<ctrl.0[1]);
+            let surface=device_list_surface(list);
+            assert_eq!(surface.0[1],list.0[1]-2.0);
+            assert_eq!(surface.0[3],list.0[3]+4.0);
+            assert!(surface.0[1]+surface.0[3]<ctrl.0[1]);
             assert!(sound_limit(c,count,false,0)>=sound_limit(c,count,true,0));
             assert_eq!(sound_target(c,SoundHit::Volume(true),0.0,count,false).0,[0.0;4]);
             assert_eq!(sound_target(c,SoundHit::Balance,0.0,count,true).0,[0.0;4]);

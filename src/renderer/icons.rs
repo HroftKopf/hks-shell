@@ -308,13 +308,62 @@ const FILETYPE_ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
+// Index installed desktop entries only once, on the first mixer icon lookup.
+// Match exact names/IDs rather than guessing from unrelated process names.
+fn mixer_icon_key(s:&str)->String{
+    s.trim().trim_end_matches(".desktop").to_ascii_lowercase()
+}
+fn mixer_desktop_icons()->&'static HashMap<String,Vec<String>>{
+    use freedesktop_desktop_entry::{DesktopEntry,Iter,default_paths,get_languages_from_env};
+    static INDEX:std::sync::OnceLock<HashMap<String,Vec<String>>>=std::sync::OnceLock::new();
+    INDEX.get_or_init(||{
+        let locales=get_languages_from_env();
+        let mut index:HashMap<String,Vec<String>>=HashMap::new();
+        for path in Iter::new(default_paths()){
+            let Ok(entry)=DesktopEntry::from_path(path,Some(locales.as_slice()))else{continue;};
+            if entry.hidden()||entry.type_()!=Some("Application"){continue;}
+            let Some(icon)=entry.icon()else{continue;};
+            let mut keys=vec![mixer_icon_key(entry.appid.as_str())];
+            if let Some(name)=entry.name(&locales){keys.push(mixer_icon_key(name.as_ref()));}
+            for key in keys{
+                let values=index.entry(key).or_default();
+                if !values.iter().any(|v|v==icon){values.push(icon.to_owned());}
+            }
+        }
+        index
+    })
+}
+fn mixer_icon_aliases(app:&str)->&'static [&'static str]{
+    match mixer_icon_key(app).as_str(){
+        "discord"|"discordcanary"|"discordptb"|"com.discordapp.discord"=>&["discord","com.discordapp.Discord","Discord","discord-canary","discord-ptb"],
+        "zen"|"zen-bin"|"zen-browser"|"zen browser"|"app.zen_browser.zen"=>&["app.zen_browser.zen","zen-browser","zen"],
+        "dota2"|"dota 2"=>&["steam_icon_570","dota2"],
+        _=>&[],
+    }
+}
 /// Resolve an icon name (or absolute path) from the `.desktop` `Icon=` key to a
 /// decoded source. Returns `None` if it can't be found or decoded.
 pub fn resolve_icon(name: &str) -> Option<IconSource> {
     if let Some(app)=name.strip_prefix("mixer-app:"){
-        let app=app.trim_end_matches(".desktop");
-        let candidates=match app.to_ascii_lowercase().as_str(){"zen"|"zen-bin"|"zen-browser"=>vec![app,"app.zen_browser.zen","zen-browser","zen"],"dota2"=>vec![app,"steam_icon_570"],_=>vec![app]};
-        for candidate in candidates{if !candidate.is_empty()&&!candidate.starts_with("mixer-app:"){if let Some(icon)=resolve_icon(candidate){return Some(icon);}}}
+        let (hint,title)=app.split_once('\n').unwrap_or((app,app));
+        let hint=hint.trim_end_matches(".desktop");
+        let title=title.trim_end_matches(".desktop");
+        let mut candidates=vec![hint,title];
+        candidates.extend_from_slice(mixer_icon_aliases(hint));
+        candidates.extend_from_slice(mixer_icon_aliases(title));
+        // Prefer a real application icon from its desktop entry. Generic
+        // audio metadata is not evidence that the app has a speaker icon.
+        let index=mixer_desktop_icons();
+        for candidate in &candidates{
+            if let Some(names)=index.get(&mixer_icon_key(candidate)){
+                for icon in names{if !icon.starts_with("mixer-app:"){if let Some(source)=resolve_icon(icon){return Some(source);}}}
+            }
+        }
+        for candidate in candidates{
+            let key=mixer_icon_key(candidate);
+            if candidate.is_empty()||candidate.starts_with("mixer-app:")||key.starts_with("audio-")||key=="multimedia-player"{continue;}
+            if let Some(icon)=resolve_icon(candidate){return Some(icon);}
+        }
         return resolve_icon("filetype:settings-audio-speaker");
     }
     // Bundled file-type icon: "filetype:<key>".
@@ -523,4 +572,15 @@ pub(super) fn mode_symbol_masks(name:&str,size:u32,levels:u32)->Vec<Vec<u8>>{
         };
         img.pixels().map(|px|px.0[3]).collect()
     }).collect()
+}
+
+#[cfg(test)]
+mod mixer_icon_identity_tests{
+    use super::*;
+    #[test]fn discord_and_zen_aliases_cover_desktop_ids(){
+        assert_eq!(mixer_icon_key("com.discordapp.Discord.desktop"),"com.discordapp.discord");
+        assert!(mixer_icon_aliases("Discord").contains(&"com.discordapp.Discord"));
+        assert!(mixer_icon_aliases("Zen Browser").contains(&"app.zen_browser.zen"));
+        assert!(mixer_icon_aliases("Unrelated App").is_empty());
+    }
 }
