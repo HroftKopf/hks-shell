@@ -115,3 +115,65 @@ pub fn list_height(from:f32,to:f32,extra:f32,p:f32)->f32{
     assert!((list_height(54.0,500.0,8.0,0.99)-500.0).abs()<0.01);
     assert_eq!(list_reveal(0.0),0.0);assert_eq!(list_reveal(1.0),1.0);
 }}
+
+
+/// Accumulate wheel events into a target, then approach it with a
+/// refresh-rate independent, non-overshooting exponential decay.
+#[derive(Clone,Copy,Debug,Default)]
+pub struct SmoothScroll { target:Option<f32>, last:Option<std::time::Instant> }
+impl SmoothScroll {
+    pub fn active(&self)->bool{self.target.is_some()}
+    pub fn cancel(&mut self){*self=Self::default();}
+    pub fn wheel(&mut self,current:f32,delta:f32,limit:f32,now:std::time::Instant)->bool{
+        if !delta.is_finite()||delta==0.0{return false;}
+        let base=self.target.unwrap_or(current).clamp(0.0,limit);
+        let target=(base+delta*3.0).clamp(0.0,limit);
+        if target==base{return false;}
+        self.target=Some(target);
+        if self.last.is_none(){self.last=Some(now);}
+        true
+    }
+    pub fn tick(&mut self,current:&mut f32,limit:f32,now:std::time::Instant)->bool{
+        let old=*current;
+        *current=current.clamp(0.0,limit);
+        if let Some(target)=self.target{
+            let target=target.clamp(0.0,limit);self.target=Some(target);
+            let dt=self.last.replace(now).map_or(0.0,|t|now.saturating_duration_since(t).as_secs_f32());
+            // 95% of the remaining movement in about 105ms. New events
+            // accumulate without restarting an ease-in delay.
+            *current=target+(*current-target)*(-dt/0.035).exp();
+            if (*current-target).abs()<=0.15{*current=target;self.cancel();}
+        }
+        old!=*current
+    }
+}
+#[cfg(test)]
+mod smooth_scroll_tests{
+    use super::*;
+    use std::time::{Instant,Duration};
+    #[test]fn triple_distance_accumulation_and_no_overshoot(){
+        let now=Instant::now();let mut m=SmoothScroll::default();let mut x=0.0;
+        assert!(m.wheel(x,10.0,1000.0,now));
+        assert!(m.tick(&mut x,1000.0,now+Duration::from_millis(16)));
+        assert!(x>0.0&&x<30.0);
+        assert!(m.wheel(x,10.0,1000.0,now+Duration::from_millis(16)));
+        m.tick(&mut x,1000.0,now+Duration::from_secs(1));
+        assert_eq!(x,60.0);assert!(!m.active());
+    }
+    #[test]fn reversing_and_shrinking_bounds(){
+        let now=Instant::now();let mut m=SmoothScroll::default();let mut x=50.0;
+        m.wheel(x,100.0,150.0,now);
+        m.tick(&mut x,150.0,now+Duration::from_millis(20));
+        m.wheel(x,-100.0,150.0,now+Duration::from_millis(20));
+        let before=x;m.tick(&mut x,80.0,now+Duration::from_millis(40));
+        assert!(x<before&&x>=0.0&&x<=80.0);
+        m.tick(&mut x,80.0,now+Duration::from_secs(1));assert_eq!(x,0.0);
+    }
+    #[test]fn equal_elapsed_time_at_different_frame_rates(){
+        let now=Instant::now();let mut a=SmoothScroll::default();let mut b=SmoothScroll::default();let mut x=0.0;let mut y=0.0;
+        a.wheel(x,100.0,1000.0,now);b.wheel(y,100.0,1000.0,now);
+        for n in 1..=12{a.tick(&mut x,1000.0,now+Duration::from_millis(n*5));}
+        b.tick(&mut y,1000.0,now+Duration::from_millis(60));
+        assert!((x-y).abs()<0.001);
+    }
+}
