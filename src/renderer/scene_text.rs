@@ -69,9 +69,11 @@ impl SceneText {
     }
     pub fn prepare_icon(&mut self,device:&wgpu::Device,queue:&wgpu::Queue,index:usize,icon:&SceneIcon,clip:Rect,context:RenderContext)->bool {
         if icon.rect.intersect(clip).is_none(){return false;}
-        let Some(base)=self.icons.id(&icon.name) else {return false;};
         let [_,_,w,h]=icon.rect.0;
-        if w<=0.0 || h<=0.0 || w>256.0 || h>256.0 {return false;}
+        let limit=if icon.name.starts_with("wallpaper-editor:"){640.0}else{256.0};
+        if w<=0.0 || h<=0.0 || w>limit || h>limit {return false;}
+        let editor_path=icon.name.strip_prefix("wallpaper-editor:").unwrap_or(&icon.name);
+        let Some(base)=self.icons.id(editor_path) else {return false;};
         let [sx,sy]=context.raster_scale();
         let [px,py,pw,ph]=snap_icon(icon.rect,[sx,sy]);
         let [bx,by,bw,bh]=clip.0;

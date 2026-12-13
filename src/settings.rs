@@ -38,7 +38,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,WallpaperSpaces,CropPan,CropZoom,CropReset,CropCancel,CropApply,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const ALERT_ITEMS:[(&str,&str);4]=[("default","Default"),("glass","Glass"),("pop","Pop"),("none","None")];
@@ -57,6 +57,7 @@ pub struct Settings {
     wallpaper:crate::wallpaper::Wallpaper,
     wallpaper_scroll:f32,
     wallpaper_output:Option<[u32;2]>,
+    crop_drag:Option<(Hit,[f64;2])>,
     sound_scroll:f32,
     sound_input:bool,
     tab_visual:f32,
@@ -74,7 +75,7 @@ pub struct Settings {
     sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -143,6 +144,25 @@ fn wallpaper_preview(c:Rect,aspect:f32)->Rect{
 fn wallpaper_add(c:Rect,aspect:f32)->Rect{let [x,y,w,h]=wallpaper_header(c).0;let preview=wallpaper_preview(c,aspect);let tx=preview.0[0]+preview.0[2]+16.0;Rect([tx,y+h-36.0,(x+w-tx).min(110.0).max(1.0),26.0])}
 fn wallpaper_spaces(c:Rect)->Rect{let [x,y,w,h]=wallpaper_header(c).0;Rect([x,y+h+10.0,w,36.0])}
 fn wallpaper_view(c:Rect)->Rect{let [x,y,w,h]=wallpaper_spaces(c).0;let top=y+h+79.0;Rect([x,top,w,(c.0[1]+c.0[3]-top-35.0).max(0.0)])}
+fn crop_dialog(size:[u32;2])->Rect{
+    let [w,h]=size.map(|v|v as f32/UI_SCALE);
+    let dw=(w-32.0).min(560.0);let dh=(h-30.0).min(470.0);
+    Rect([(w-dw)*0.5,(h-dh)*0.5,dw,dh])
+}
+fn crop_image_rect(size:[u32;2],e:&crate::wallpaper::CropEditor)->Rect{
+    let [x,y,w,h]=crop_dialog(size).0;let [iw,ih]=e.dimensions;
+    let maxw=w-36.0;let maxh=h-136.0;
+    let scale=(maxw/iw as f32).min(maxh/ih as f32);
+    let pw=iw as f32*scale;let ph=ih as f32*scale;
+    Rect([x+(w-pw)*0.5,y+47.0+(maxh-ph)*0.5,pw,ph])
+}
+fn crop_controls(size:[u32;2])->[(Hit,Rect);4]{
+    let [x,y,w,h]=crop_dialog(size).0;
+    [(Hit::CropZoom,Rect([x+75.0,y+h-77.0,w-150.0,24.0])),
+     (Hit::CropReset,Rect([x+18.0,y+h-36.0,72.0,26.0])),
+     (Hit::CropCancel,Rect([x+w-198.0,y+h-36.0,82.0,26.0])),
+     (Hit::CropApply,Rect([x+w-108.0,y+h-36.0,90.0,26.0]))]
+}
 fn wallpaper_cols(c:Rect)->usize{((wallpaper_view(c).0[2]+12.0)/130.0).floor().clamp(2.0,4.0) as usize}
 fn wallpaper_card(c:Rect,aspect:f32)->[f32;2]{let w=(wallpaper_view(c).0[2]-12.0*(wallpaper_cols(c)-1) as f32)/wallpaper_cols(c) as f32;[w,(w/aspect).min(102.0)+25.0]}
 fn wallpaper_limit(c:Rect,n:usize,aspect:f32)->f32{let rows=n.div_ceil(wallpaper_cols(c));(rows as f32*(wallpaper_card(c,aspect)[1]+10.0)-wallpaper_view(c).0[3]).max(0.0)}
@@ -185,7 +205,8 @@ impl Settings {
     fn can_back(&self)->bool{self.history_index>0}
     fn can_forward(&self)->bool{self.history_index+1<self.history.len()}
     fn active_hit(&self,size:[u32;2],p:[f64;2])->Option<Hit>{
-        if self.page==Page::Wallpaper{if let Some(l)=layout(size){let p=design_point(p);if !self.wallpaper.busy()&&contains(wallpaper_add(l.content,wallpaper_aspect(self.wallpaper_output)),p){return Some(Hit::WallpaperAdd);}if !self.wallpaper.busy()&&contains(wallpaper_view(l.content),p){if let Some((i,_))=wallpaper_rows(l.content,self.wallpaper.files.len(),self.wallpaper_scroll,wallpaper_aspect(self.wallpaper_output)).into_iter().find(|(_,r)|contains(*r,p)){return Some(Hit::WallpaperFile(i));}}}}
+        if let Some(e)=self.wallpaper.editor.as_ref(){let p=design_point(p);if let Some((hit,_))=crop_controls(size).into_iter().find(|(_,r)|contains(*r,p)){return Some(hit);}return contains(crop_image_rect(size,e),p).then_some(Hit::CropPan);}
+        if self.page==Page::Wallpaper{if let Some(l)=layout(size){let p=design_point(p);if contains(wallpaper_spaces(l.content),p){return Some(Hit::WallpaperSpaces);}if !self.wallpaper.busy()&&contains(wallpaper_add(l.content,wallpaper_aspect(self.wallpaper_output)),p){return Some(Hit::WallpaperAdd);}if !self.wallpaper.busy()&&contains(wallpaper_view(l.content),p){if let Some((i,_))=wallpaper_rows(l.content,self.wallpaper.files.len(),self.wallpaper_scroll,wallpaper_aspect(self.wallpaper_output)).into_iter().find(|(_,r)|contains(*r,p)){return Some(Hit::WallpaperFile(i));}}}}
         if self.page==Page::Sound{if let Some(l)=layout(size){if let Some(h)=self.sound_hit(sound_content(l.content),sound_point(p)){return Some(Hit::Audio(h));}}}
         hit(size,self.page,design_point(p),self.sidebar_scroll,&self.query).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,_=>true})
     }
@@ -213,6 +234,15 @@ impl Settings {
         let page=self.history[self.history_index];self.show_page(page);
     }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
+        if let Some((hit,old))=self.crop_drag{
+            if let (Some(p),Some(e))=(p,self.wallpaper.editor.as_mut()){
+                let p=design_point(p);
+                if hit==Hit::CropPan{let r=crop_image_rect(size,e);e.move_by(((p[0]-old[0])/r.0[2] as f64) as f32,((p[1]-old[1])/r.0[3] as f64) as f32);}
+                else if hit==Hit::CropZoom{let r=crop_controls(size)[0].1;e.set_zoom(1.0+3.0*((p[0] as f32-r.0[0])/r.0[2]).clamp(0.0,1.0));}
+                self.crop_drag=Some((hit,p));return true;
+            }
+            self.crop_drag=None;return true;
+        }
         if let Some((h,old))=self.sound_drag{if let (Some(pos),Some(l))=(p,layout(size)){let v=self.sound_fraction(sound_content(l.content),h,sound_point(pos));self.sound_drag=Some((h,v));self.send_live_slider(h,v,false);return (old-v).abs()>0.0001;}else{return self.release();}}
         let previous=self.sidebar_scroll;
         if let Some(l)=layout(size){self.sidebar_scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar,&self.query));}
@@ -284,6 +314,7 @@ impl Settings {
     pub fn scroll_sidebar(&mut self,size:[u32;2],p:[f64;2],delta:f32)->bool{
         let Some(l)=layout(size) else{return false;};
         if !delta.is_finite(){return false;}
+        if let Some(e)=self.wallpaper.editor.as_mut(){if contains(crop_image_rect(size,e),design_point(p)){e.set_zoom(e.zoom*(1.0-delta*0.002).clamp(0.8,1.2));return true;}return false;}
         let c=sound_content(l.content);
         if self.page==Page::Wallpaper&&contains(wallpaper_view(l.content),design_point(p)){let old=self.wallpaper_scroll;self.wallpaper_scroll=(old+delta/UI_SCALE).clamp(0.0,wallpaper_limit(l.content,self.wallpaper.files.len(),wallpaper_aspect(self.wallpaper_output)));return old!=self.wallpaper_scroll;}
         if self.page==Page::Sound&&contains(sound_view(c),sound_point(p)){let old=self.sound_scroll;self.sound_scroll=(old+delta/(UI_SCALE*SOUND_SCALE)).clamp(0.0,self.sound_max_scroll(c));return old!=self.sound_scroll;}
@@ -308,7 +339,15 @@ impl Settings {
             Some(Hit::ReduceTransparency)=>self.toggle_transparency(),
             Some(Hit::Audio(h))=>self.sound_activate(size,p,h),
             Some(Hit::WallpaperFile(i))=>self.wallpaper.select(i),
-            Some(Hit::WallpaperAdd)=>self.wallpaper.add_photo(),
+            Some(Hit::WallpaperAdd)=>self.wallpaper.add_photo(wallpaper_aspect(self.wallpaper_output)),
+            Some(Hit::WallpaperSpaces)=>{self.wallpaper.status=Some("Niri / swaybg uses one wallpaper for all Spaces. Per-workspace backgrounds are not supported.".into());}
+            Some(Hit::CropPan|Hit::CropZoom)=>{let hit=target.unwrap();let p=design_point(p);if let Some(e)=self.wallpaper.editor.as_mut(){
+                if hit==Hit::CropZoom{let r=crop_controls(size)[0].1;e.set_zoom(1.0+3.0*((p[0] as f32-r.0[0])/r.0[2]).clamp(0.0,1.0));}
+                self.crop_drag=Some((hit,p));
+            }}
+            Some(Hit::CropReset)=>{if let Some(e)=self.wallpaper.editor.as_mut(){e.reset();}}
+            Some(Hit::CropCancel)=>{self.wallpaper.cancel_editor();self.crop_drag=None;}
+            Some(Hit::CropApply)=>{self.wallpaper.confirm_editor();self.crop_drag=None;}
             None=>{}
         }
         self.pointer(size,Some(p));
@@ -337,7 +376,9 @@ impl Settings {
         }
     }
 
-    pub fn poll_wallpaper(&mut self)->bool{self.wallpaper.poll()}
+    pub fn poll_wallpaper(&mut self)->bool{let changed=self.wallpaper.poll();if changed&&self.wallpaper.editor.is_some(){self.search_focused=false;self.hover=None;}changed}
+    pub fn wallpaper_pending(&self)->bool{self.wallpaper.busy()}
+    pub fn wallpaper_editor_key(&mut self,key:u32)->bool{if self.wallpaper.editor.is_none(){return false;}match key{1=>self.wallpaper.cancel_editor(),28|96=>self.wallpaper.confirm_editor(),_=>{}}self.crop_drag=None;true}
     pub fn set_wallpaper_output(&mut self,output:Option<[u32;2]>)->bool{if self.wallpaper_output==output{return false;}self.wallpaper_output=output;self.wallpaper_scroll=0.0;self.hover=None;true}
     fn wallpaper_scene(&self,root:&mut LayerNode,c:Rect){
         let [x,y,w,_]=wallpaper_header(c).0;
@@ -357,7 +398,7 @@ impl Settings {
         root.children.push(LayerNode{panel:Some(plate(spaces,7.0,GROUP_FILL)),..Default::default()});
         root.children.push(row_label([sx+10.0,sy,sw-66.0,sh],"Show on all Spaces",14.0,FG,1));
         // swaybg is a global background layer shared by all workspaces.
-        add_toggle(root,toggle_rect(spaces),true,false);
+        add_toggle(root,toggle_rect(spaces),true,self.hover==Some(Hit::WallpaperSpaces));
         let bw1=116.0;let bw2=150.0;
         wallpaper_button(root,Rect([sx+sw-bw1-bw2-8.0,sy+sh+8.0,bw1,27.0]),"Screen Saver…",false,false);
         wallpaper_button(root,Rect([sx+sw-bw2,sy+sh+8.0,bw2,27.0]),"Clock Appearance…",false,false);
@@ -376,6 +417,40 @@ impl Settings {
         root.children.push(list);
         let status=self.wallpaper.status.as_deref().unwrap_or("All workspaces share one wallpaper in Niri.");
         root.children.push(row_label([x+4.0,view.0[1]+view.0[3]+3.0,w-8.0,28.0],status,11.0,SECONDARY,1));
+    }
+    fn crop_scene(&self,size:[u32;2],e:&crate::wallpaper::CropEditor)->LayerNode{
+        let [sw,sh]=size.map(|v|v as f32/UI_SCALE);
+        let mut dim=plate(Rect([0.0,0.0,sw,sh]),0.0,[0.0,0.0,0.0,0.24]);dim.transition=0.0;
+        let mut root=LayerNode{panel:Some(dim),..Default::default()};
+        let dialog=crop_dialog(size);let [x,y,w,h]=dialog.0;
+        let mut bg=plate(dialog,13.0,[0.98,0.98,0.985,1.0]);bg.transition=0.0;
+        let mut modal=LayerNode{panel:Some(bg),..Default::default()};
+        modal.children.push(row_label([x+18.0,y+7.0,w-36.0,25.0],"Adjust Wallpaper",17.0,FG,2));
+        modal.children.push(row_label([x+18.0,y+31.0,w-36.0,16.0],"Drag the frame to reposition · Scroll or drag to zoom",11.0,SECONDARY,2));
+        let image=crop_image_rect(size,e);let [ix,iy,iw,ih]=image.0;
+        let mut image_bg=plate(image,4.0,[0.12,0.12,0.13,1.0]);image_bg.transition=0.0;
+        modal.children.push(LayerNode{panel:Some(image_bg),..Default::default()});
+        if let Some(path)=e.preview.to_str(){modal.children.push(LayerNode{icon:Some(SceneIcon{name:format!("wallpaper-editor:{path}"),rect:image,opacity:1.0}),..Default::default()});}
+        let [cx,cy,cw,ch]=e.crop();
+        let [fx,fy,fw,fh]=[ix+cx*iw,iy+cy*ih,cw*iw,ch*ih];
+        for r in [[ix,iy,iw,fy-iy],[ix,fy+fh,iw,iy+ih-fy-fh],[ix,fy,fx-ix,fh],[fx+fw,fy,ix+iw-fx-fw,fh]]{
+            if r[2]>0.1&&r[3]>0.1{let mut p=plate(Rect(r),0.0,[0.0,0.0,0.0,0.55]);p.transition=0.0;modal.children.push(LayerNode{panel:Some(p),..Default::default()});}
+        }
+        let mut border=plate(Rect([fx,fy,fw,fh]),0.0,[0.0;4]);border.transition=0.0;border.outline=[1.0;4];border.outline_width=1.6;
+        modal.children.push(LayerNode{panel:Some(border),..Default::default()});
+        for n in [1.0/3.0,2.0/3.0]{
+            for r in [[fx+fw*n,fy,0.6,fh],[fx,fy+fh*n,fw,0.6]]{modal.children.push(LayerNode{panel:Some(plate(Rect(r),0.0,[1.0,1.0,1.0,0.35])),..Default::default()});}
+        }
+        let controls=crop_controls(size);
+        modal.children.push(row_label([x+18.0,y+h-77.0,50.0,24.0],"Zoom",12.0,FG,1));
+        add_slider(&mut modal,controls[0].1,(e.zoom-1.0)/3.0,true);
+        modal.children.push(row_label([x+w-68.0,y+h-77.0,50.0,24.0],&format!("{:.0}%",e.zoom*100.0),12.0,SECONDARY,3));
+        wallpaper_button(&mut modal,controls[1].1,"Reset",true,self.hover==Some(Hit::CropReset));
+        wallpaper_button(&mut modal,controls[2].1,"Cancel",true,self.hover==Some(Hit::CropCancel));
+        let r=controls[3].1;let mut button=plate(r,5.0,ACCENT);button.transition=0.0;
+        modal.children.push(LayerNode{panel:Some(button),..Default::default()});
+        modal.children.push(row_label(r.0,"Set Wallpaper",11.0,[255;4],2));
+        root.children.push(modal);root
     }
     pub fn scene(&self,size:[u32;2])->LayerNode{
         let Some(l)=layout(size) else{return LayerNode::default();};
@@ -509,6 +584,7 @@ impl Settings {
         let mut root=LayerNode{panel:Some(background),mask_to_panel:true,..Default::default()};
         root.children.push(sidebar_shadow(l.sidebar));
         root.children.extend([content,sidebar,sidebar_divider(l.sidebar)]);
+        if let Some(e)=self.wallpaper.editor.as_ref(){root.children.push(self.crop_scene(size,e));}
         // Transform every interactive subtree together; the outer window
         // contour stays in unscaled compositor logical coordinates.
         for child in &mut root.children{child.transform.scale=UI_SCALE;}
@@ -759,6 +835,7 @@ impl Settings{
         }
     }
     pub fn release(&mut self)->bool{
+        if self.crop_drag.take().is_some(){return true;}
         let Some((h,v))=self.sound_drag.take()else{return false;};
         if h==SoundHit::AlertVolume{let mut s=self.config.sound.clone();s.alert_volume=(v*100.0).round() as u32;self.save_sound(s);self.drag_device=None;self.drag_sent=None;return true;}
         self.send_live_slider(h,v,true);self.drag_device=None;self.drag_sent=None;true
@@ -1160,7 +1237,7 @@ mod tests{
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
     #[test]fn opaque_light_window_and_integrated_sidebar(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,WINDOW_FILL);
@@ -1184,7 +1261,7 @@ mod tests{
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -1282,7 +1359,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,expanded_apps:Default::default(),sound_drag:None,alert_open:false,alert_phase:0.0,alert_motion:None,last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         s.select(Page::Appearance);s.select(Page::Language);
         s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());

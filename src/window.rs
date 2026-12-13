@@ -115,6 +115,7 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
             }
             wl_keyboard::Event::Key{key,state:WEnum::Value(wl_keyboard::KeyState::Pressed),..}=>{
                 if let Some(settings)=s.settings.as_mut(){
+                    if settings.wallpaper_editor_key(key){s.dirty=true;return;}
                     if settings.sound_menu_key(s.size,key){s.dirty=true;return;}
                     if settings.search_focused(){
                         let text=s.keymap.as_ref().map(|state|state.key_get_utf8((key+8).into())).unwrap_or_default();
@@ -392,7 +393,7 @@ fn run_window(settings:bool) {
                 _=>{std::thread::sleep(std::time::Duration::from_millis(16));}
             }
         }
-        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active());
+        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending());
         if state.dirty || audio_active {
             events.dispatch_pending(&mut state).expect("preview dispatch");
             let _=conn.flush();
@@ -401,7 +402,7 @@ fn run_window(settings:bool) {
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()){16_000_000}else{100_000_000}};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {
