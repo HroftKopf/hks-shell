@@ -351,7 +351,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
     let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
         let mut scrolled=false;
-        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_toggles();state.dirty|=s.poll_notifications();state.dirty|=s.poll_wallpaper();scrolled=s.poll_scroll(state.size);state.dirty|=scrolled;}
+        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_toggles();state.dirty|=s.poll_notifications();state.dirty|=s.poll_displays();state.dirty|=s.poll_wallpaper();scrolled=s.poll_scroll(state.size);state.dirty|=scrolled;}
         if scrolled{state.hover(state.pointer_position);}
         if let Some(n)=state.notification.as_mut(){
             let previous=n.position().to_owned();state.dirty|=n.poll();if n.finished(){break;}
@@ -434,7 +434,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 _=>{std::thread::sleep(std::time::Duration::from_millis(16));}
             }
         }
-        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending()||s.scroll_animating()||s.toggles_animating()||s.notification_active());
+        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending()||s.scroll_animating()||s.toggles_animating()||s.notification_active()||s.displays_active());
         if state.dirty || audio_active || banner {
             events.dispatch_pending(&mut state).expect("preview dispatch");
             let _=conn.flush();
@@ -443,7 +443,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{if banner{2_000_000}else{0}}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()||s.scroll_animating()||s.toggles_animating()||s.notification_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else if state.settings.as_ref().is_some_and(|s|s.notification_active()){250_000_000}else{100_000_000}};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{if banner{2_000_000}else{0}}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()||s.scroll_animating()||s.toggles_animating()||s.notification_animating()||s.displays_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else if state.settings.as_ref().is_some_and(|s|s.notification_active()||s.displays_active()){250_000_000}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {

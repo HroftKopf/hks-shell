@@ -6,6 +6,7 @@ mod window;
 mod settings;
 mod audio;
 mod wallpaper;
+mod displays;
 mod notifications;
 mod clipboard;
 mod config;
