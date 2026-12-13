@@ -713,7 +713,13 @@ impl Settings {
         if !self.display_motion.open&&!self.display_motion.active(){self.display_menu=None;}
         changed||animated
     }
-    fn display_top(&self)->f32{160.0+ROW_H*self.displays.outputs.len().max(1) as f32}
+    fn display_list_top(&self)->f32{if self.displays.outputs.is_empty(){110.0}else{250.0}}
+    fn display_top(&self)->f32{self.display_list_top()+50.0+ROW_H*self.displays.outputs.len().max(1) as f32}
+    fn display_map(&self,c:Rect,scroll:f32)->Vec<Rect>{
+        let [x,y,w,_]=group_rect(c,110.0-scroll,1).0;
+        let frame=Rect([x+16.0,y+4.0,w-32.0,98.0]);
+        display_map_rects(frame,&self.displays.outputs)
+    }
     fn display_header(&self,c:Rect,kind:usize,scroll:f32)->Rect{
         let [x,y,w,h]=notification_row(c,self.display_top(),kind,scroll).0;
         let width=(w*0.46).min(180.0).max(100.0);Rect([x+w-12.0-width,y+4.0,width,h-8.0])
@@ -779,7 +785,8 @@ impl Settings {
             }
             if self.display_motion.open||contains(alert_surface(header,self.display_motion.gap),p){return Some(Hit::DisplayDismiss);}
         }
-        for i in 0..self.displays.outputs.len(){if contains(notification_row(c,110.0,i,scroll),p){return Some(Hit::DisplaySelect(i));}}
+        for (i,r) in self.display_map(c,scroll).into_iter().enumerate(){if contains(r,p){return Some(Hit::DisplaySelect(i));}}
+        for i in 0..self.displays.outputs.len(){if contains(notification_row(c,self.display_list_top(),i,scroll),p){return Some(Hit::DisplaySelect(i));}}
         if self.displays.output().is_some(){for i in 0..4{if contains(self.display_header(c,i,scroll),p){return Some(Hit::DisplayPicker(i));}}}
         if contains(notification_action(notification_row(c,self.display_top()+ROW_H*4.0+36.0,2,scroll)),p){return Some(Hit::DisplayRefresh);}
         None
@@ -800,12 +807,22 @@ impl Settings {
             let message=if !self.displays.ready{"Loading displays…"}else{"No active displays"};
             add_group(&mut body,c,110.0-scroll,"Displays",&[(message,"")],false,false);
         }else{
-            let [x,y,w,h]=group_rect(c,110.0-scroll,self.displays.outputs.len()).0;
+            let [mx,my,mw,_]=group_rect(c,110.0-scroll,1).0;
+            body.children.push(label([mx+4.0,my-23.0,mw-8.0,22.0],"Display arrangement",13.0,FG));
+            let mut background=plate(Rect([mx,my,mw,110.0]),9.0,GROUP_FILL);background.transition=0.0;
+            body.children.push(LayerNode{panel:Some(background),..Default::default()});
+            for (i,r) in self.display_map(c,scroll).into_iter().enumerate(){
+                let o=&self.displays.outputs[i];let selected=self.displays.output().is_some_and(|d|d.name==o.name);
+                let [x,y,w,h]=r.0;let mut screen=plate(r,5.0,if selected{[0.75,0.84,0.96,1.0]}else{[0.87,0.88,0.90,1.0]});screen.transition=0.0;screen.outline=if selected{ACCENT}else{[0.0,0.0,0.0,0.12]};screen.outline_width=if selected{1.5}else{0.8};
+                body.children.push(LayerNode{panel:Some(screen),..Default::default()});
+                if w>40.0&&h>18.0{body.children.push(row_label([x+2.0,y,w-4.0,h],&o.name,11.0,FG,2));}
+            }
+            let [x,y,w,h]=group_rect(c,self.display_list_top()-scroll,self.displays.outputs.len()).0;
             body.children.push(label([x+4.0,y-23.0,w-8.0,22.0],"Connected displays",13.0,FG));
             let mut surface=plate(Rect([x,y,w,h]),9.0,GROUP_FILL);surface.transition=0.0;
             body.children.push(LayerNode{panel:Some(surface),..Default::default()});
             for (i,o) in self.displays.outputs.iter().enumerate(){
-                let r=notification_row(c,110.0,i,scroll);let [x,y,w,h]=r.0;
+                let r=notification_row(c,self.display_list_top(),i,scroll);let [x,y,w,h]=r.0;
                 let active=self.displays.output().is_some_and(|d|d.name==o.name);
                 if active||self.hover==Some(Hit::DisplaySelect(i)){
                     let mut p=plate(Rect([x+2.0,y+2.0,w-4.0,h-4.0]),5.0,[0.87,0.87,0.89,1.0]);p.transition=0.0;
@@ -2161,4 +2178,19 @@ mod notification_app_disclosure_tests{
         d.retarget(false,mid);d.tick(mid,[true;4]);assert_eq!(d.phase,before);
         d.tick(mid+Duration::from_millis(180),[true;4]);assert_eq!(d.phase,0.0);assert!(!d.active());
     }
+}
+
+
+// Keep actual logical monitor proportions and relative positions, including
+// negative compositor coordinates, in a small read-only arrangement preview.
+fn display_map_rects(frame:Rect,outputs:&[crate::displays::Output])->Vec<Rect>{
+    if outputs.is_empty(){return Vec::new();}
+    let min_x=outputs.iter().map(|o|o.x as f32).fold(f32::INFINITY,f32::min);
+    let min_y=outputs.iter().map(|o|o.y as f32).fold(f32::INFINITY,f32::min);
+    let max_x=outputs.iter().map(|o|o.x as f32+o.width as f32).fold(f32::NEG_INFINITY,f32::max);
+    let max_y=outputs.iter().map(|o|o.y as f32+o.height as f32).fold(f32::NEG_INFINITY,f32::max);
+    let width=(max_x-min_x).max(1.0);let height=(max_y-min_y).max(1.0);
+    let [x,y,w,h]=frame.0;let scale=(w/width).min(h/height).max(0.0);
+    let ox=x+(w-width*scale)*0.5;let oy=y+(h-height*scale)*0.5;
+    outputs.iter().map(|o|Rect([ox+(o.x as f32-min_x)*scale,oy+(o.y as f32-min_y)*scale,o.width as f32*scale,o.height as f32*scale])).collect()
 }

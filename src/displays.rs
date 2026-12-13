@@ -7,7 +7,7 @@ pub struct Output{
     pub x:i32,pub y:i32,pub width:u32,pub height:u32,pub vrr_supported:bool,pub vrr_enabled:bool,pub modes:Vec<String>,
 }
 impl Output{
-    pub fn title(&self)->String{if self.model.is_empty(){self.name.clone()}else{format!("{} · {}",self.model,self.name)}}
+    pub fn title(&self)->String{if self.model.is_empty(){self.name.clone()}else if self.make.is_empty()||self.model.starts_with(&self.make){format!("{} · {}",self.model,self.name)}else{format!("{} {} · {}",self.make,self.model,self.name)}}
 }
 fn decode(s:&str)->Option<String>{
     if s.len()%2!=0||!s.is_ascii(){return None;}
@@ -28,7 +28,7 @@ fn query()->Result<Vec<Output>,String>{
 pub struct Displays{
     pub outputs:Vec<Output>,pub selected:Option<String>,pub error:Option<String>,pub ready:bool,
     query:Option<Receiver<Result<Vec<Output>,String>>>,last:Option<Instant>,
-    preview:Option<Receiver<String>>,input:Option<ChildStdin>,pub deadline:Option<Instant>,pub status:Option<String>,
+    preview:Option<Receiver<String>>,input:Option<ChildStdin>,pub deadline:Option<Instant>,pub status:Option<String>,countdown:Option<u64>,
 }
 impl Displays{
     pub fn output(&self)->Option<&Output>{self.outputs.iter().find(|o|Some(&o.name)==self.selected.as_ref()).or_else(||self.outputs.first())}
@@ -77,7 +77,8 @@ impl Displays{
             }}
             if done{self.preview=None;self.input=None;self.deadline=None;self.refresh();}
         }
-        if self.deadline.is_some(){changed=true;}
+        let seconds=self.deadline.map(|t|t.saturating_duration_since(now).as_secs()+1);
+        if self.countdown!=seconds{self.countdown=seconds;changed=true;}
         if let Some(rx)=self.query.as_ref(){
             match rx.try_recv(){
                 Ok(result)=>{self.query=None;self.ready=true;match result{

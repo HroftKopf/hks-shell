@@ -27,7 +27,8 @@ def current(o):
 
 def transform(o):
     t = str(o["logical"]["transform"]).lower()
-    return t.removeprefix("_").replace("_", "-")
+    t = t.removeprefix("_").replace("_", "-")
+    return {"flipped90":"flipped-90","flipped180":"flipped-180","flipped270":"flipped-270"}.get(t,t)
 
 def value(o, field):
     if field == "mode":
