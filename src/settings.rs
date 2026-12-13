@@ -702,12 +702,14 @@ impl Settings{
             let mut list=LayerNode{clip:Some(clip),blur:3.0*(1.0-opacity),..Default::default()};
             list.transform.opacity=opacity;
             for (i,(key,name)) in ALERT_ITEMS.iter().enumerate(){
-                let r=alert_item(rect,i);let [rx,ry,rw,rh]=r.0;
+                let r=alert_item(rect,i);let [_,ry,_,rh]=r.0;
                 let hovered=self.hover==Some(Hit::Audio(SoundHit::MenuItem(i)));
                 if hovered{let mut fill=plate(r,4.0,ACCENT);fill.transition=0.0;list.children.push(LayerNode{panel:Some(fill),..Default::default()});}
                 let color=if hovered{[255;4]}else{FG};
-                if *key==self.config.sound.alert_sound.as_str(){list.children.push(row_label([rx+1.0,ry,16.0,rh],"✓",12.0,color,2));}
-                list.children.push(row_label([rx+20.0,ry,rw-24.0,rh],name,13.0,color,2));
+                // Share the header's text column; the checkmark occupies
+                // the trailing accessory column beneath the chevron.
+                list.children.push(row_label([x+8.0,ry,w-32.0,rh],name,13.0,color,2));
+                if *key==self.config.sound.alert_sound.as_str(){list.children.push(row_label([ax,ry,aw,rh],"✓",12.0,color,2));}
             }
             control.children.push(list);
         }
