@@ -12,6 +12,10 @@ struct Panel {
 @group(0) @binding(0) var<uniform> u: Panel;
 @group(0) @binding(1) var backdrop: texture_2d<f32>;
 @group(0) @binding(2) var backdrop_sampler: sampler;
+@group(0) @binding(3) var blurred_horizontal: texture_2d<f32>;
+const GAUSS_OFFSETS = array<f32,13>(0.000000000,1.495370503,3.489199211,5.483031211,7.476868376,9.470712577,11.464565674,13.458429517,15.452305943,17.446196774,19.440103815,21.434028850,23.427973643);
+const GAUSS_WEIGHTS = array<f32,13>(0.044615000,0.087867331,0.082623172,0.073959815,0.063024476,0.051126031,0.039481554,0.029024558,0.020312159,0.013532110,0.008582103,0.005181321,0.002977870);
+
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
     // Fullscreen triangle.
@@ -99,23 +103,19 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let scale = max(u.raster.w, 0.001);
     let depth = max(-d / scale, 0.0);
     let lens = exp(-depth * depth / 28.0) * smoothstep(0.0, 1.0, depth);
-    let displacement = normal * (7.0 * scale * u.raster.z * lens) * u.raster.xy / dims;
+    let displacement = normal * (4.0 * scale * u.raster.z * lens) * u.raster.xy / dims;
     let sample_uv = uv + displacement;
-    // Dense normalized Gaussian in physical texels. Adjacent taps are
-    // paired using bilinear sampling, so there are no gaps or duplicate glyph
-    // silhouettes. The 25-texel support stays within the copied margin.
+    // The horizontal pass has already convolved the original image.
+    // Convolve the vertical axis at the refracted position, not a grid
+    // of sparse copies. Refraction is smooth and confined to the rim.
     if (coverage <= 0.0001) { return original; }
-    let offsets = array<f32,13>(0.000000000,1.487605845,-1.487605845,3.471106606,-3.471106606,5.454670261,-5.454670261,7.438332106,-7.438332106,9.422126590,-9.422126590,11.406087032,-11.406087032);
-    let weights = array<f32,13>(0.074231465,0.142496908,0.142496908,0.120952290,0.120952290,0.090046807,0.090046807,0.058798438,0.058798438,0.033674659,0.033674659,0.016915166,0.016915166);
-    var soft = vec4<f32>(0.0);
-    for (var iy=0u; iy<13u; iy+=1u) {
-        for (var ix=0u; ix<13u; ix+=1u) {
-            let offset=vec2<f32>(offsets[ix],offsets[iy])/dims;
-            soft += textureSampleLevel(backdrop,backdrop_sampler,sample_uv+offset,0.0)
-                * weights[ix]*weights[iy];
-        }
+    var soft=textureSampleLevel(blurred_horizontal,backdrop_sampler,sample_uv,0.0)*GAUSS_WEIGHTS[0];
+    for(var i=1u;i<13u;i+=1u){
+        let delta=vec2<f32>(0.0,GAUSS_OFFSETS[i]/dims.y);
+        soft+=(textureSampleLevel(blurred_horizontal,backdrop_sampler,sample_uv+delta,0.0)+
+               textureSampleLevel(blurred_horizontal,backdrop_sampler,sample_uv-delta,0.0))*GAUSS_WEIGHTS[i];
     }
-    let bent = soft;
+    let bent=soft;
     let behind = mix(original,bent,coverage);
     let material = vec4<f32>(rgb,alpha) * clamp(u.style.y,0.0,1.0);
     return material + behind * (1.0 - material.a);

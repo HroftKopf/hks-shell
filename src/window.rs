@@ -302,7 +302,7 @@ fn preview_scene(size:[u32;2])->LayerNode {
 }
 
 pub fn run_preview(){run_window(false,None);}
-pub fn run_settings(){run_window(true,None);}
+pub fn run_settings(){eprintln!("hks-shell: settings glass revision separable-v2");run_window(true,None);}
 fn notification_anchor(p:&str)->Anchor{match p{"top-left"=>Anchor::TOP|Anchor::LEFT,"bottom-left"=>Anchor::BOTTOM|Anchor::LEFT,"bottom-right"=>Anchor::BOTTOM|Anchor::RIGHT,_=>Anchor::TOP|Anchor::RIGHT}}
 pub fn run_notifications(){if let Some(view)=crate::notifications::View::new(){run_window(false,Some(view));}}
 fn run_window(settings:bool,notification:Option<crate::notifications::View>) {

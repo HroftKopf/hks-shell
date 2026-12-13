@@ -2106,11 +2106,20 @@ fn glass_control(rect:Rect,focused:bool,tinted:bool)->[LayerNode;2]{
 // sidebar exactly once. Blur and refraction may sample beyond the capsule,
 // but the final group mask discards every pixel outside its rounded shape.
 // The foreground search label and icon are drawn after this group.
-fn masked_search_backdrop(rect:Rect,categories:LayerNode,glass:LayerNode)->LayerNode{
+fn masked_search_backdrop(rect:Rect,mut categories:LayerNode,glass:LayerNode)->LayerNode{
+    // Subdue moving glyphs before frosting; the fixed Search label is not
+    // part of this source. This avoids high-contrast ink under the input.
+    fn soften(node:&mut LayerNode){
+        if let Some(label)=node.label.as_mut(){label.color[3]=(label.color[3] as f32*0.55).round() as u8;}
+        if let Some(icon)=node.icon.as_mut(){icon.opacity*=0.55;}
+        if let Some(panel)=node.panel.as_mut(){panel.opacity*=0.55;}
+        for child in &mut node.children{soften(child);}
+    }
+    soften(&mut categories);
     let [x,y,w,h]=rect.0;
     let mut mask=plate(rect,h*0.5,[0.0;4]);
     mask.transition=0.0;
-    let pad=24.0;
+    let pad=40.0;
     LayerNode{panel:Some(mask),mask_to_panel:true,
         clip:Some(Rect([x-pad,y-pad,w+2.0*pad,h+2.0*pad])),
         children:vec![categories,glass],..Default::default()}
