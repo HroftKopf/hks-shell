@@ -38,7 +38,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const NOTIFICATION_POSITIONS:[(&str,&str);4]=[("top-right","Top right"),("top-left","Top left"),("bottom-right","Bottom right"),("bottom-left","Bottom left")];
@@ -82,6 +82,7 @@ pub struct Settings {
     notification_scroll:f32,notification_tab:u8,notification_app:Option<String>,notification_index:crate::notifications::HistoryIndex,
     notification_tab_visual:f32,notification_tab_motion:Option<crate::animation::Track>,notification_menu:NotificationMenu,
     notification_app_motion:std::collections::BTreeMap<String,AppDisclosure>,
+    notification_query:String,notification_search_focused:bool,
     query:String,
     search_focused:bool,
     account:String,
@@ -110,7 +111,7 @@ pub struct Settings {
     sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -261,6 +262,8 @@ fn app_permission_divider(x:f32,y:f32,w:f32)->LayerNode{
     LayerNode{panel:Some(plate(Rect([x+12.0,y,w-24.0,1.0]),0.5,[0.28,0.34,0.39,0.085])),..Default::default()}
 }
 fn notification_row(c:Rect,top:f32,i:usize,scroll:f32)->Rect{let [x,y,w,_]=group_rect(c,top-scroll,1).0;Rect([x,y+i as f32*ROW_H,w,ROW_H])}
+fn notification_search_rect(c:Rect)->Rect{let [x,y,w,_]=group_rect(c,100.0,1).0;Rect([x,y-23.0,w,30.0])}
+fn notification_search_clear(c:Rect)->Rect{let [x,y,w,_]=notification_search_rect(c).0;Rect([x+w-25.0,y+3.0,22.0,24.0])}
 fn notification_tabs(c:Rect)->Rect{let [x,y,w,_]=group_rect(c,59.0,1).0;Rect([x,y-23.0,w,30.0])}
 fn notification_tab_rect(c:Rect,i:u8)->Rect{let [x,y,w,h]=notification_tabs(c).0;let w=w/3.0;Rect([x+i as f32*w,y,w,h])}
 fn notification_view(c:Rect)->Rect{let [x,y,w,h]=c.0;Rect([x,y+100.0,w,(h-100.0).max(0.0)])}
@@ -303,7 +306,7 @@ impl Settings {
     fn show_page(&mut self,page:Page){
         self.page=page;
         self.scroll_motion[1].cancel();self.scroll_motion[2].cancel();self.scroll_motion[3].cancel();
-        self.notification_scroll=0.0;self.notification_tab=0;self.notification_app=None;self.notification_tab_visual=0.0;self.notification_tab_motion=None;self.notification_menu=Default::default();self.notification_app_motion.clear();
+        self.notification_scroll=0.0;self.notification_tab=0;self.notification_app=None;self.notification_tab_visual=0.0;self.notification_tab_motion=None;self.notification_menu=Default::default();self.notification_app_motion.clear();self.notification_query.clear();self.notification_search_focused=false;
         if page==Page::Notifications{self.notification_index.refresh(true);}
         if page==Page::Wallpaper{self.wallpaper.refresh();self.wallpaper_scroll=0.0;}
         if page==Page::Sound{if self.audio.is_none(){self.audio=Some(crate::audio::Audio::new());}}
@@ -342,7 +345,7 @@ impl Settings {
         if let Some(l)=layout(size){self.sidebar_scroll=self.sidebar_scroll.clamp(0.0,scroll_limit(l.sidebar,&self.query));}
         let next=p.and_then(|p|self.active_hit(size,p));let changed=next!=self.hover||previous!=self.sidebar_scroll;self.hover=next;changed
     }
-    pub fn clickable(&self)->bool {self.hover.is_some() && !matches!(self.hover,Some(Hit::Search|Hit::NotificationMenuDismiss|Hit::Audio(SoundHit::DismissMenu)))}
+    pub fn clickable(&self)->bool {self.hover.is_some() && !matches!(self.hover,Some(Hit::Search|Hit::NotificationSearch|Hit::NotificationMenuDismiss|Hit::Audio(SoundHit::DismissMenu)))}
     fn set_alert_open(&mut self,open:bool){
         if self.alert_animation.open==open{return;}
         self.alert_animation.set_open(open,ALERT_HEIGHT,std::time::Instant::now());
@@ -385,10 +388,19 @@ impl Settings {
         changed
     }
     pub fn sound_pending(&self)->bool{self.page==Page::Sound&&(self.audio.as_ref().is_some_and(|a|!a.ready||a.pending()||a.measuring)||self.sound_drag.is_some())}
-    pub fn text_cursor(&self)->bool{self.hover==Some(Hit::Search)}
-    pub fn search_focused(&self)->bool{self.search_focused}
-    pub fn unfocus_search(&mut self)->bool{let was=self.search_focused;self.search_focused=false;was}
+    pub fn text_cursor(&self)->bool{matches!(self.hover,Some(Hit::Search|Hit::NotificationSearch))}
+    pub fn search_focused(&self)->bool{self.search_focused||self.notification_search_focused}
+    pub fn unfocus_search(&mut self)->bool{let was=self.search_focused();self.search_focused=false;self.notification_search_focused=false;was}
     pub fn edit_search(&mut self,text:&str,backspace:bool,clear:bool){
+        if self.notification_search_focused{
+            if clear{self.notification_query.clear();}else if backspace{self.notification_query.pop();}else{
+                let remain=64usize.saturating_sub(self.notification_query.chars().count());
+                self.notification_query.extend(text.chars().filter(|c|!c.is_control()).take(remain));
+            }
+            self.scroll_motion[3].cancel();self.notification_scroll=0.0;self.hover=None;
+            self.notification_app=None;self.notification_app_motion.clear();
+            return;
+        }
         if clear{self.query.clear();}else if backspace{self.query.pop();}else{
             let remain=64usize.saturating_sub(self.query.chars().count());
             self.query.extend(text.chars().filter(|c|!c.is_control()).take(remain));
@@ -396,6 +408,7 @@ impl Settings {
         self.scroll_motion[0].cancel();self.sidebar_scroll=0.0;self.hover=None;
     }
     pub fn submit_search(&mut self,size:[u32;2]){
+        if self.notification_search_focused{self.notification_search_focused=false;return;}
         if let Some(page)=filtered_pages(&self.query).first().copied(){self.select(page);self.search_focused=false;self.reveal_selected(size);}
     }
     fn reveal_selected(&mut self,size:[u32;2]){
@@ -422,7 +435,7 @@ impl Settings {
         if let Some(e)=self.wallpaper.editor.as_mut(){if contains(crop_image_rect(size,e),design_point(p)){e.set_zoom(e.zoom*(1.0-delta*0.002).clamp(0.8,1.2));return true;}return false;}
         if self.sound_drag.is_some()||self.crop_drag.is_some(){return false;}
         let c=sound_content(l.content);let now=std::time::Instant::now();
-        if self.page==Page::Notifications&&contains(notification_view(l.content),design_point(p)){let limit=self.notification_limit(l.content);return self.scroll_motion[3].wheel(self.notification_scroll,delta/UI_SCALE,limit,now);}
+        if self.page==Page::Notifications&&contains(self.notification_scroll_view(l.content),design_point(p)){let limit=self.notification_limit(l.content);return self.scroll_motion[3].wheel(self.notification_scroll,delta/UI_SCALE,limit,now);}
         if self.page==Page::Wallpaper&&contains(wallpaper_view(l.content),design_point(p)){
             let limit=wallpaper_limit(l.content,self.wallpaper.files.len(),wallpaper_aspect(self.wallpaper_output));
             return self.scroll_motion[1].wheel(self.wallpaper_scroll,delta/UI_SCALE,limit,now);
@@ -456,6 +469,7 @@ impl Settings {
         // Freeze the visible position during a click/slider drag.
         for motion in &mut self.scroll_motion{motion.cancel();}
         self.search_focused=matches!(target,Some(Hit::Search|Hit::ClearSearch));
+        self.notification_search_focused=matches!(target,Some(Hit::NotificationSearch|Hit::NotificationSearchClear));
         match target{
             Some(Hit::Search)=>{},
             Some(Hit::ClearSearch)=>self.edit_search("",false,true),
@@ -487,6 +501,8 @@ impl Settings {
                     self.notification_tab=tab;self.notification_app=None;self.notification_app_motion.clear();self.notification_scroll=0.0;self.scroll_motion[3].cancel();self.status=None;self.notification_index.refresh(true);
                 }
             }
+            Some(Hit::NotificationSearch)=>{},
+            Some(Hit::NotificationSearchClear)=>self.edit_search("",false,true),
             Some(Hit::NotificationApp(i))=>self.toggle_notification_app(i),
             Some(Hit::NotificationAppFlag(index,i))=>{
                 if let Some(key)=self.notification_index.apps.get(index).map(|app|app.key.clone()).filter(|key|self.notification_app.as_ref()==Some(key)){
@@ -602,21 +618,38 @@ impl Settings {
         }
         self.hover=None;
     }
-    fn notification_app_layout(&self,c:Rect,scroll:f32)->Vec<AppDisclosureRow>{
-        let base=notification_row(c,110.0,0,scroll);
-        app_disclosure_layout(base,self.notification_index.apps.iter().map(|app|self.notification_app_motion.get(&app.key).map_or(0.0,|m|m.phase)))
+    fn filtered_notification_apps(&self)->impl Iterator<Item=(usize,&crate::notifications::KnownApp)>{
+        let q=self.notification_query.trim().to_lowercase();
+        self.notification_index.apps.iter().enumerate().filter(move|(_,app)|app.name.to_lowercase().contains(&q)||app.key.to_lowercase().contains(&q))
+    }
+    fn notification_app_layout(&self,c:Rect,scroll:f32)->Vec<(usize,AppDisclosureRow)>{
+        let base=notification_row(c,150.0,0,scroll);
+        let apps:Vec<_>=self.filtered_notification_apps().collect();
+        let rows=app_disclosure_layout(base,apps.iter().map(|(_,app)|self.notification_app_motion.get(&app.key).map_or(0.0,|m|m.phase)));
+        apps.into_iter().map(|(i,_)|i).zip(rows).collect()
+    }
+    fn notification_scroll_view(&self,c:Rect)->Rect{
+        let mut r=notification_view(c);
+        if self.notification_tab==1{r.0[1]+=40.0;r.0[3]=(r.0[3]-40.0).max(0.0);}
+        r
     }
     fn notification_limit(&self,c:Rect)->f32{
         let end=match self.notification_tab{
             0=>self.notification_menu.kind.map_or(550.0,|kind|(550.0f32).max(372.0+23.0+ROW_H*kind as f32+4.0+ROW_H-8.0+notification_menu_height(kind)+8.0)),
-            1=>self.notification_app_layout(c,0.0).last().map_or(133.0+ROW_H,|r|r.header.0[1]-c.0[1]+ROW_H+r.reveal),
+            1=>self.notification_app_layout(c,0.0).last().map_or(173.0+ROW_H,|(_,r)|r.header.0[1]-c.0[1]+ROW_H+r.reveal),
             _=>if self.notification_index.history.is_empty(){169.0}else{205.0+82.0*self.notification_index.history.len() as f32},
         };
-        padded_scroll_limit(end-100.0,notification_view(c).0[3])
+        let view=self.notification_scroll_view(c);
+        padded_scroll_limit(end-(view.0[1]-c.0[1]),view.0[3])
     }
     fn notification_hit(&self,c:Rect,p:[f64;2])->Option<Hit>{
         for i in 0..3{if contains(notification_tab_rect(c,i),p){return Some(Hit::NotificationTab(i));}}
-        let view=notification_view(c);
+        if self.notification_tab==1{
+            let search=notification_search_rect(c);
+            if !self.notification_query.is_empty()&&contains(notification_search_clear(c),p){return Some(Hit::NotificationSearchClear);}
+            if contains(search,p){return Some(Hit::NotificationSearch);}
+        }
+        let view=self.notification_scroll_view(c);
         let scroll=self.notification_scroll.min(self.notification_limit(c));
         let row=|top,i|notification_row(c,top,i,scroll);
         if self.notification_tab==0{
@@ -639,7 +672,7 @@ impl Settings {
                 }
             }
             1=>{
-                for (i,r) in self.notification_app_layout(c,scroll).into_iter().enumerate(){
+                for (i,r) in self.notification_app_layout(c,scroll){
                     if contains(r.header,p){return Some(Hit::NotificationApp(i));}
                     let app=&self.notification_index.apps[i];
                     if self.notification_app.as_ref()!=Some(&app.key){continue;}
@@ -665,7 +698,18 @@ impl Settings {
         p.transition=0.0;p.outline=[0.0,0.0,0.0,0.07];p.outline_width=0.6;
         root.children.push(LayerNode{panel:Some(p),..Default::default()});
         for (i,title) in [(0,"Settings"),(1,"Applications"),(2,"History")]{root.children.push(row_label(notification_tab_rect(c,i).0,title,13.0,FG,2));}
-        let view=notification_view(c);let scroll=self.notification_scroll.min(self.notification_limit(c));
+        if self.notification_tab==1{
+            let search=notification_search_rect(c);let [x,y,_,h]=search.0;
+            let mut field=plate(search,h*0.5,[1.0;4]);field.transition=0.0;
+            field.outline=if self.notification_search_focused{ACCENT}else{[0.0,0.0,0.0,0.035]};field.outline_width=if self.notification_search_focused{1.0}else{0.6};
+            root.children.push(LayerNode{panel:Some(field),..Default::default()});
+            root.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
+            let mut text=search_label(search,&self.notification_query,self.notification_search_focused);
+            if self.notification_query.is_empty()&&!self.notification_search_focused{if let Some(label)=text.label.as_mut(){label.text="Search applications".into();}}
+            root.children.push(text);
+            if !self.notification_query.is_empty(){let [x,y,_,_]=notification_search_clear(c).0;root.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-clear".into(),rect:Rect([x+3.0,y+4.0,16.0,16.0]),opacity:if self.hover==Some(Hit::NotificationSearchClear){1.0}else{0.65}}),..Default::default()});}
+        }
+        let view=self.notification_scroll_view(c);let scroll=self.notification_scroll.min(self.notification_limit(c));
         let mut body=LayerNode{clip:Some(view),..Default::default()};
         let row=|top,i|notification_row(c,top,i,scroll);
         let prefs=&self.config.notifications;
@@ -683,24 +727,26 @@ impl Settings {
                 }
             }
             1=>{
-                if self.notification_index.apps.is_empty(){
-                    add_group(&mut body,c,110.0-scroll,"Applications",&[("No applications observed yet","")],false,false);
+                if self.filtered_notification_apps().next().is_none(){
+                    let message=if self.notification_query.trim().is_empty(){"No applications discovered yet"}else{"No matching applications"};
+                    add_group(&mut body,c,150.0-scroll,"Applications",&[(message,"")],false,false);
                 }else{
-                    let [x,y,w,_]=group_rect(c,110.0-scroll,1).0;
+                    let [x,y,w,_]=group_rect(c,150.0-scroll,1).0;
                     body.children.push(label([x+4.0,y-23.0,w-8.0,22.0],"Application Notifications",13.0,FG));
                     let rows=self.notification_app_layout(c,scroll);
                     // One continuous backing spans the list, including every
                     // animated permission panel. Rows below move with its height.
-                    let last=rows.last().unwrap();
+                    let (_,last)=rows.last().unwrap();
                     let height=last.header.0[1]+ROW_H+last.reveal-y;
                     let mut surface=plate(Rect([x,y,w,height]),9.0,GROUP_FILL);surface.transition=0.0;
                     let mut group=LayerNode{panel:Some(surface),mask_to_panel:true,..Default::default()};
-                    for (i,(app,layout)) in self.notification_index.apps.iter().zip(rows).enumerate(){
+                    for (visible_i,(i,layout)) in rows.into_iter().enumerate(){
+                        let app=&self.notification_index.apps[i];
                         let r=layout.header;let [x,y,w,h]=r.0;
                         if Rect([x,y,w,h+layout.reveal]).intersect(view).is_none(){continue;}
                         let hover=self.hover==Some(Hit::NotificationApp(i));
                         let open=self.notification_app.as_ref()==Some(&app.key);
-                        if i>0{group.children.push(app_permission_divider(x,y,w));}
+                        if visible_i>0{group.children.push(app_permission_divider(x,y,w));}
                         if hover{let mut p=plate(r,5.0,[0.92,0.92,0.93,1.0]);p.transition=0.0;group.children.push(LayerNode{panel:Some(p),..Default::default()});}
                         let icon=if app.icon.starts_with('/') {app.icon.clone()}else{format!("mixer-app:{}\n{}",app.icon,app.name)};
                         group.children.push(LayerNode{icon:Some(SceneIcon{name:icon,rect:Rect([x+10.0,y+(h-24.0)*0.5,24.0,24.0]),opacity:1.0}),..Default::default()});
@@ -1789,7 +1835,7 @@ mod tests{
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
     #[test]fn opaque_light_window_and_integrated_sidebar(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,WINDOW_FILL);
@@ -1813,7 +1859,7 @@ mod tests{
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -1911,7 +1957,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         s.select(Page::Appearance);s.select(Page::Language);
         s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());

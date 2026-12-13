@@ -9,6 +9,9 @@ import time
 import tomllib
 import sqlite3
 import tempfile
+import json
+import queue
+import threading
 
 try:
     from gi.repository import Gio, GLib
@@ -63,14 +66,122 @@ def icon_hint(app, icon, hints):
         icon = desktop
     return icon
 
+def identity(value):
+    return clean(value.strip(), 80).lower().removesuffix(".desktop") if isinstance(value,str) else ""
+
 def app_key(app, hints):
     value = hints.get("desktop-entry", "")
     if not isinstance(value, str) or not value.strip():
         value = app or "Notification"
-    return clean(value.strip(), 80).lower().removesuffix(".desktop") or "notification"
+    return identity(value) or "notification"
 
 def state_dir():
     return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "hks-shell")
+
+def discover_apps():
+    """No executable is launched from a desktop file. Query only the XDG
+    application registry and Niri's read-only window IPC."""
+    installed = []
+    for app in Gio.AppInfo.get_all():
+        try:
+            if not app.should_show():
+                continue
+            key = identity(app.get_id())
+            if not key:
+                continue
+            name = clean(app.get_display_name() or key, 80)
+            icon = app.get_icon()
+            if isinstance(icon,Gio.ThemedIcon):
+                names = icon.get_names()
+                icon = names[0] if names else ""
+            elif isinstance(icon,Gio.FileIcon):
+                icon = icon.get_file().get_path() or ""
+            else:
+                icon = ""
+            # Wrapper executable names (flatpak, env, wine, etc.) must not
+            # join otherwise unrelated applications.
+            executable = os.path.basename(app.get_executable() or "")
+            aliases = [name]
+            if executable and executable.lower() not in ("flatpak","env","wine","wine64","sh","bash","python","python3","electron","java","steam","xdg-open"):
+                aliases.append(executable)
+            if isinstance(app,Gio.DesktopAppInfo):
+                aliases.append(app.get_startup_wm_class() or "")
+            installed.append((key,name,icon_hint(name,icon,{}),aliases))
+        except (AttributeError,TypeError,GLib.Error):
+            continue
+    running = []
+    if os.environ.get("NIRI_SOCKET"):
+        try:
+            result = subprocess.run(["niri","msg","--json","windows"],capture_output=True,text=True,timeout=2,check=True)
+            data = json.loads(result.stdout)
+            if isinstance(data,list):
+                running = [w.get("app_id") for w in data if isinstance(w,dict) and isinstance(w.get("app_id"),str)]
+        except (OSError,ValueError,subprocess.SubprocessError):
+            pass
+    return installed,running
+
+class Catalog:
+    """Explicit desktop IDs win. Resolve only unambiguous exact aliases,
+    never fuzzy substring matches. Keep legacy configured keys when possible."""
+    def __init__(self,installed=(),running=(),observed=()):
+        self.rows = {}
+        self.aliases = {}
+        self.reverse = {}
+        for key,name,icon,aliases in installed:
+            if key not in self.rows:
+                self.rows[key]=(name,icon)
+            for alias in (key,*aliases):
+                self.add_alias(alias,key)
+        for raw in running:
+            key=identity(raw)
+            if not key:
+                continue
+            canonical=self.resolve(key)
+            if canonical not in self.rows:
+                # Steam's window class uses the game's app ID.
+                name="Dota 2" if key=="steam_app_570" else clean(raw,80)
+                self.rows[canonical]=(name,icon_hint(name,key,{}))
+                self.add_alias(name,canonical)
+            self.add_alias(key,canonical)
+        for key,name,icon in observed:
+            canonical=self.resolve(key,name)
+            if canonical not in self.rows:
+                self.rows[canonical]=(name,icon)
+            elif not self.rows[canonical][1] and icon:
+                self.rows[canonical]=(self.rows[canonical][0],icon)
+            self.add_alias(key,canonical)
+            self.add_alias(name,canonical)
+
+    def add_alias(self,alias,key):
+        alias=identity(alias)
+        if alias:
+            self.aliases.setdefault(alias,set()).add(key)
+            self.reverse.setdefault(key,set()).add(alias)
+
+    def resolve(self,key,name=""):
+        key=identity(key) or "notification"
+        if key in self.rows:
+            return key
+        for value in (key,identity(name)):
+            candidates=self.aliases.get(value,set())
+            if len(candidates)==1:
+                return next(iter(candidates))
+        return key
+
+    def policy_key(self,key,configured):
+        key=self.resolve(key)
+        if key in configured:
+            return key
+        aliases=sorted(a for a in self.reverse.get(key,()) if a in configured and self.resolve(a)==key)
+        return aliases[0] if aliases else key
+
+    def entries(self,configured):
+        rows={self.policy_key(key,configured):(name,icon) for key,(name,icon) in self.rows.items()}
+        for key in configured:
+            canonical=self.resolve(key)
+            if canonical not in self.rows:
+                rows.setdefault(key,(key,""))
+        return sorted(((key,name,icon) for key,(name,icon) in rows.items()),key=lambda row:(row[1].casefold(),row[0]))
 
 class Store:
     """Only the bridge writes the private SQLite history and UI snapshot."""
@@ -87,7 +198,15 @@ class Store:
             CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, app TEXT, title TEXT, body TEXT, stamp INTEGER);
         """)
         self.db.commit()
+        self.installed=[]
+        self.running=[]
+        self.configured=set()
+        self.catalog=Catalog()
+        self.discovery=queue.Queue(maxsize=1)
+        self.discovering=False
+        self.next_discovery=0.0
         self.publish()
+        self.poll_catalog()
 
     def remember(self, key, item, save):
         stamp = int(time.time())
@@ -101,11 +220,41 @@ class Store:
                 self.db.execute("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 100)")
         self.publish()
 
+    def poll_catalog(self,configured=None):
+        changed=False
+        if configured is not None and configured!=self.configured:
+            self.configured=configured
+            changed=True
+        try:
+            result=self.discovery.get_nowait()
+            self.discovering=False
+            if result is not None and result!=(self.installed,self.running):
+                self.installed,self.running=result
+                changed=True
+        except queue.Empty:
+            pass
+        now=time.monotonic()
+        if not self.discovering and now>=self.next_discovery:
+            self.discovering=True
+            self.next_discovery=now+10
+            def scan():
+                try:
+                    result=discover_apps()
+                except Exception as e:
+                    print(f"hks-shell application discovery: {e}",file=sys.stderr)
+                    result=None
+                self.discovery.put(result)
+            threading.Thread(target=scan,daemon=True).start()
+        if changed:
+            self.publish()
+
     def publish(self):
+        observed=list(self.db.execute("SELECT key,name,icon FROM apps ORDER BY seen DESC,key"))
+        self.catalog=Catalog(self.installed,self.running,observed)
         fd,path = tempfile.mkstemp(prefix=".notification-index-",dir=self.root)
         try:
             with os.fdopen(fd,"w",encoding="utf-8") as f:
-                for key,name,icon in self.db.execute("SELECT key,name,icon FROM apps ORDER BY lower(name),key"):
+                for key,name,icon in self.catalog.entries(self.configured)[:4096]:
                     f.write("A\t"+"\t".join(map(enc,(key,name,icon)))+"\n")
                 for app,title,body,stamp in self.db.execute("SELECT app,title,body,stamp FROM history ORDER BY id DESC"):
                     when=time.strftime("%Y-%m-%d %H:%M",time.localtime(stamp))
@@ -164,7 +313,12 @@ class Server:
 
     def app_flag(self, key, field):
         apps=self.prefs.get("apps",{})
-        app=apps.get(key,{}) if isinstance(apps,dict) else {}
+        if not isinstance(apps,dict):
+            return True
+        store=getattr(self,"store",None)
+        if store:
+            key=store.catalog.policy_key(key,apps)
+        app=apps.get(key,{})
         return not isinstance(app,dict) or app.get(field,True) is not False
 
     def integer(self, key, default, low, high):
@@ -307,6 +461,8 @@ class Server:
         self.preferences()
         if self.store:
             try:
+                apps=self.prefs.get('apps',{})
+                self.store.poll_catalog(set(apps) if isinstance(apps,dict) else set())
                 self.store.poll()
             except (OSError,sqlite3.Error) as e:
                 print(f"hks-shell notification history: {e}",file=sys.stderr)
@@ -352,22 +508,28 @@ class Server:
                     self.next_id = (self.next_id % 4294967295) + 1
             self.preferences()
             key=app_key(app,hints)
+            if self.store:
+                # Preserve the raw notification identity in the persistent
+                # registry, but use a resolved key for live policy checks.
+                canonical=self.store.catalog.resolve(key,app)
+            else:
+                canonical=key
             urgency = hints.get("urgency", 1)
             duration = (0 if urgency == 2 else self.integer("duration",5,1,60)) if timeout < 0 else min(timeout / 1000, 3600)
             pairs = [(clean(k, 128), clean(v, 80)) for k, v in zip(actions[::2], actions[1::2])]
             # Default action lives on the body; up to three explicit buttons.
             explicit = [(k, v) for k, v in pairs if k != "default"][:3]
-            item = dict(key=key,app=clean(app or "Notification", 80),
+            item = dict(key=canonical,app=clean(app or "Notification", 80),
                 icon=icon_hint(app, icon, hints), title=clean(title, 240), body=body_text(body),
                 default=any(k == "default" for k, _ in pairs), actions=explicit,
                 resident=bool(hints.get("resident", False)), timeout=duration, deadline=None,
                 shown=False, silent=bool(hints.get('suppress-sound', False)))
             if self.store:
                 try:
-                    self.store.remember(key,item,self.allowed(key) and self.flag("history") and self.app_flag(key,"history") and not hints.get("transient",False))
+                    self.store.remember(key,item,self.allowed(canonical) and self.flag("history") and self.app_flag(canonical,"history") and not hints.get("transient",False))
                 except (OSError,sqlite3.Error) as e:
                     print(f"hks-shell notification history: {e}",file=sys.stderr)
-            if self.banners(key):
+            if self.banners(canonical):
                 self.put_banner(ident,item)
             else:
                 self.items.pop(ident,None)

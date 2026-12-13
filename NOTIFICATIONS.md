@@ -47,8 +47,10 @@ user compositor configuration.
 
 Global settings include banner position, default timeout (only when the app
 requests the server default), maximum visible banners, sound, text previews,
-Do Not Disturb, history and reduced motion. Per-app policies apply to observed
-application identities (desktop-entry where supplied, otherwise app name).
+Do Not Disturb, history and reduced motion. Per-app policies apply to a merged catalog of visible XDG desktop entries,
+Niri windows, previously observed notifications and configured applications.
+Desktop IDs and unambiguous exact aliases connect the catalog to D-Bus senders;
+existing legacy policy keys are retained when possible.
 Do Not Disturb and disabled banners suppress popups but can retain history;
 disabled applications do not retain message history. Transient notifications
 are not stored. History is local, unencrypted, limited to 100 entries; the
@@ -71,3 +73,10 @@ history policy. There is no hidden banner backlog; evicted banners do not return
 Top-corner stacks grow downward; bottom-corner stacks grow upward. Entrance,
 exit and reflow motion are mirrored vertically for bottom anchors. Blur and
 pointer hit regions follow the same animated card geometry.
+
+Applications has its own search field. The daemon refreshes its catalog in a
+background worker every 10 seconds, with a bounded Niri IPC query. It does not
+read window titles into the catalog or enumerate uninstalled Steam games.
+Installed and running entries do not consume the 128-entry observed-app history
+limit. Settings controls only notifications received through the standard D-Bus
+interface, not in-game or app-internal popups.

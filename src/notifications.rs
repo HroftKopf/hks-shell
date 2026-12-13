@@ -350,7 +350,7 @@ impl HistoryIndex{
         let stamp=std::fs::metadata(&path).ok().and_then(|m|m.modified().ok());
         if !force&&stamp==self.stamp{return false;}
         let Ok(text)=std::fs::read_to_string(path)else{return false;};
-        if text.len()>2_000_000{return false;}
+        if text.len()>8_000_000{return false;}
         let (apps,history)=parse_index(&text);self.apps=apps;self.history=history;self.stamp=stamp;true
     }
     pub fn clear(&self)->Result<(),String>{
@@ -366,7 +366,7 @@ fn parse_index(text:&str)->(Vec<KnownApp>,Vec<HistoryItem>){
     for row in text.lines(){
         let mut f=row.split('\t');
         match f.next(){
-            Some("A") if apps.len()<128=>{if let (Some(key),Some(name),Some(icon))=(f.next().and_then(unhex),f.next().and_then(unhex),f.next().and_then(unhex)){apps.push(KnownApp{key,name,icon});}}
+            Some("A") if apps.len()<4096=>{if let (Some(key),Some(name),Some(icon))=(f.next().and_then(unhex),f.next().and_then(unhex),f.next().and_then(unhex)){apps.push(KnownApp{key,name,icon});}}
             Some("H") if history.len()<100=>{if let (Some(app),Some(title),Some(body),Some(when))=(f.next().and_then(unhex),f.next().and_then(unhex),f.next().and_then(unhex),f.next().and_then(unhex)){history.push(HistoryItem{app,title,body,when});}}
             _=>{}
         }
