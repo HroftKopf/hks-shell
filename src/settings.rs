@@ -38,7 +38,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperRefresh,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const ALERT_ITEMS:[(&str,&str);4]=[("default","Default"),("glass","Glass"),("pop","Pop"),("none","None")];
@@ -131,12 +131,17 @@ fn group_rect(content:Rect,top:f32,count:usize)->Rect{
     let width=(w-32.0).min(MAX_GROUP_WIDTH);
     Rect([x+(w-width)*0.5,y+top+23.0,width,ROW_H*count as f32])
 }
-fn wallpaper_refresh(c:Rect)->Rect{let [x,y,w,_]=group_rect(c,59.0,1).0;Rect([x+w-76.0,y+52.0,76.0,28.0])}
-fn wallpaper_view(c:Rect)->Rect{let [x,y,w,_]=group_rect(c,59.0,1).0;let top=y+84.0;Rect([x,top,w,(c.0[1]+c.0[3]-top-35.0).max(0.0)])}
-fn wallpaper_limit(c:Rect,n:usize)->f32{(n as f32*40.0-wallpaper_view(c).0[3]).max(0.0)}
+fn wallpaper_header(c:Rect)->Rect{let [x,y,w,_]=group_rect(c,59.0,1).0;Rect([x,y-14.0,w,124.0])}
+fn wallpaper_add(c:Rect)->Rect{let [x,y,w,_]=wallpaper_header(c).0;Rect([x+w-108.0,y+82.0,108.0,28.0])}
+fn wallpaper_spaces(c:Rect)->Rect{let [x,y,w,h]=wallpaper_header(c).0;Rect([x,y+h+8.0,w,36.0])}
+fn wallpaper_view(c:Rect)->Rect{let [x,y,w,h]=wallpaper_spaces(c).0;let top=y+h+65.0;Rect([x,top,w,(c.0[1]+c.0[3]-top-35.0).max(0.0)])}
+fn wallpaper_cols(c:Rect)->usize{((wallpaper_view(c).0[2]+10.0)/130.0).floor().clamp(2.0,4.0) as usize}
+fn wallpaper_card(c:Rect)->[f32;2]{let w=(wallpaper_view(c).0[2]-10.0*(wallpaper_cols(c)-1) as f32)/wallpaper_cols(c) as f32;[w,w*9.0/16.0+25.0]}
+fn wallpaper_limit(c:Rect,n:usize)->f32{let rows=n.div_ceil(wallpaper_cols(c));(rows as f32*(wallpaper_card(c)[1]+10.0)-wallpaper_view(c).0[3]).max(0.0)}
 fn wallpaper_rows(c:Rect,n:usize,scroll:f32)->Vec<(usize,Rect)>{
-    let view=wallpaper_view(c);let [x,y,w,_]=view.0;let scroll=scroll.clamp(0.0,wallpaper_limit(c,n));
-    (0..n).filter_map(|i|{let r=Rect([x,y+i as f32*40.0-scroll,w,36.0]);r.intersect(view).map(|_|(i,r))}).collect()
+    let view=wallpaper_view(c);let [x,y,_,_]=view.0;let scroll=scroll.clamp(0.0,wallpaper_limit(c,n));
+    let cols=wallpaper_cols(c);let [w,h]=wallpaper_card(c);
+    (0..n).filter_map(|i|{let r=Rect([x+(i%cols) as f32*(w+10.0),y+(i/cols) as f32*(h+10.0)-scroll,w,h]);r.intersect(view).map(|_|(i,r))}).collect()
 }
 fn config_rect(content:Rect)->Rect{
     group_rect(content,167.0,1)
@@ -172,7 +177,7 @@ impl Settings {
     fn can_back(&self)->bool{self.history_index>0}
     fn can_forward(&self)->bool{self.history_index+1<self.history.len()}
     fn active_hit(&self,size:[u32;2],p:[f64;2])->Option<Hit>{
-        if self.page==Page::Wallpaper{if let Some(l)=layout(size){let p=design_point(p);if !self.wallpaper.busy()&&contains(wallpaper_refresh(l.content),p){return Some(Hit::WallpaperRefresh);}if !self.wallpaper.busy()&&contains(wallpaper_view(l.content),p){if let Some((i,_))=wallpaper_rows(l.content,self.wallpaper.files.len(),self.wallpaper_scroll).into_iter().find(|(_,r)|contains(*r,p)){return Some(Hit::WallpaperFile(i));}}}}
+        if self.page==Page::Wallpaper{if let Some(l)=layout(size){let p=design_point(p);if !self.wallpaper.busy()&&contains(wallpaper_add(l.content),p){return Some(Hit::WallpaperAdd);}if !self.wallpaper.busy()&&contains(wallpaper_view(l.content),p){if let Some((i,_))=wallpaper_rows(l.content,self.wallpaper.files.len(),self.wallpaper_scroll).into_iter().find(|(_,r)|contains(*r,p)){return Some(Hit::WallpaperFile(i));}}}}
         if self.page==Page::Sound{if let Some(l)=layout(size){if let Some(h)=self.sound_hit(sound_content(l.content),sound_point(p)){return Some(Hit::Audio(h));}}}
         hit(size,self.page,design_point(p),self.sidebar_scroll,&self.query).filter(|h|match h{Hit::Back=>self.can_back(),Hit::Forward=>self.can_forward(),Hit::PositionDown=>self.config.position_percent()>20,Hit::PositionUp=>self.config.position_percent()<60,_=>true})
     }
@@ -295,7 +300,7 @@ impl Settings {
             Some(Hit::ReduceTransparency)=>self.toggle_transparency(),
             Some(Hit::Audio(h))=>self.sound_activate(size,p,h),
             Some(Hit::WallpaperFile(i))=>self.wallpaper.select(i),
-            Some(Hit::WallpaperRefresh)=>self.wallpaper.refresh(),
+            Some(Hit::WallpaperAdd)=>self.wallpaper.add_photo(),
             None=>{}
         }
         self.pointer(size,Some(p));
@@ -326,24 +331,41 @@ impl Settings {
 
     pub fn poll_wallpaper(&mut self)->bool{self.wallpaper.poll()}
     fn wallpaper_scene(&self,root:&mut LayerNode,c:Rect){
-        let [x,y,w,_]=group_rect(c,59.0,1).0;
-        let current=self.wallpaper.current.as_ref().and_then(|p|p.file_name()).map(|s|s.to_string_lossy()).unwrap_or_default();
-        add_group(root,c,59.0,"Current wallpaper",&[("Image",if current.is_empty(){"Unavailable"}else{current.as_ref()})],false,false);
-        add_sound_button(root,wallpaper_refresh(c),"Refresh",!self.wallpaper.busy(),self.hover==Some(Hit::WallpaperRefresh));
-        root.children.push(row_label([x+4.0,y+54.0,w-90.0,24.0],"Local wallpapers",13.0,FG,1));
+        let [x,y,w,_]=wallpaper_header(c).0;
+        let current=self.wallpaper.current.as_ref();
+        let name=current.and_then(|p|p.file_name()).map(|s|s.to_string_lossy()).unwrap_or_default();
+        let pw=(w*0.43).min(208.0);let ph=pw*9.0/16.0;
+        let preview=Rect([x,y,pw,ph]);
+        wallpaper_photo(root,preview,current.and_then(|p|self.wallpaper.preview(p)),false);
+        let tx=x+pw+15.0;let tw=(x+w-tx).max(1.0);
+        root.children.push(row_label([tx,y,tw,25.0],if name.is_empty(){"No wallpaper"}else{name.as_ref()},15.0,FG,1));
+        root.children.push(row_label([tx,y+27.0,tw,22.0],"Current wallpaper",12.0,SECONDARY,1));
+        let mode=match self.wallpaper.mode.as_str(){"fill"=>"Fill","fit"=>"Fit","stretch"=>"Stretch","center"=>"Center","tile"=>"Tile",_=>"Unknown"};
+        root.children.push(row_label([tx,y+51.0,tw,24.0],mode,12.0,SECONDARY,1));
+        add_sound_button(root,wallpaper_add(c),"Add Photo…",!self.wallpaper.busy(),self.hover==Some(Hit::WallpaperAdd));
+        let spaces=wallpaper_spaces(c);let [sx,sy,sw,sh]=spaces.0;
+        root.children.push(LayerNode{panel:Some(plate(spaces,7.0,GROUP_FILL)),..Default::default()});
+        root.children.push(row_label([sx+10.0,sy,sw-66.0,sh],"Show on all Spaces",14.0,FG,1));
+        // swaybg is a global background layer shared by all workspaces.
+        add_toggle(root,toggle_rect(spaces),true,false);
+        let bw1=116.0;let bw2=150.0;
+        add_sound_button(root,Rect([sx+sw-bw1-bw2-8.0,sy+sh+8.0,bw1,27.0]),"Screen Saver…",false,false);
+        add_sound_button(root,Rect([sx+sw-bw2,sy+sh+8.0,bw2,27.0]),"Clock Appearance…",false,false);
+        root.children.push(LayerNode{panel:Some(plate(Rect([sx,sy+sh+44.0,sw,1.0]),0.5,[0.28,0.34,0.39,0.12])),..Default::default()});
+        root.children.push(row_label([sx,sy+sh+46.0,sw,19.0],"History",14.0,FG,1));
         let view=wallpaper_view(c);let mut list=LayerNode{clip:Some(view),..Default::default()};
+        if self.wallpaper.files.is_empty()&&!self.wallpaper.busy(){list.children.push(row_label([view.0[0],view.0[1],view.0[2],30.0],"No recent wallpapers",13.0,SECONDARY,1));}
         for (i,r) in wallpaper_rows(c,self.wallpaper.files.len(),self.wallpaper_scroll){
-            let path=&self.wallpaper.files[i];let selected=self.wallpaper.current.as_ref()==Some(path);
-            let fill=if selected{[0.87,0.88,0.90,1.0]}else if self.hover==Some(Hit::WallpaperFile(i)){[0.92,0.92,0.93,1.0]}else{GROUP_FILL};
-            list.children.push(LayerNode{panel:Some(plate(r,6.0,fill)),..Default::default()});
+            let path=&self.wallpaper.files[i];let selected=current==Some(path);
             let [rx,ry,rw,rh]=r.0;
-            list.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-wallpaper".into(),rect:Rect([rx+8.0,ry+(rh-22.0)*0.5,22.0,22.0]),opacity:1.0}),..Default::default()});
+            let photo=Rect([rx,ry,rw,rh-25.0]);
+            wallpaper_photo(&mut list,photo,self.wallpaper.preview(path),selected);
             let title=path.file_name().unwrap_or_default().to_string_lossy();
-            list.children.push(row_label([rx+38.0,ry,rw-76.0,rh],title.as_ref(),13.0,FG,1));
-            if selected{list.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-checkmark".into(),rect:Rect([rx+rw-26.0,ry+(rh-16.0)*0.5,16.0,16.0]),opacity:1.0}),..Default::default()});}
+            list.children.push(row_label([rx+2.0,ry+rh-23.0,rw-4.0,22.0],title.as_ref(),12.0,if selected{ACCENT_TEXT}else{FG},2));
         }
         root.children.push(list);
-        if let Some(status)=&self.wallpaper.status{root.children.push(row_label([x+4.0,view.0[1]+view.0[3]+3.0,w-8.0,28.0],status,12.0,SECONDARY,1));}
+        let status=self.wallpaper.status.as_deref().unwrap_or("All workspaces share one wallpaper in Niri.");
+        root.children.push(row_label([x+4.0,view.0[1]+view.0[3]+3.0,w-8.0,28.0],status,11.0,SECONDARY,1));
     }
     pub fn scene(&self,size:[u32;2])->LayerNode{
         let Some(l)=layout(size) else{return LayerNode::default();};
@@ -485,6 +507,21 @@ impl Settings {
 }
 /// One rounded group, not one card per setting. The value column stays
 /// independent of label width and the separators share the group's inset.
+fn wallpaper_photo(root:&mut LayerNode,r:Rect,path:Option<&std::path::Path>,selected:bool){
+    let [x,y,w,h]=r.0;
+    let mut bg=plate(r,7.0,[0.89,0.89,0.91,1.0]);bg.transition=0.0;
+    let mut photo=LayerNode{panel:Some(bg),mask_to_panel:true,..Default::default()};
+    if let Some(path)=path.and_then(|p|p.to_str()){
+        photo.children.push(LayerNode{icon:Some(SceneIcon{name:path.into(),rect:r,opacity:1.0}),..Default::default()});
+    }else{
+        photo.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-wallpaper".into(),rect:Rect([x+(w-28.0)*0.5,y+(h-28.0)*0.5,28.0,28.0]),opacity:0.6}),..Default::default()});
+    }
+    root.children.push(photo);
+    if selected{
+        let mut outline=plate(r,7.0,[0.0;4]);outline.transition=0.0;outline.outline=ACCENT;outline.outline_width=2.0;
+        root.children.push(LayerNode{panel:Some(outline),..Default::default()});
+    }
+}
 fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&str)],action:bool,hover:bool){
     let [_,y,_,_]=content.0;
     let rect=group_rect(content,top,rows.len());

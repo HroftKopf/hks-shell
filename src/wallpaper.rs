@@ -47,23 +47,78 @@ fn replace(text:&str,e:&Entry,path:&Path)->Result<String,String>{
     }
     Ok(output)
 }
-fn scan(root:&Path,depth:u8,files:&mut Vec<PathBuf>,budget:&mut usize){
-    if depth>5||*budget==0{return;}
-    let Ok(items)=fs::read_dir(root)else{return;};
-    for item in items.flatten(){
-        if *budget==0{return;} *budget-=1;
-        let Ok(kind)=item.file_type()else{continue;};
-        let path=item.path();
-        if kind.is_dir(){scan(&path,depth+1,files,budget);}
-        else if kind.is_file()&&image_path(&path)&&valid_path(&path){files.push(path);}
-    }
+const HISTORY_LIMIT:usize=24;
+fn history_path()->Result<PathBuf,String>{
+    crate::config::path().and_then(|p|p.parent().map(|d|d.join("wallpaper-history.txt"))).ok_or("History path unavailable".into())
 }
-fn load()->Result<(PathBuf,Vec<PathBuf>),String>{
+fn recent(current:&Path)->Vec<PathBuf>{
+    let mut files=vec![current.to_path_buf()];
+    if let Ok(path)=history_path(){if let Ok(text)=fs::read_to_string(path){
+        for line in text.lines(){
+            let p=PathBuf::from(line);
+            if valid_path(&p)&&p.is_file()&&!files.contains(&p){files.push(p);}
+            if files.len()>=HISTORY_LIMIT{break;}
+        }
+    }}
+    files
+}
+fn save_history(current:&Path,previous:Option<&Path>)->Result<(),String>{
+    let mut files=recent(current);
+    if let Some(p)=previous.filter(|p|*p!=current&&p.is_file()){
+        files.retain(|f|f!=p);files.insert(1,p.to_path_buf());
+    }
+    files.truncate(HISTORY_LIMIT);
+    let path=history_path()?;let dir=path.parent().ok_or("Missing history directory")?;
+    fs::create_dir_all(dir).map_err(|e|e.to_string())?;
+    let tmp=dir.join(format!(".wallpaper-history-{}.tmp",std::process::id()));
+    let mut f=fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
+    let result=(||->std::io::Result<()>{
+        for p in files{writeln!(f,"{}",p.display())?;}
+        f.sync_all()?;fs::rename(&tmp,&path)
+    })();
+    let _=fs::remove_file(&tmp);result.map_err(|e|e.to_string())
+}
+fn thumb(path:&Path)->Option<PathBuf>{
+    use std::hash::{Hash,Hasher};
+    let meta=fs::metadata(path).ok()?;
+    let mut hash=std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hash);meta.len().hash(&mut hash);meta.modified().ok()?.hash(&mut hash);
+    let cache=std::env::var_os("XDG_CACHE_HOME").filter(|p|!p.is_empty()).map(PathBuf::from)
+        .or_else(||std::env::var_os("HOME").map(PathBuf::from).map(|p|p.join(".cache")))?.join("hks-shell/wallpapers");
+    fs::create_dir_all(&cache).ok()?;
+    let dest=cache.join(format!("{:016x}-v1.png",hash.finish()));
+    if dest.is_file(){return Some(dest);}
+    let mut reader=image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits=image::Limits::default();limits.max_image_width=Some(16384);limits.max_image_height=Some(16384);limits.max_alloc=Some(256*1024*1024);
+    reader.limits(limits);
+    let img=reader.decode().ok()?.thumbnail(384,216);
+    let temp=cache.join(format!(".{:016x}-{}.png",hash.finish(),std::process::id()));
+    if img.save_with_format(&temp,image::ImageFormat::Png).is_err(){let _=fs::remove_file(&temp);return None;}
+    if fs::rename(&temp,&dest).is_err(){let _=fs::remove_file(&temp);return None;}
+    Some(dest)
+}
+#[derive(Default)]
+struct View{current:Option<PathBuf>,mode:String,files:Vec<PathBuf>,previews:std::collections::HashMap<PathBuf,PathBuf>}
+fn load()->Result<View,String>{
     let text=fs::read_to_string(config_path()?).map_err(|e|e.to_string())?;
-    let e=entry(&text)?;let mut files=Vec::new();let mut budget=4096;
-    if let Some(home)=std::env::var_os("HOME"){scan(&PathBuf::from(home).join(".config/wallpapers"),0,&mut files,&mut budget);}
-    if let Some(parent)=e.path.parent(){scan(parent,0,&mut files,&mut budget);}
-    files.push(e.path.clone());files.sort();files.dedup();Ok((e.path,files))
+    let e=entry(&text)?;let files=recent(&e.path);
+    let previews=files.iter().filter_map(|p|thumb(p).map(|t|(p.clone(),t))).collect();
+    Ok(View{current:Some(e.path),mode:e.mode,files,previews})
+}
+fn pick_photo()->Result<Option<PathBuf>,String>{
+    let mut command=Command::new("zenity");
+    command.args(["--file-selection","--title=Add Photo","--file-filter=Images | *.png *.jpg *.jpeg *.webp *.bmp *.PNG *.JPG *.JPEG *.WEBP *.BMP"]);
+    let result=match command.output(){
+        Ok(o)=>o,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Command::new("kdialog").args(["--getopenfilename",".","*.png *.jpg *.jpeg *.webp *.bmp|Images","--title","Add Photo"]).output().map_err(|_|"Install zenity or kdialog to select photos.".to_owned())?,
+        Err(e)=>return Err(e.to_string()),
+    };
+    if result.status.code()==Some(1){return Ok(None);}
+    if !result.status.success(){return Err("Photo chooser could not open.".into());}
+    let path=String::from_utf8(result.stdout).map_err(|_|"Invalid filename encoding")?;
+    let path=PathBuf::from(path.trim_end_matches(['\r','\n']));
+    if !valid_path(&path)||!path.is_file()||!image_path(&path){return Err("Choose a supported local image.".into());}
+    Ok(Some(path))
 }
 // Never kill all swaybg processes: match the previous invocation and session.
 fn matching_processes(e:&Entry)->Vec<u32>{
@@ -121,25 +176,58 @@ fn apply(path:&Path)->Result<String,String>{
 }
 #[derive(Default)]
 pub struct Wallpaper{
-    pub current:Option<PathBuf>,pub files:Vec<PathBuf>,pub status:Option<String>,
-    task:Option<Receiver<Result<String,String>>>,
+    pub current:Option<PathBuf>,pub mode:String,pub files:Vec<PathBuf>,pub status:Option<String>,
+    previews:std::collections::HashMap<PathBuf,PathBuf>,
+    task:Option<Receiver<(Result<View,String>,Option<String>)>>,
 }
 impl Wallpaper{
+    fn start(&mut self,job:impl FnOnce()->(Result<View,String>,Option<String>)+Send+'static){
+        if self.busy(){return;}
+        let (tx,rx)=mpsc::channel();self.task=Some(rx);
+        std::thread::spawn(move||{let _=tx.send(job());});
+    }
     pub fn refresh(&mut self){
         if self.busy(){return;}
-        match load(){Ok((current,files))=>{self.current=Some(current);self.files=files;self.status=None;},Err(e)=>{self.current=None;self.files.clear();self.status=Some(e);}}
+        self.status=Some("Loading wallpapers…".into());self.start(||(load(),None));
     }
     pub fn busy(&self)->bool{self.task.is_some()}
+    pub fn preview(&self,p:&Path)->Option<&Path>{self.previews.get(p).map(PathBuf::as_path)}
+    fn apply_job(path:PathBuf,previous:Option<PathBuf>)->(Result<View,String>,Option<String>){
+        let result=path.canonicalize().map_err(|e|e.to_string()).and_then(|p|{
+            // A thumbnail decode also validates the image before changing Niri.
+            if thumb(&p).is_none(){return Err("Cannot decode this image.".into());}
+            let status=apply(&p)?;
+            match save_history(&p,previous.as_deref()){
+                Ok(())=>Ok(status),Err(e)=>Ok(format!("{status} History not saved: {e}")),
+            }
+        });
+        (load(),Some(match result{Ok(s)|Err(s)=>s}))
+    }
+    pub fn add_photo(&mut self){
+        if self.busy(){return;}
+        let previous=self.current.clone();self.status=Some("Choose a photo…".into());
+        self.start(move||match pick_photo(){
+            Ok(Some(p))=>Self::apply_job(p,previous),Ok(None)=>(load(),None),Err(e)=>(load(),Some(e)),
+        });
+    }
     pub fn select(&mut self,index:usize){
         if self.busy(){return;}
         let Some(path)=self.files.get(index).cloned()else{return;};
-        let (tx,rx)=mpsc::channel();self.task=Some(rx);self.status=Some("Applying wallpaper…".into());
-        std::thread::spawn(move||{let _=tx.send(apply(&path));});
+        let previous=self.current.clone();self.status=Some("Applying wallpaper…".into());
+        self.start(move||Self::apply_job(path,previous));
     }
     pub fn poll(&mut self)->bool{
         let Some(rx)=self.task.as_ref()else{return false;};
-        let result=match rx.try_recv(){Ok(r)=>r,Err(mpsc::TryRecvError::Empty)=>return false,Err(mpsc::TryRecvError::Disconnected)=>Err("Wallpaper worker stopped.".into())};
-        self.task=None;self.refresh();self.status=Some(match result{Ok(s)|Err(s)=>s});true
+        let (result,status)=match rx.try_recv(){
+            Ok(r)=>r,Err(mpsc::TryRecvError::Empty)=>return false,
+            Err(mpsc::TryRecvError::Disconnected)=>(Err("Wallpaper worker stopped.".into()),None),
+        };
+        self.task=None;
+        match result{
+            Ok(v)=>{self.current=v.current;self.mode=v.mode;self.files=v.files;self.previews=v.previews;self.status=status;}
+            Err(e)=>{self.current=None;self.mode.clear();self.files.clear();self.previews.clear();self.status=Some(status.unwrap_or(e));}
+        }
+        true
     }
 }
 #[cfg(test)]
