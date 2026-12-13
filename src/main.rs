@@ -64,7 +64,7 @@ fn main() {
             if !start_hidden {
                 ipc::send_toggle();
             }else{
-                eprintln!("hks-shell: daemon already running; new binary was not started");
+                eprintln!("hks-shell: daemon already running; new binary was not started. Stop the old daemon after installing an update.");
             }
             return;
         }
@@ -74,7 +74,7 @@ fn main() {
         }
     };
 
-    eprintln!("hks-shell: material-scroll-v3 (uniform glass, pinned scroll end)");
+    eprintln!("hks-shell: appearance-sync-v3 (live config, atomic replacement tracking)");
     let connection =
         Connection::connect_to_env().expect("failed to connect to the Wayland compositor");
 

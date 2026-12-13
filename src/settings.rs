@@ -476,6 +476,7 @@ impl Settings {
         self.notification_scroll=0.0;self.notification_tab=0;self.notification_app=None;self.notification_tab_visual=0.0;self.notification_tab_motion=None;self.notification_menu=Default::default();self.notification_app_motion.clear();self.notification_query.clear();self.notification_search_focused=false;
         if page==Page::Notifications{self.notification_index.refresh(true);}
         if page==Page::Wallpaper{self.wallpaper.refresh();self.wallpaper_scroll=0.0;}
+        if page==Page::Appearance{self.wallpaper.refresh();}
         if page==Page::Sound{if self.audio.is_none(){self.audio=Some(crate::audio::Audio::new());}}
         else if let Some(audio)=self.audio.as_mut(){if audio.measuring{audio.stop_meter();}}
         self.sound_scroll=0.0;self.sound_input=false;self.tab_visual=0.0;self.tab_motion=None;self.expanded_apps.clear();self.mixer_motion.clear();self.sound_drag=None;self.alert_animation=Default::default();self.last_level=0;self.peak_level=0;self.peak_until=None;self.drag_device=None;self.drag_sent=None;self.toggle_visual=None;self.sound_tick=None;
@@ -2155,7 +2156,8 @@ fn glass_control(rect:Rect,focused:bool,level:u32)->[LayerNode;2]{
     let mut shadow=control_shadow(rect,radius);if let Some(p)=shadow.panel.as_mut(){p.fill[3]=0.022;}
     [shadow,LayerNode{panel:Some(glass),..Default::default()}]
 }
-// Clip the single scrolling layer to the search opening above the list.
+// Clip the single scrolling layer to the upper half of the search opening
+// extruded downward: no lower arc and no discontinuity under the capsule.
 fn sidebar_search_view(rect:Rect,clip:Rect,categories:LayerNode)->LayerNode{
     let mut mask=plate(rect,rect.0[3]*0.5,[0.0;4]);
     mask.transition=0.0;

@@ -74,8 +74,28 @@ fn caret_alpha(elapsed: Duration) -> f32 {
 }
 
 
-fn file_mtime(path: PathBuf) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+// Settings commits by atomically replacing config.toml. Include inode and
+// ctime so even equal-mtime replacements cannot go unnoticed.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct ConfigStamp {
+    device:u64,inode:u64,len:u64,modified:Option<SystemTime>,ctime:i64,ctime_nsec:i64,
+}
+fn config_stamp(path:&std::path::Path)->Option<ConfigStamp>{
+    use std::os::unix::fs::MetadataExt;
+    let m=std::fs::metadata(path).ok()?;
+    Some(ConfigStamp{device:m.dev(),inode:m.ino(),len:m.len(),modified:m.modified().ok(),ctime:m.ctime(),ctime_nsec:m.ctime_nsec()})
+}
+#[cfg(test)]
+#[test]
+fn config_stamp_detects_atomic_replacement(){
+    let path=std::env::temp_dir().join(format!("hks-shell-config-stamp-{}",std::process::id()));
+    let replacement=path.with_extension("new");
+    std::fs::write(&path,"theme = \"light\"").unwrap();
+    let before=config_stamp(&path).unwrap();
+    std::fs::write(&replacement,"theme = \"dark \"").unwrap();
+    std::fs::rename(&replacement,&path).unwrap();
+    assert_ne!(config_stamp(&path),Some(before));
+    std::fs::remove_file(path).unwrap();
 }
 
 /// Evaluate a CSS cubic-bezier(x1,y1,x2,y2) easing at time `t` in 0..1.
@@ -249,9 +269,9 @@ pub struct App {
     surface_width: i32,
     /// Vertical placement: 0.0 = top, 0.5 = centered.
     vertical_anchor: f32,
-    /// Config file path + last-seen mtime, for live-reload polling.
+    /// Config file identity for live reload, including atomic replacements.
     config_path: Option<PathBuf>,
-    config_mtime: Option<SystemTime>,
+    config_stamp: Option<ConfigStamp>,
 
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -430,7 +450,7 @@ impl App {
             surface_width: config.launcher_width(),
             vertical_anchor: config.vertical_anchor(),
             config_path: config_path.clone(),
-            config_mtime: config_path.and_then(file_mtime),
+            config_stamp: config_path.as_deref().and_then(config_stamp),
             pointer: None,
             keyboard: None,
             cursor_shape_manager,
@@ -526,22 +546,22 @@ impl App {
         self.running
     }
 
-    /// Re-read the config if the file's mtime changed. Glass appearance applies
-    /// live to a shown surface; width/anchor take effect on the next show.
+    /// Reload on atomic replacement and on normal edits. Also refresh
+    /// unconditionally on each opening, before reattaching a parked GPU.
     pub fn reload_config_if_changed(&mut self) {
-        let Some(path) = self.config_path.clone() else {
-            return;
-        };
-        let mtime = file_mtime(path);
-        if mtime == self.config_mtime {
-            return;
-        }
-        self.config_mtime = mtime;
-
+        let stamp=self.config_path.as_deref().and_then(config_stamp);
+        if stamp!=self.config_stamp{self.reload_config_now();}
+    }
+    fn reload_config_now(&mut self){
+        self.config_stamp=self.config_path.as_deref().and_then(config_stamp);
         let config = Config::load();
         self.glass_params = config.glass_params();
         self.surface_width = config.launcher_width();
         self.vertical_anchor = config.vertical_anchor();
+        if std::env::var_os("HKS_APPEARANCE_DEBUG").is_some(){
+            eprintln!("[appearance] config={:?} theme={} glass_level={:?} alpha={:.3} tint={:?} reduce_transparency={}",
+                self.config_path,config.theme.key(),config.glass.liquid_glass_level,self.glass_params.base_alpha,self.glass_params.tint_rgb,config.glass.reduce_transparency);
+        }
 
         let glass_params = self.glass_params;
         if let Some(ui) = self.ui.as_mut()
@@ -556,6 +576,7 @@ impl App {
     /// The renderer is created on the first configure.
     pub fn show(&mut self, queue_handle: &QueueHandle<Self>) {
         if self.window_phase!=WindowPhase::Hidden || self.ui.is_some() {return;}
+        self.reload_config_now();
         self.window_phase=WindowPhase::Opening;
         let sound=crate::config::Config::load().sound;
         if sound.interface_sounds{crate::audio::play(&sound);}

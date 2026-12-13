@@ -47,11 +47,14 @@ fn sd_continuous_panel(p: vec2<f32>) -> f32 {
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let logical = frag.xy / u.raster.xy;
-    let d = sd_continuous_panel(logical-u.rect.xy-u.rect.zw*0.5);
+    // For the scroll opening, extrude the upper half of the capsule
+    // down through the entire viewport. Never evaluate its lower arc:
+    // that arc used to cut the moving icon before it reached the glass.
+    let center = u.rect.xy+u.rect.zw*0.5;
+    let mask_pos = vec2<f32>(logical.x,select(logical.y,min(logical.y,center.y),u.style.z>1.5));
+    let d = sd_continuous_panel(mask_pos-center);
     let aa = max(0.5*length(vec2<f32>(dpdx(d),dpdy(d))),0.0001);
-    var mask = select(1.0,1.0-smoothstep(-aa,aa,d),u.style.z>0.5);
-    // The search opening joins the full viewport directly below it.
-    if u.style.z>1.5 && logical.y>=u.rect.y+u.rect.w {mask=1.0;}
+    let mask = select(1.0,1.0-smoothstep(-aa,aa,d),u.style.z>0.5);
     let inside=all(logical>=u.clip.xy) && all(logical<u.clip.xy+u.clip.zw);
     if (!inside) {return vec4<f32>(0.0);}
     var rgba=textureLoad(source,vec2<i32>(frag.xy),0);
