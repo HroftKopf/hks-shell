@@ -200,7 +200,8 @@ impl Config {
             else if density>=1.0{0.94}else{0.46+0.48*density};
         params.highlight_strength=0.22-0.14*density;
         if self.glass.liquid_glass_enabled {
-            params.base_alpha=0.20+0.40*density;
+            // Keep text readable over detailed backgrounds even with light blur.
+            params.base_alpha=0.42+0.36*density;
             params.highlight_strength=0.26-0.12*density;
         }
         if let Some(value)=self.glass.launcher_opacity{params.base_alpha=value.clamp(35,100) as f32/100.0;}

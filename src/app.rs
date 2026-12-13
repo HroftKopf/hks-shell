@@ -266,7 +266,6 @@ pub struct App {
 
     // Loaded from config at startup.
     glass_params: GlassParams,
-    liquid_glass: bool,
     surface_width: i32,
     /// Vertical placement: 0.0 = top, 0.5 = centered.
     vertical_anchor: f32,
@@ -448,7 +447,6 @@ impl App {
             first_configure_seen: false,
             icon_cache,
             glass_params: config.glass_params(),
-            liquid_glass: config.glass.liquid_glass_enabled,
             surface_width: config.launcher_width(),
             vertical_anchor: config.vertical_anchor(),
             config_path: config_path.clone(),
@@ -558,11 +556,6 @@ impl App {
         self.config_stamp=self.config_path.as_deref().and_then(config_stamp);
         let config = Config::load();
         self.glass_params = config.glass_params();
-        let liquid=config.glass.liquid_glass_enabled;
-        if self.liquid_glass!=liquid{
-            self.liquid_glass=liquid;
-            if let Some(ui)=self.ui.as_mut(){ui.blur_key=None;ui.blur_rects.clear();}
-        }
         self.surface_width = config.launcher_width();
         self.vertical_anchor = config.vertical_anchor();
         if std::env::var_os("HKS_APPEARANCE_DEBUG").is_some(){
@@ -2119,13 +2112,9 @@ impl App {
                     if rects != ui.blur_rects {
                         let region = self.compositor.create_region(qh, ());
                         for &[x,y,w,h] in &rects { region.add(x,y,w,h); }
-                        // The protocol exposes a region, not a radius. A clear
-                        // Liquid surface opts out of compositor frost; the input
-                        // region still follows the exact same panel silhouette.
-                        if self.liquid_glass {
-                            let empty=self.compositor.create_region(qh,());
-                            effect.set_blur_region(Some(&empty));empty.destroy();
-                        }else{effect.set_blur_region(Some(&region));}
+                        // Both materials retain compositor blur. Niri's global
+                        // managed profile controls the actual blur strength.
+                        effect.set_blur_region(Some(&region));
                         // Shadow margin is transparent to pointer input.
                         ui.layer_surface.wl_surface().set_input_region(Some(&region));
                         // Commit with the next wgpu Wayland buffer, not separately.

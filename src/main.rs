@@ -10,6 +10,7 @@ mod displays;
 mod notifications;
 mod clipboard;
 mod config;
+mod system_glass;
 mod geometry;
 mod ipc;
 mod reap;

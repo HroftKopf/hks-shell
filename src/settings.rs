@@ -327,13 +327,12 @@ fn notification_picker_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,
 fn notification_action(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
 fn glass_preview_rect(c:Rect)->Rect{
     let [x,y,w,_]=group_rect(c,219.0,5).0;
-    let width=(w*0.69).min(340.0).max(100.0);
-    Rect([x+w-12.0-width,y+8.0,width,112.0])
+    Rect([x+12.0,y+66.0,w-24.0,72.0])
 }
 fn glass_material_rect(c:Rect,liquid:bool)->Rect{
-    let [x,y,_,_]=group_rect(c,219.0,5).0;
-    let right=glass_preview_rect(c).0[0];
-    Rect([x+12.0,y+39.0+if liquid{30.0}else{0.0},(right-x-24.0).max(1.0),26.0])
+    let [x,y,w,_]=group_rect(c,219.0,5).0;
+    let width=(w-32.0)*0.5;
+    Rect([x+12.0+if liquid{width+8.0}else{0.0},y+30.0,width,29.0])
 }
 fn glass_density_rect(c:Rect)->Rect{
     let [x,y,w,h]=glass_preview_rect(c).0;
@@ -718,7 +717,13 @@ impl Settings {
             Some(Hit::ThemeChoice(dark))=>self.set_system_theme(dark),
             Some(Hit::GlassMaterial(liquid))=>{
                 match crate::config::set_glass_material(liquid){
-                    Ok(())=>{self.config=crate::config::Config::load();self.status=None;},
+                    Ok(())=>{
+                        self.config=crate::config::Config::load();
+                        self.status=Some(match crate::system_glass::apply(liquid){
+                            Ok(())=>"System glass profile saved; Niri reloads automatically.".into(),
+                            Err(e)=>format!("Shell saved; Niri profile not applied: {e}"),
+                        });
+                    },
                     Err(e)=>self.status=Some(format!("Could not save Glass material: {e}")),
                 }
             }
@@ -1497,13 +1502,13 @@ impl Settings {
                 let level=self.material_level();
                 let preview=glass_preview_rect(l.content);
                 let liquid=self.config.glass.liquid_glass_enabled;
-                content.children.push(label([mx+12.0,my+9.0,(preview.0[0]-mx-18.0).max(1.0),24.0],"Glass",13.0,FG));
+                content.children.push(label([mx+12.0,my+4.0,mw-24.0,24.0],"System glass style",13.0,FG));
                 for choice in [false,true]{
                     let rect=glass_material_rect(l.content,choice);
                     let mut button=plate(rect,7.0,if choice==liquid{[0.52,0.56,0.62,0.24]}else{[0.52,0.56,0.62,0.08]});
                     button.outline=if choice==liquid{ACCENT}else{[0.0;4]};button.outline_width=if choice==liquid{1.0}else{0.0};
                     content.children.push(LayerNode{panel:Some(button),..Default::default()});
-                    content.children.push(row_label(rect.0,if choice{"Liquid"}else{"Frosted"},12.0,FG,2));
+                    content.children.push(row_label(rect.0,if choice{"Liquid Glass"}else{"Frosted Glass"},12.0,FG,2));
                 }
                 content.children.push(glass_material_preview(l.content,level,liquid));
                 let slider=glass_density_rect(l.content);let [sx,sy,sw,sh]=slider.0;
@@ -1570,7 +1575,7 @@ impl Settings {
         crate::renderer::theme::settings_scene_palette(&mut root,phase);
         // Set only the sidebar backing alpha after palette conversion.
         // Keep sidebar labels, icons, controls and right pane fully opaque.
-        if let Some(bg)=root.children[2].panel.as_mut(){bg.fill[3]=SIDEBAR_OPACITY;}
+        if let Some(bg)=root.children[2].panel.as_mut(){bg.fill[3]=if self.config.glass.reduce_transparency{1.0}else if self.config.glass.liquid_glass_enabled{0.76}else{SIDEBAR_OPACITY};}
         if self.page==Page::Appearance&&self.wallpaper.editor.is_none(){
             for preview_dark in [false,true]{
                 let mut preview=theme_preview(l.content,preview_dark,dark==preview_dark,self.hover==Some(Hit::ThemeChoice(preview_dark)),phase);
@@ -2681,6 +2686,7 @@ mod settings_structure_tests{
         let [x,y,w,h]=search_rect(l.sidebar).0;
         assert_eq!(hit(MINIMUM,Page::General,[(x+w*0.5)as f64,(y+h*0.5)as f64],scroll,""),Some(Hit::Search));
         for liquid in [false,true]{let [x,y,w,h]=glass_material_rect(l.content,liquid).0;
+            assert!(w>100.0);assert!(y+h<glass_preview_rect(l.content).0[1]);
             assert_eq!(hit(MINIMUM,Page::Appearance,[(x+w*0.5)as f64,(y+h*0.5)as f64],0.0,""),Some(Hit::GlassMaterial(liquid)));}
         let [x,y,w,h]=glass_density_rect(l.content).0;
         assert_eq!(hit(MINIMUM,Page::Appearance,[(x+w*0.5)as f64,(y+h*0.5)as f64],0.0,""),Some(Hit::GlassDensity));
