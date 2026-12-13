@@ -54,3 +54,9 @@ disabled applications do not retain message history. Transient notifications
 are not stored. History is local, unencrypted, limited to 100 entries; the
 app registry is limited to 128 entries. Both persist under XDG_STATE_HOME
 (default ~/.local/state/hks-shell), with owner-only files.
+
+Open the local notification center with `hks-shell --notification-center`.
+The history tab shows up to 100 stored messages and supports Clear all while
+the daemon is running. It does not replay expired D-Bus actions. Clicking the
+position, timeout and count buttons cycles their values. Changes to policies
+are read by the daemon without restart after upgrading both binary and bridge.

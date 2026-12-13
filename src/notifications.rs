@@ -28,7 +28,7 @@ struct Card{id:u32,app:String,icon:String,title:String,body:String,default:bool,
 #[derive(Debug)]
 struct Snapshot{sound:bool,position:String,cards:Vec<Card>}
 fn play_sound(){let cfg=crate::config::Config::load();if cfg.notifications.enabled&&cfg.notifications.sounds&&!cfg.notifications.dnd{crate::audio::play(&cfg.sound);}}
-fn unhex(s:&str)->Option<String>{
+pub(crate) fn unhex(s:&str)->Option<String>{
     if s.len()%2!=0||s.len()>10000{return None;}
     let bytes=s.as_bytes().chunks_exact(2).map(|b|std::str::from_utf8(b).ok().and_then(|b|u8::from_str_radix(b,16).ok())).collect::<Option<Vec<_>>>()?;
     String::from_utf8(bytes).ok()
@@ -286,4 +286,58 @@ fn text(r:Rect,s:&str,size:f32,color:[u8;4],align:u8)->LayerNode{LayerNode{label
         assert!(a.done(mid+duration(EXIT_MS)));
     }
     #[test]fn reduced_motion_does_not_slide(){let now=Instant::now();let a=AnimatedCard::new(example(1),PAD,now,true);assert_eq!(a.rect(now).0[1],PAD);}
+}
+
+
+#[derive(Clone,Debug)]
+pub struct KnownApp{pub key:String,pub name:String,pub icon:String}
+#[derive(Clone,Debug)]
+pub struct HistoryItem{pub app:String,pub title:String,pub body:String,pub when:String}
+#[derive(Default)]
+pub struct HistoryIndex{
+    pub apps:Vec<KnownApp>,pub history:Vec<HistoryItem>,
+    stamp:Option<std::time::SystemTime>,last:Option<Instant>,
+}
+fn state_dir()->Option<std::path::PathBuf>{
+    std::env::var_os("XDG_STATE_HOME").filter(|p|!p.is_empty()).map(std::path::PathBuf::from)
+        .or_else(||std::env::var_os("HOME").map(std::path::PathBuf::from).map(|p|p.join(".local/state"))).map(|p|p.join("hks-shell"))
+}
+impl HistoryIndex{
+    pub fn refresh(&mut self,force:bool)->bool{
+        let now=Instant::now();
+        if !force&&self.last.is_some_and(|t|now.duration_since(t)<Duration::from_secs(1)){return false;}
+        self.last=Some(now);
+        let Some(path)=state_dir().map(|p|p.join("notification-index"))else{return false;};
+        let stamp=std::fs::metadata(&path).ok().and_then(|m|m.modified().ok());
+        if !force&&stamp==self.stamp{return false;}
+        let Ok(text)=std::fs::read_to_string(path)else{return false;};
+        if text.len()>2_000_000{return false;}
+        let (apps,history)=parse_index(&text);self.apps=apps;self.history=history;self.stamp=stamp;true
+    }
+    pub fn clear(&self)->Result<(),String>{
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir=state_dir().ok_or("State directory unavailable")?;
+        std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+        std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600)
+            .open(dir.join("clear-notification-history")).map_err(|e|e.to_string())?;Ok(())
+    }
+}
+fn parse_index(text:&str)->(Vec<KnownApp>,Vec<HistoryItem>){
+    let mut apps=Vec::new();let mut history=Vec::new();
+    for row in text.lines(){
+        let mut f=row.split('\t');
+        match f.next(){
+            Some("A") if apps.len()<128=>{if let (Some(key),Some(name),Some(icon))=(f.next().and_then(unhex),f.next().and_then(unhex),f.next().and_then(unhex)){apps.push(KnownApp{key,name,icon});}}
+            Some("H") if history.len()<100=>{if let (Some(app),Some(title),Some(body),Some(when))=(f.next().and_then(unhex),f.next().and_then(unhex),f.next().and_then(unhex),f.next().and_then(unhex)){history.push(HistoryItem{app,title,body,when});}}
+            _=>{}
+        }
+    }
+    (apps,history)
+}
+#[cfg(test)]mod history_index_tests{
+    use super::*;
+    #[test]fn index_decodes_and_skips_malformed_rows(){
+        let (a,h)=parse_index("A\t617070\t417070\t\nH\t417070\t4869\t\t3132\nA\tZZ\t00\t00\n");
+        assert_eq!(a.len(),1);assert_eq!(a[0].key,"app");assert_eq!(h.len(),1);assert_eq!(h[0].title,"Hi");
+    }
 }
