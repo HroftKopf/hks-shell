@@ -78,6 +78,10 @@ fn save_history(current:&Path,previous:Option<&Path>)->Result<(),String>{
     })();
     let _=fs::remove_file(&tmp);result.map_err(|e|e.to_string())
 }
+// The preview models a desktop in Fill mode: preserve proportions, center crop.
+fn preview_image(img:&image::DynamicImage)->image::DynamicImage{
+    img.resize_to_fill(384,216,image::imageops::FilterType::Lanczos3)
+}
 fn thumb(path:&Path)->Option<PathBuf>{
     use std::hash::{Hash,Hasher};
     let meta=fs::metadata(path).ok()?;
@@ -86,12 +90,12 @@ fn thumb(path:&Path)->Option<PathBuf>{
     let cache=std::env::var_os("XDG_CACHE_HOME").filter(|p|!p.is_empty()).map(PathBuf::from)
         .or_else(||std::env::var_os("HOME").map(PathBuf::from).map(|p|p.join(".cache")))?.join("hks-shell/wallpapers");
     fs::create_dir_all(&cache).ok()?;
-    let dest=cache.join(format!("{:016x}-v1.png",hash.finish()));
+    let dest=cache.join(format!("{:016x}-v2.png",hash.finish()));
     if dest.is_file(){return Some(dest);}
     let mut reader=image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits=image::Limits::default();limits.max_image_width=Some(16384);limits.max_image_height=Some(16384);limits.max_alloc=Some(256*1024*1024);
     reader.limits(limits);
-    let img=reader.decode().ok()?.thumbnail(384,216);
+    let img=preview_image(&reader.decode().ok()?);
     let temp=cache.join(format!(".{:016x}-{}.png",hash.finish(),std::process::id()));
     if img.save_with_format(&temp,image::ImageFormat::Png).is_err(){let _=fs::remove_file(&temp);return None;}
     if fs::rename(&temp,&dest).is_err(){let _=fs::remove_file(&temp);return None;}
@@ -233,6 +237,14 @@ impl Wallpaper{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn previews_fill_the_entire_landscape_frame(){
+        for (w,h) in [(400,400),(800,300),(200,400),(640,360)]{
+            let image=image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(w,h,image::Rgba([17,29,41,255])));
+            let preview=preview_image(&image).to_rgba8();
+            assert_eq!(preview.dimensions(),(384,216));
+            assert!(preview.pixels().all(|p|p.0==[17,29,41,255]));
+        }
+    }
     #[test]fn changes_only_the_wallpaper_path(){
         let src="// wallpaper\nspawn-at-startup \"swaybg\" \"-i\" \"/home/a/old image.png\" \"-m\" \"fill\"\nspawn-at-startup \"other\"\n";
         let e=entry(src).unwrap();assert_eq!(e.mode,"fill");assert_eq!(replace(src,&e,Path::new("/home/a/new.png")).unwrap(),src.replace("old image.png","new.png"));
