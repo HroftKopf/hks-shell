@@ -39,7 +39,7 @@ fn snapshot()->Result<Snapshot,String>{
         output:value("Default Sink:"),input:value("Default Source:"),server:value("Server Name:"),error:None})
 }
 #[derive(Clone,Debug)]
-pub enum Action{Device(bool,String),Volume(bool,String,Vec<(String,u32)>,u32),Mute(bool,String,bool),Balance(String,u32,f32),Meter(Option<String>),Refresh}
+pub enum Action{Device(bool,String),Volume(bool,String,Vec<(String,u32)>,u32),Mute(bool,String,bool),Balance(String,u32,f32),TestChannel(String,bool),Meter(Option<String>),Refresh}
 fn scaled_channels(channels:&[(String,u32)],v:u32)->Vec<(String,u32)>{
     let peak=channels.iter().map(|(_,v)|*v).max().unwrap_or(0);
     let target=v.min(100)*65536/100;
@@ -73,15 +73,16 @@ fn apply(action:Action)->Result<(),String>{
         }
         Action::Mute(input,name,on)=>{run(&[&format!("set-{}-mute",kind(input)),&name,if on{"1"}else{"0"}])?;}
         Action::Balance(name,volume,b)=>{let [l,r]=balance_channels(volume,b);run(&["set-sink-volume",&name,&format!("{l}%"),&format!("{r}%")])?;}
+        Action::TestChannel(name,right)=>play_channel(name,right)?,
         _=>{}
     } Ok(())
 }
 struct Meter(Child);
 impl Drop for Meter{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
 fn meter(name:&str,peak:Arc<AtomicU8>)->Result<Meter,String>{
-    let mut child=Command::new("parec").args(["--raw","--format=s16le","--rate=8000","--channels=1","--latency-msec=80","--device",name]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+    let mut child=Command::new("parec").args(["--raw","--format=s16le","--rate=8000","--channels=1","--latency-msec=40","--device",name]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
     let mut pipe=child.stdout.take().ok_or("Microphone stream unavailable")?;
-    std::thread::spawn(move||{let mut buf=[0u8;1280];while pipe.read_exact(&mut buf).is_ok(){let max=buf.chunks_exact(2).map(|p|i16::from_le_bytes([p[0],p[1]]).unsigned_abs() as u32).max().unwrap_or(0);peak.store((max*100/32768).min(100) as u8,Ordering::Relaxed);}peak.store(0,Ordering::Relaxed);});
+    std::thread::spawn(move||{let mut buf=[0u8;640];while pipe.read_exact(&mut buf).is_ok(){let max=buf.chunks_exact(2).map(|p|i16::from_le_bytes([p[0],p[1]]).unsigned_abs() as u32).max().unwrap_or(0);peak.store((max*100/32768).min(100) as u8,Ordering::Relaxed);}peak.store(0,Ordering::Relaxed);});
     Ok(Meter(child))
 }
 // Independent readers and writers: a slow discovery query must never
@@ -230,6 +231,27 @@ impl Audio{
         if self.measuring&&(self.state.error.is_some()||self.muted(true)||self.state.device(true).is_none_or(|d|Some(&d.name)!=self.meter_source.as_ref())){self.stop_meter();changed=true;}
         changed
     }
+}
+// A short, quiet stereo probe, routed explicitly to the selected sink.
+ // It does not alter system volume, mute or balance.
+fn play_channel(name:String,right:bool)->Result<(),String>{
+    let mut child=Command::new("timeout").args(["--kill-after=1s","2s","pacat","--playback","--raw","--format=s16le","--rate=22050","--channels=2","--channel-map=front-left,front-right","--volume=32768","--device",&name])
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+    std::thread::spawn(move||{
+        if let Some(mut stdin)=child.stdin.take(){
+            let mut bytes=Vec::with_capacity(22050);
+            for i in 0..5512{
+                let t=i as f32/22050.0;
+                let env=(t/0.025).min(1.0)*((0.25-t)/0.07).clamp(0.0,1.0);
+                let sample=((t*660.0*std::f32::consts::TAU).sin()*env*3500.0) as i16;
+                let (l,r)=if right{(0_i16,sample)}else{(sample,0_i16)};
+                bytes.extend(l.to_le_bytes());bytes.extend(r.to_le_bytes());
+            }
+            let _=stdin.write_all(&bytes);
+        }
+        let _=child.wait();
+    });
+    Ok(())
 }
 pub fn play(prefs:&crate::config::Sound){
     if prefs.alert_sound=="none"||prefs.alert_volume==0{return;}

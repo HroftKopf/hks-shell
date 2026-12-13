@@ -733,3 +733,8 @@ Neutral near-white content, quieter grouped rows and a compact 34x16 pill
 switch with elongated thumb (original hit target preserved). Sidebar shadow
 is a single narrow edge strip, alpha 0.045, 62px two-scale Gaussian falloff.
 Existing UI zoom, centered bounded content and category functionality remain.
+
+Sound polish: 20-segment microphone meter with 400ms peak hold, muted state,
+40ms PCM sampling, balance reset, device-type glyphs and quiet per-channel
+stereo probes. Channel probes use the selected output and do not unmute or
+change volume. Existing live slider and optimistic mute paths are preserved.
