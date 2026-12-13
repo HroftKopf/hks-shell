@@ -613,8 +613,8 @@ impl Settings{
         let count=self.sound_device_count();let input=self.sound_input;
         let scroll=self.sound_scroll.min(self.sound_max_scroll(c));
         for (i,row) in self.mixer_rows().into_iter().enumerate(){let r=mixer_row(c,count,input,i,scroll);match row{
-            MixerRow::App(key)=>{let members=a.app_members(key);if members.len()>1&&contains(mixer_expand(r),p){return Some(SoundHit::ExpandApp(key));}if members.iter().any(|d|!d.channels.is_empty())&&contains(mixer_volume(r),p){return Some(SoundHit::AppVolume(key));}if contains(mixer_mute(r),p){return Some(SoundHit::AppMute(key));}}
-            MixerRow::Stream(id)=>{if a.display_stream(id).is_some_and(|d|!d.channels.is_empty())&&contains(mixer_volume(r),p){return Some(SoundHit::StreamVolume(id));}if contains(mixer_mute(r),p){return Some(SoundHit::StreamMute(id));}}
+            MixerRow::App(key)=>{if !contains(r,p){continue;}let members=a.app_members(key);if members.len()>1&&contains(mixer_expand(r),p){return Some(SoundHit::ExpandApp(key));}if members.iter().any(|d|!d.channels.is_empty())&&contains(mixer_volume(r),p){return Some(SoundHit::AppVolume(key));}if contains(mixer_mute(r),p){return Some(SoundHit::AppMute(key));}}
+            MixerRow::Stream(id)=>{if !contains(r,p){continue;}if a.display_stream(id).is_some_and(|d|!d.channels.is_empty())&&contains(mixer_volume(r),p){return Some(SoundHit::StreamVolume(id));}if contains(mixer_mute(r),p){return Some(SoundHit::StreamMute(id));}}
         }}
         for tab in [false,true]{if contains(tab_rect(c,scroll,tab),p){return Some(SoundHit::Tab(tab));}}
         for i in 0..count{if contains(device_row(c,i,scroll),p){return Some(SoundHit::DeviceRow(i));}}
@@ -777,7 +777,7 @@ impl Settings{
                 let (volume,mute,display,muted,mixed,enabled)=match entry{
                     MixerRow::App(key)=>{
                         let Some(group)=groups.iter().find(|g|g.key==key)else{continue;};
-                        let members=a.app_members(key);let muted=members.iter().all(|d|d.muted);
+                        let members=group.members.iter().filter_map(|&id|a.display_stream(id)).collect::<Vec<_>>();let muted=members.iter().all(|d|d.muted);
                         let mixed=!muted&&members.iter().any(|d|d.muted);
                         let v=members.iter().map(|d|d.volume()).max().unwrap_or(0);
                         if group.members.len()>1{
@@ -978,6 +978,15 @@ mod tests{
         }
         let a=tab_rect(c,0.0,false);let b=tab_rect(c,0.0,true);
         assert!(a.0[0]+a.0[2]<=b.0[0]);
+    }
+    #[test]fn compact_alert_and_tab_spacing(){
+        let c=sound_content(layout(INITIAL).unwrap().content);
+        let field=sound_target(c,SoundHit::AlertSound,0.0,1,false);
+        assert_eq!(field.0[2],96.0);
+        let effects=group_rect(c,EFFECTS_TOP,4);let tabs=tabs_rect(c,0.0);
+        assert!(tabs.0[1]-(effects.0[1]+effects.0[3])>=34.0);
+        let left=tab_rect(c,0.0,false);let right=tab_rect(c,0.0,true);
+        assert!(right.0[0]>left.0[0]);assert_eq!(left.0[2],right.0[2]);
     }
     #[test]fn mixer_controls_and_zoom_geometry(){
         for size in [MINIMUM,INITIAL,[1800,1000]]{

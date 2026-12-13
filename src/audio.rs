@@ -84,11 +84,20 @@ pub fn group_streams(streams:&[Device])->Vec<AppGroup>{
         let Ok(id)=d.name.parse::<u32>()else{continue;};
         // WebRTC often labels streams with an engine name. Attribute only
         // using matching process identity, never guess from the engine label.
-        let owner=if generic_name(&d.description)||d.app_id.is_empty(){
-            streams.iter().find(|other|!generic_name(&other.description)&&
+        // Resolve incomplete metadata to a unique richer identity. An
+        // engine name alone is not sufficient evidence of ownership.
+        let owner=if d.app_id.is_empty()||generic_name(&d.description){
+            let mut candidates=streams.iter().filter(|other|!generic_name(&other.description)&&
+                (d.app_id.is_empty()||canonical(&d.app_id)==canonical(&other.app_id))&&
                 ((!d.app_pid.is_empty()&&d.app_pid==other.app_pid)||
-                 (!d.app_binary.is_empty()&&canonical(&d.app_binary)==canonical(&other.app_binary)))&&
-                 (d.app_id.is_empty()||d.app_id==other.app_id)).unwrap_or(d)
+                 (!d.app_binary.is_empty()&&canonical(&d.app_binary)==canonical(&other.app_binary))||
+                 (!generic_name(&d.description)&&canonical(&d.description)==canonical(&other.description))))
+                .filter(|other|!other.app_id.is_empty()||!other.app_binary.is_empty()).collect::<Vec<_>>();
+            if !d.app_pid.is_empty()&&candidates.iter().any(|o|o.app_pid==d.app_pid){
+                candidates.retain(|o|o.app_pid==d.app_pid);
+            }
+            if candidates.iter().any(|o|!o.app_id.is_empty()){candidates.retain(|o|!o.app_id.is_empty());}
+            candidates.first().copied().filter(|first|candidates.iter().all(|other|identity(other)==identity(first))).unwrap_or(d)
         }else{d};
         let key=identity(owner);
         let entry=groups.entry(key.clone()).or_insert_with(||{
@@ -424,5 +433,12 @@ mod mute_tests{
 #[test]fn groups_browser_streams_and_attributes_engine_by_pid(){
  let streams=vec![Device{name:"1".into(),description:"Zen".into(),app_binary:"zen".into(),app_pid:"123".into(),..Default::default()},Device{name:"2".into(),description:"Zen".into(),..Default::default()},Device{name:"3".into(),description:"WEBRTC VoiceEngine".into(),app_pid:"123".into(),..Default::default()},Device{name:"4".into(),description:"dota2".into(),..Default::default()}];
  let g=group_streams(&streams);assert_eq!(g.len(),2);let zen=g.iter().find(|g|g.title=="Zen Browser").unwrap();assert_eq!(zen.members,vec![1,2,3]);
+}
+}
+
+#[cfg(test)]mod app_identity_tests{use super::*;
+#[test]fn enriches_missing_id_and_keeps_unattributed_engine_separate(){
+ let streams=vec![Device{name:"1".into(),description:"Zen".into(),app_id:"app.zen_browser.zen".into(),app_binary:"zen".into(),..Default::default()},Device{name:"2".into(),description:"Zen".into(),app_binary:"zen".into(),..Default::default()},Device{name:"3".into(),description:"WEBRTC VoiceEngine".into(),..Default::default()}];
+ let g=group_streams(&streams);assert_eq!(g.len(),2);assert_eq!(g.iter().find(|g|g.title=="Zen Browser").unwrap().members,vec![1,2]);
 }
 }
