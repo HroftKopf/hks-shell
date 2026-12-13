@@ -82,12 +82,19 @@ impl Theme {
 // accent colors, image contents, shadows and control thumbs are preserved.
 // This happens before composition, never on a rendered framebuffer.
 pub const CONTROL_THUMB:[f32;4]=[0.99,0.99,0.99,1.0];
+// Swap the former Settings window and sidebar elevations exactly.
+const DARK_WINDOW:[f32;3]=[0.15,0.15,0.17];
+const DARK_SIDEBAR:[f32;3]=[0.115,0.115,0.13];
+const DARK_GROUP:[f32;3]=[0.165,0.165,0.185];
 pub fn dark_settings_scene(node:&mut super::hierarchy::LayerNode){
     if let Some(p)=node.panel.as_mut(){
         p.fill=dark_fill(p.fill,p.shadow_softness>0.0);
         if p.outline[3]>0.0{
-            if p.outline[..3]==[0.0;3]{p.outline[..3].copy_from_slice(&[0.86,0.86,0.90]);}
-            else if p.outline==[1.0;4]&&p.radius>0.0{p.outline=[0.37,0.37,0.40,1.0];}
+            if p.outline[..3]==[0.0;3]{
+                p.outline[..3].copy_from_slice(&[0.86,0.86,0.90]);
+                p.outline[3]*=0.65;
+            }
+            else if p.outline==[1.0;4]&&p.radius>0.0{p.outline=[0.26,0.26,0.29,1.0];}
         }
     }
     if let Some(l)=node.label.as_mut(){
@@ -119,17 +126,22 @@ fn dark_fill(c:[f32;4],shadow:bool)->[f32;4]{
     let [r,g,b,a]=c;
     if [r,g,b]==[0.0;3]{
         // Low-opacity black represents separators/hover, not the modal scrim.
-        return if a<=0.15{[0.90,0.90,0.95,a]}else{c};
+        return if a<=0.15{[0.90,0.90,0.95,a*0.65]}else{c};
     }
-    if (r-0.28).abs()<0.001&&(g-0.34).abs()<0.001&&(b-0.39).abs()<0.001{return [0.83,0.83,0.90,a];}
+    if (r-0.28).abs()<0.001&&(g-0.34).abs()<0.001&&(b-0.39).abs()<0.001{return [0.83,0.83,0.90,a*0.65];}
+    // Preserve enough separation for the inactive slider and switch tracks.
+    if c==[0.78,0.79,0.81,1.0]{return [0.34,0.34,0.37,a];}
+    if c==[0.85,0.85,0.86,1.0]{return [0.28,0.28,0.31,a];}
+    if c==[0.79,0.79,0.81,1.0]{return [0.31,0.31,0.34,a];}
+    if c==[0.87,0.87,0.88,1.0]{return [0.32,0.32,0.35,a];}
     let max=r.max(g).max(b);let min=r.min(g).min(b);
     if min>=0.74&&max-min<=0.06{
-        let rgb=if c==[250.0/255.0,250.0/255.0,250.0/255.0,1.0]{[0.115,0.115,0.13]}
-        else if c==[237.0/255.0,237.0/255.0,238.0/255.0,1.0]{[0.15,0.15,0.17]}
-        else if c==[246.0/255.0,246.0/255.0,247.0/255.0,1.0]{[0.17,0.17,0.19]}
-        else if min>=0.98{[0.25,0.25,0.28]}
-        else if min>=0.90{[0.21,0.21,0.24]}
-        else{let v=0.30+(0.90-min)*0.8;[v,v,v+0.03]};
+        let rgb=if c==[250.0/255.0,250.0/255.0,250.0/255.0,1.0]{DARK_WINDOW}
+        else if c==[237.0/255.0,237.0/255.0,238.0/255.0,1.0]{DARK_SIDEBAR}
+        else if c==[246.0/255.0,246.0/255.0,247.0/255.0,1.0]{DARK_GROUP}
+        else if min>=0.98{[0.205,0.205,0.225]}
+        else if min>=0.90{[0.185,0.185,0.205]}
+        else{let v=0.20+(0.90-min)*0.25;[v,v,v+0.02]};
         return [rgb[0],rgb[1],rgb[2],a];
     }
     if r>=0.74&&g>=0.84&&b>=0.95{return [0.19,0.32,0.50,a];}
@@ -138,6 +150,20 @@ fn dark_fill(c:[f32;4],shadow:bool)->[f32;4]{
 #[cfg(test)]
 mod dark_tests{
     use super::*;
+    #[test]fn settings_dark_elevations_are_swapped_and_subtle(){
+        let window=dark_fill([250.0/255.0,250.0/255.0,250.0/255.0,1.0],false);
+        let sidebar=dark_fill([237.0/255.0,237.0/255.0,238.0/255.0,1.0],false);
+        let group=dark_fill([246.0/255.0,246.0/255.0,247.0/255.0,1.0],false);
+        assert_eq!(window,[0.15,0.15,0.17,1.0]);
+        assert_eq!(sidebar,[0.115,0.115,0.13,1.0]);
+        assert!(group[0]>window[0]&&group[0]-window[0]<0.025);
+        for fill in [[1.0;4],[0.93,0.93,0.94,1.0],[0.87,0.88,0.90,1.0]]{
+            let dark=dark_fill(fill,false);
+            assert!(dark[0]>group[0]&&dark[0]-group[0]<0.07);
+        }
+        let line=dark_fill([0.28,0.34,0.39,0.085],false);
+        assert!(line[3]<0.06);
+    }
     #[test]fn dark_preserves_accents_thumbs_and_shadows(){
         assert_eq!(dark_fill(CONTROL_THUMB,false),CONTROL_THUMB);
         assert_eq!(dark_fill([0.0,0.0,0.0,0.15],true),[0.0,0.0,0.0,0.15]);
