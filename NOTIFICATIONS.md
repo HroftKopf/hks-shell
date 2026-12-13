@@ -15,7 +15,7 @@ and run notify-send "hks-shell" "Notification test". If another notification
 daemon owns the name, stop it explicitly before restarting hks-shell.
 
 Supported: text, app icons, default action, up to three action buttons, replace
-by ID, close signals, timeout, three visible cards, queued notifications,
+by ID, close signals, timeout, one to three visible cards (newest retained),
 suppress-sound, current alert sound configuration, independent opening (180 ms),
 closing (120 ms), stack reflow (160 ms) and hover (80 ms) animations,
 fractional scale and contour-scoped backdrop blur when supported.
@@ -63,3 +63,7 @@ are read by the daemon without restart after upgrading both binary and bridge.
 
 Show message previews controls banner title/body visibility, not local history.
 Disable Keep history to stop storing future messages; Clear all removes existing history.
+
+When the visible limit is reached, a new banner immediately replaces the oldest
+active banner. The older notification remains in History if permitted by its
+history policy. There is no hidden banner backlog; evicted banners do not return.

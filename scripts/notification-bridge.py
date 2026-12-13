@@ -19,7 +19,6 @@ except ImportError:
 NAME = "org.freedesktop.Notifications"
 PATH = "/org/freedesktop/Notifications"
 MAX_VISIBLE = 3
-MAX_PENDING = 48
 XML = """<node><interface name="org.freedesktop.Notifications">
 <method name="GetCapabilities"><arg type="as" direction="out"/></method>
 <method name="Notify">
@@ -206,9 +205,21 @@ class Server:
             if not item["resident"]:
                 self.close(ident, 2)
 
+    def trim_visible(self):
+        # Keep only the newest active banners. Evicted messages stay in history
+        # (if enabled) and must never reappear after newer banners close.
+        limit = self.integer("max_visible", MAX_VISIBLE, 1, 3)
+        while len(self.items) > limit:
+            self.close(next(iter(self.items)), 4)
+
+    def put_banner(self, ident, item):
+        # Updating an existing ID refreshes that banner in place, without
+        # evicting an unrelated notification or adding a duplicate.
+        self.items[ident] = item
+        self.trim_visible()
+
     def visible(self):
-        # Oldest first: bursts do not silently replace the cards already shown.
-        return list(self.items.items())[:self.integer('max_visible',MAX_VISIBLE,1,3)]
+        return list(self.items.items())
 
     def snapshot(self, sound):
         rows = []
@@ -302,7 +313,8 @@ class Server:
         for ident,item in list(self.items.items()):
             if not self.banners(item["key"]):
                 self.close(ident, 4)
-        # Only start expiry for the three displayed notifications.
+        self.trim_visible()
+        # Every active banner is visible; no hidden backlog.
         for ident, item in self.visible():
             if item["deadline"] is None and item["timeout"] > 0:
                 item["deadline"] = now + item["timeout"]
@@ -345,8 +357,6 @@ class Server:
             pairs = [(clean(k, 128), clean(v, 80)) for k, v in zip(actions[::2], actions[1::2])]
             # Default action lives on the body; up to three explicit buttons.
             explicit = [(k, v) for k, v in pairs if k != "default"][:3]
-            if self.banners(key) and ident not in self.items and len(self.items) >= MAX_PENDING:
-                self.close(next(iter(self.items)), 4)
             item = dict(key=key,app=clean(app or "Notification", 80),
                 icon=icon_hint(app, icon, hints), title=clean(title, 240), body=body_text(body),
                 default=any(k == "default" for k, _ in pairs), actions=explicit,
@@ -358,7 +368,7 @@ class Server:
                 except (OSError,sqlite3.Error) as e:
                     print(f"hks-shell notification history: {e}",file=sys.stderr)
             if self.banners(key):
-                self.items[ident]=item
+                self.put_banner(ident,item)
             else:
                 self.items.pop(ident,None)
             invocation.return_value(GLib.Variant("(u)", (ident,)))

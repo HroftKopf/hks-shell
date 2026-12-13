@@ -34,6 +34,37 @@ class Policies(unittest.TestCase):
         self.assertEqual(s.position(),"top-right")
         self.assertEqual(bridge.app_key("Other",{"desktop-entry":"ORG.App.desktop"}),"org.app")
 
+    def test_newest_banners_evict_oldest_without_backlog(self):
+        s = self.server({"max_visible": 3})
+        s.items = {}
+        closed = []
+        s.emit = lambda signal, signature, args: closed.append((signal,args))
+        for ident in range(1, 7):
+            s.put_banner(ident, {"id":ident})
+        self.assertEqual(list(s.items), [4,5,6])
+        self.assertEqual([i for i,_ in s.visible()], [4,5,6])
+        self.assertEqual(closed, [("NotificationClosed",(i,4)) for i in [1,2,3]])
+        s.close(6,2)
+        self.assertEqual(list(s.items), [4,5])
+
+    def test_replace_and_live_limit_changes(self):
+        s = self.server({"max_visible": 3})
+        s.items = {}
+        closed = []
+        s.emit = lambda signal, signature, args: closed.append(args)
+        for ident in [1,2,3]:
+            s.put_banner(ident, {"text":"old"})
+        s.put_banner(2, {"text":"updated"})
+        self.assertEqual(list(s.items), [1,2,3])
+        self.assertEqual(s.items[2]["text"],"updated")
+        self.assertEqual(closed, [])
+        s.prefs["max_visible"]=1
+        s.trim_visible()
+        self.assertEqual(list(s.items),[3])
+        self.assertEqual(closed,[(1,4),(2,4)])
+        s.put_banner(4,{})
+        self.assertEqual(list(s.items),[4])
+
     def test_history_limit_and_clear(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,{"XDG_STATE_HOME":root}):
             store=bridge.Store()
