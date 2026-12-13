@@ -81,6 +81,11 @@ impl Dispatch<wl_seat::WlSeat,()> for Preview{
         }
     }
 }
+// Linux evdev button codes carried by wl_pointer. Support both the common
+// side/extra buttons and devices exposing dedicated back/forward buttons.
+fn mouse_history_direction(button:u32)->Option<bool>{
+    match button{0x113|0x116=>Some(false),0x114|0x115=>Some(true),_=>None}
+}
 impl Dispatch<wl_pointer::WlPointer,()> for Preview{
     fn event(s:&mut Self,p:&wl_pointer::WlPointer,event:wl_pointer::Event,_:&(),_:&Connection,_:&QueueHandle<Self>){
         if s.pointer.as_ref()!=Some(p){return;}
@@ -99,6 +104,11 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
                 if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){settings.activate(s.size,pos);s.dirty=true;}
             }
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Released),..}=>{if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.release();}}
+            wl_pointer::Event::Button{button,state:WEnum::Value(wl_pointer::ButtonState::Pressed),..}=>{
+                if let (Some(forward),Some(settings),Some(_))=(mouse_history_direction(button),s.settings.as_mut(),s.pointer_position){
+                    if settings.history_navigation(forward,s.size){s.dirty=true;s.hover(s.pointer_position);}
+                }
+            }
             _=>{}
         }
     }
@@ -486,5 +496,15 @@ mod preview_tests {
         let c=RenderContext::new(10000,5000,1.2,scale);
         assert_eq!(c.logical,(10000,5000));
         assert!(c.buffer.0<=8192 && c.buffer.1<=8192);
+    }
+}
+
+#[cfg(test)]
+mod mouse_history_tests{
+    use super::mouse_history_direction;
+    #[test]fn evdev_side_buttons_map_to_browser_history(){
+        for b in [0x113,0x116]{assert_eq!(mouse_history_direction(b),Some(false));}
+        for b in [0x114,0x115]{assert_eq!(mouse_history_direction(b),Some(true));}
+        for b in [0x110,0x111,0x112,0x117]{assert_eq!(mouse_history_direction(b),None);}
     }
 }

@@ -13,3 +13,5 @@ Sidebar groups, in display and keyboard order:
 General owns configuration and links to system information. Launcher owns search, launcher geometry, material, opacity and navigation. Appearance owns the system color scheme, not individual component options.
 
 Next implementation phases: connectivity through NetworkManager / BlueZ; power through UPower; desktop/dock and menu bar when their actual features exist; accessibility and localization with real supported capabilities. No dummy toggles or unsupported settings should be presented as working. Displays persistence and arrangement editing remain follow-up work. Focus scheduling is a separate follow-up, not a rewrite of Notifications.
+
+Mouse side buttons navigate Settings history like browser Back/Forward, using the same action as the header arrows. Both evdev SIDE/EXTRA and BACK/FORWARD are supported on button press; history does not wrap at either end. Navigation stays local to the Settings window and does not interrupt an active slider drag or modal wallpaper crop.

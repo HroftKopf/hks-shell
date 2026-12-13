@@ -413,6 +413,16 @@ impl Settings {
         else{return;}
         let page=self.history[self.history_index];self.show_page(page);
     }
+    pub fn history_navigation(&mut self,forward:bool,size:[u32;2])->bool{
+        // A modal crop or active drag must not be interrupted by side buttons.
+        if self.wallpaper.editor.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some()||self.sound_drag.is_some(){return false;}
+        if (forward&&!self.can_forward())||(!forward&&!self.can_back()){return false;}
+        for motion in &mut self.scroll_motion{motion.cancel();}
+        self.unfocus_search();
+        self.travel(forward);
+        self.reveal_selected(size);
+        true
+    }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
         if let Some(old)=self.appearance_drag{if let (Some(p),Some(l))=(p,layout(size)){let v=appearance_opacity_at(launcher_scrolled(l.content,self.launcher_scroll),design_point(p));self.appearance_drag=Some(v);return v!=old;}else{return self.release();}}
         if let Some((hit,old))=self.crop_drag{
@@ -573,8 +583,8 @@ impl Settings {
             Some(Hit::Search)=>{},
             Some(Hit::ClearSearch)=>self.edit_search("",false,true),
             Some(Hit::Category(page))=>self.select(page),
-            Some(Hit::Back)=>{self.travel(false);self.reveal_selected(size);}
-            Some(Hit::Forward)=>{self.travel(true);self.reveal_selected(size);}
+            Some(Hit::Back)=>{self.history_navigation(false,size);}
+            Some(Hit::Forward)=>{self.history_navigation(true,size);}
             Some(Hit::OpenConfig)=>self.open_config(),
             Some(Hit::PositionDown)=>self.change_position(false),
             Some(Hit::PositionUp)=>self.change_position(true),
@@ -2318,11 +2328,15 @@ mod tests{
     #[test]fn navigation_history_branches_after_back(){
         let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
+        assert!(!s.history_navigation(false,INITIAL));
+        assert!(!s.history_navigation(true,INITIAL));
         s.select(Page::Appearance);s.select(Page::Language);
-        s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());
-        s.travel(true);assert_eq!(s.page,Page::Language);
-        s.travel(false);s.select(Page::About);assert!(!s.can_forward());
-        s.travel(false);assert_eq!(s.page,Page::Appearance);
+        assert!(s.history_navigation(false,INITIAL));assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());
+        assert!(s.history_navigation(true,INITIAL));assert_eq!(s.page,Page::Language);
+        assert!(!s.history_navigation(true,INITIAL));
+        assert!(s.history_navigation(false,INITIAL));s.select(Page::About);assert!(!s.can_forward());
+        assert!(!s.history_navigation(true,INITIAL));
+        assert!(s.history_navigation(false,INITIAL));assert_eq!(s.page,Page::Appearance);
     }
 }
 
