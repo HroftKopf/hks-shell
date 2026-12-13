@@ -97,3 +97,21 @@ mod decay_tests {
     #[test] fn matches_reference_at_180hz(){assert!((decay_step(0.22,180.0,1.0/180.0)-0.22).abs()<0.00001);}
     #[test] fn independent_of_frame_partition(){for hz in [60.0,120.0,180.0,240.0] {let remaining=(1.0-decay_step(0.22,180.0,1.0/hz)).powf(hz/10.0);let expected=1.0-decay_step(0.22,180.0,0.1);assert!((remaining-expected).abs()<0.00001);}}
 }
+
+/// Shared, single-overshoot expansion. Ease into the peak, then give the
+/// final settle 42% of the duration with zero velocity at both ends.
+pub const LIST_EXPAND_SECONDS:f32=0.260;
+pub const LIST_PEAK:f32=0.58;
+pub fn list_reveal(p:f32)->f32{let x=p.clamp(0.0,1.0);x*x*x*(x*(x*6.0-15.0)+10.0)}
+pub fn list_height(from:f32,to:f32,extra:f32,p:f32)->f32{
+    let p=p.clamp(0.0,1.0);if p<=0.0{return from;}if p>=1.0{return to;}
+    let peak=to+extra.max(0.0);
+    if p<=LIST_PEAK{let t=p/LIST_PEAK;from+(peak-from)*cubic_bezier(0.25,0.30,0.42,1.0,t)}
+    else{peak-extra.max(0.0)*list_reveal((p-LIST_PEAK)/(1.0-LIST_PEAK))}
+}
+#[cfg(test)]mod list_motion_tests{use super::*;#[test]fn exact_endpoints_and_soft_tail(){
+    assert_eq!(list_height(54.0,500.0,8.0,0.0),54.0);assert_eq!(list_height(54.0,500.0,8.0,1.0),500.0);
+    assert!((list_height(54.0,500.0,8.0,LIST_PEAK)-508.0).abs()<0.001);
+    assert!((list_height(54.0,500.0,8.0,0.99)-500.0).abs()<0.01);
+    assert_eq!(list_reveal(0.0),0.0);assert_eq!(list_reveal(1.0),1.0);
+}}

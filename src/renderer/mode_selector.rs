@@ -3,14 +3,16 @@
 use crate::geometry::{Curve,HorizontalSection,smoothing};
 pub const HEIGHT: f32 = 54.0;
 pub const DURATION: f32 = 0.440;
-pub const MERGE_DURATION:f32=0.170;
-pub const MERGE_HEIGHT_DURATION:f32=0.140;
+pub const MERGE_DURATION:f32=crate::animation::LIST_EXPAND_SECONDS;
 // Both directions sample the same height and content tracks.
 pub fn merge_height(t:f32,list_height:f32)->f32{
-    HEIGHT+(list_height-HEIGHT)*smooth(0.0,MERGE_HEIGHT_DURATION/MERGE_DURATION,t)
+    merge_height_with_extra(t,list_height,((list_height-HEIGHT)*0.035).clamp(0.0,8.0))
+}
+pub fn merge_height_with_extra(t:f32,list_height:f32,extra:f32)->f32{
+    crate::animation::list_height(HEIGHT,list_height,extra,t)
 }
 pub fn merge_list_alpha(t:f32)->f32{
-    smooth(0.0,1.0,t)
+    crate::animation::list_reveal(t)
 }
 /// Use the same analytic edge at both ends of a compact mode morph.
 /// The sampled liquid contour is needed only during its deformation.
@@ -320,7 +322,8 @@ mod merge_tests{
         for i in 0..=100{
             let t=i as f32/100.0;
             let next=(merge_height(t,567.0),merge_list_alpha(t));
-            assert!(next.0>=last.0 && next.1>=last.1);
+            assert!(next.0>=HEIGHT && next.0<=575.001 && next.1>=last.1);
+            if t<crate::animation::LIST_PEAK{assert!(next.0>=last.0);}else if t>crate::animation::LIST_PEAK+0.01{assert!(next.0<=last.0+0.001);}
             last=next;
         }
     }

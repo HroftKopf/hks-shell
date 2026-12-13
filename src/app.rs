@@ -1139,13 +1139,19 @@ impl App {
             // mode_pos=1 means chooser, 0 means list. Height, body width,
             // droplets and content all sample the same reversible phase.
             let phase=1.0-self.mode_pos;
-            self.panel_h=crate::renderer::mode_selector::merge_height(phase,self.merge_list_height);
+            let available=(self.output_height as f32-(self.output_height as f32*self.vertical_anchor).floor()-8.0).max(RESULTS_TOP+ROW_H+RESULTS_END_PAD);
+            let extra=self.ui.as_ref().and_then(|u|u.canvas_height).map_or(0.0,|capacity|
+                ((self.merge_list_height-BAR_H)*0.035).clamp(0.0,8.0)
+                .min((available-self.merge_list_height).max(0.0))
+                .min((capacity as f32-self.merge_list_height).max(0.0)));
+            self.panel_h=crate::renderer::mode_selector::merge_height_with_extra(phase,self.merge_list_height,extra);
             if let Some(r)=self.ui.as_mut().and_then(|u|u.renderer.as_mut()){
                 r.set_mode_highlight(self.mode.index() as f32,self.mode_pos,true);
             }
             self.set_panel_height(self.panel_h.round() as i32);
             if finished {
                 self.mode_merging=false;
+                self.panel_spring=0.0;
                 self.panel_from=self.panel_h;
                 self.panel_to=self.panel_h;
                 self.merge_list_height=BAR_H;
@@ -1844,7 +1850,7 @@ impl App {
             ((target-BAR_H)*0.035).min(8.0).min((available-target).max(0.0))
         }else if !retarget&&!self.mode_merging{self.panel_spring}else{0.0};
         if let Some(ui)=self.ui.as_mut() {
-            let required=(target+spring).max(if promote{self.merge_list_height}else{BAR_H}).ceil() as i32;
+            let required=(target+spring).max(if promote{self.merge_list_height+8.0_f32.min((available-self.merge_list_height).max(0.0))}else{BAR_H}).ceil() as i32;
             let grow=ui.canvas_height.is_some_and(|capacity|required>capacity);
             let enable=(promote||spring>0.0) && ui.canvas_height.is_none() && ui.background_effect.is_some()
                 && std::env::var("HKS_FIXED_CANVAS").as_deref()!=Ok("0");
@@ -1904,9 +1910,9 @@ impl App {
         }
         let t = self.panel_anim.elapsed().as_secs_f32();
         let spring=self.panel_spring;
-        let p = progress(t,if spring>0.0{0.210}else{0.19});
+        let p = progress(t,if spring>0.0{crate::animation::LIST_EXPAND_SECONDS}else{0.19});
         if spring>0.0{
-            self.panel_h=opening_list_height(self.panel_from,self.panel_to,spring,p);
+            self.panel_h=crate::animation::list_height(self.panel_from,self.panel_to,spring,p);
         }else{
             let ease=cubic_bezier(0.22,0.61,0.36,1.0,p);
             self.panel_h=self.panel_from+(self.panel_to-self.panel_from)*ease;
@@ -2384,34 +2390,6 @@ fn reconcile_scroll(px:f32,target:f32,max:f32,pinned:bool)->(f32,f32){
         (if settled {max}else{px.clamp(0.0,max)},max)
     }else{
         (px.clamp(0.0,max),target.clamp(0.0,max))
-    }
-}
-// A single gentle overshoot with a continuous tangent at the peak and
-// at rest. Width and header origin never move; the fixed canvas contains
-// the entire motion. This is intentionally not an oscillating spring.
-fn opening_list_height(from:f32,to:f32,overshoot:f32,p:f32)->f32{
-    let p=p.clamp(0.0,1.0);
-    if p>=1.0{return to;}
-    let peak=to+overshoot;
-    if p<=0.72{
-        let t=p/0.72;
-        let e=cubic_bezier(0.22,0.61,0.36,1.0,t);
-        from+(peak-from)*e
-    }else{
-        let t=(p-0.72)/0.28;
-        peak-overshoot*(t*t*(3.0-2.0*t))
-    }
-}
-#[cfg(test)]mod opening_list_tests{
-    use super::*;
-    #[test]fn bounded_single_overshoot_and_exact_settle(){
-        for target in [120.0,300.0,650.0]{
-            let extra=((target-BAR_H)*0.035).min(8.0);
-            assert!((opening_list_height(BAR_H,target,extra,0.0)-BAR_H).abs()<0.001);
-            assert!((opening_list_height(BAR_H,target,extra,0.72)-(target+extra)).abs()<0.001);
-            assert_eq!(opening_list_height(BAR_H,target,extra,1.0),target);
-            for i in 0..=1000{let h=opening_list_height(BAR_H,target,extra,i as f32/1000.0);assert!(h>=BAR_H-0.001&&h<=target+extra+0.001);}
-        }
     }
 }
 fn result_viewport_height(panel_height:f32)->f32{

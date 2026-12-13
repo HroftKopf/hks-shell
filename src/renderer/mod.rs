@@ -149,8 +149,7 @@ pub const REVEAL_IDLE: f32 = 1.0e6;
 /// Per-row reveal opacity at reveal time `t` (seconds since the list appeared),
 /// matching the shader's `reveal_a`. `t == REVEAL_IDLE` => fully opaque.
 fn reveal_alpha(t: f32, _row: usize) -> f32 {
-    let x = (t / REVEAL_FADE).clamp(0.0, 1.0);
-    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+    crate::animation::list_reveal(t / REVEAL_FADE)
 }
 
 /// Tunable glass appearance — the former `GlassStyle`, now feeding a GPU uniform.
