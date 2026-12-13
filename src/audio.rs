@@ -3,7 +3,7 @@ use std::{io::{BufRead,BufReader,Read,Write},process::{Child,Command,Stdio},sync
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
 pub struct Device {pub name:String,pub description:String,pub channels:Vec<(String,u32)>,pub muted:bool}
 impl Device {
-    pub fn volume(&self)->u32{self.channels.iter().map(|(_,v)|*v).max().unwrap_or(0).saturating_mul(100)/65536}
+    pub fn volume(&self)->u32{((u64::from(self.channels.iter().map(|(_,v)|*v).max().unwrap_or(0))*100+32768)/65536) as u32}
     pub fn stereo(&self)->bool{self.channels.len()==2&&self.channels[0].0=="front-left"&&self.channels[1].0=="front-right"}
     pub fn balance(&self)->f32{if !self.stereo(){return 0.5;}let l=self.channels[0].1 as f32;let r=self.channels[1].1 as f32;let m=l.max(r);if m==0.0{0.5}else{(1.0+(r-l)/m)*0.5}}
 }

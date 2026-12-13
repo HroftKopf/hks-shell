@@ -351,7 +351,7 @@ fn run_window(settings:bool) {
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()){16_000_000}else{100_000_000}};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{0}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()){16_000_000}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {

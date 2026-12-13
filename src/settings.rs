@@ -210,7 +210,8 @@ impl Settings {
         }
         true
     }
-    pub fn sound_pending(&self)->bool{self.audio.as_ref().is_some_and(|a|a.pending()||a.measuring)||self.sound_drag.is_some()||self.toggle_visual.is_some_and(|v|v.iter().any(|x|*x>0.0&&*x<1.0))}
+    pub fn sound_animating(&self)->bool{self.toggle_visual.is_some_and(|v|v.iter().any(|x|*x>0.0&&*x<1.0))}
+    pub fn sound_pending(&self)->bool{self.audio.as_ref().is_some_and(|a|a.pending()||a.measuring)||self.sound_drag.is_some()}
     pub fn text_cursor(&self)->bool{self.hover==Some(Hit::Search)}
     pub fn search_focused(&self)->bool{self.search_focused}
     pub fn unfocus_search(&mut self)->bool{let was=self.search_focused;self.search_focused=false;was}
@@ -492,7 +493,7 @@ impl Settings{
     pub fn poll_sound(&mut self)->bool{
         let Some(a)=self.audio.as_mut()else{return false;};let changed=a.poll();let level=a.level();
         let now=std::time::Instant::now();
-        let dt=self.sound_tick.replace(now).map_or(0.016,|last|now.duration_since(last).as_secs_f32()).min(0.1);
+        let dt=self.sound_tick.replace(now).map_or(0.016,|last|now.duration_since(last).as_secs_f32()).min(0.02);
         let targets=[a.muted(false),a.muted(true),self.config.sound.interface_sounds].map(|v|if v{1.0}else{0.0});
         let visual=self.toggle_visual.get_or_insert(targets);
         let mut animated=false;
@@ -506,8 +507,8 @@ impl Settings{
     }
     fn toggle_progress(&self,i:usize,on:bool)->f32{self.toggle_visual.map_or(if on{1.0}else{0.0},|v|v[i])}
     fn send_live_slider(&mut self,h:SoundHit,v:f32,final_value:bool){
-        if h==SoundHit::AlertVolume{return;}
         let value=(v.clamp(0.0,1.0)*100.0).round() as u32;
+        if h==SoundHit::AlertVolume{self.config.sound.alert_volume=value;return;}
         let now=std::time::Instant::now();
         if self.drag_sent.is_some_and(|(last,old)|old==value||(!final_value&&now.duration_since(last).as_millis()<33)){return;}
         let Some(d)=self.drag_device.as_ref()else{return;};
@@ -566,7 +567,7 @@ impl Settings{
     }
     pub fn release(&mut self)->bool{
         let Some((h,v))=self.sound_drag.take()else{return false;};
-        if h==SoundHit::AlertVolume{let mut s=self.config.sound.clone();s.alert_volume=(v*100.0).round() as u32;self.save_sound(s);return true;}
+        if h==SoundHit::AlertVolume{let mut s=self.config.sound.clone();s.alert_volume=(v*100.0).round() as u32;self.save_sound(s);self.drag_device=None;self.drag_sent=None;return true;}
         self.send_live_slider(h,v,true);self.drag_device=None;self.drag_sent=None;true
     }
     fn sound_scene(&self,root:&mut LayerNode,c:Rect){
