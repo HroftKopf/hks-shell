@@ -135,7 +135,7 @@ impl IconCache {
                 let sigma=(w.min(h) as f32/32.0)*3.0*(*level as f32/super::mode_selector::BLUR_LEVELS as f32);
                 image::imageops::blur(&padded,sigma.max(0.1)).into_raw()
             }
-            IconSource::Svg(tree) if self.ids.iter().any(|(name,id)|(name.starts_with("filetype:settings-")||name.starts_with("dark-ui:filetype:settings-")) && *id==Some(base)) => {
+            IconSource::Svg(tree) if self.ids.iter().any(|(name,id)|(name.starts_with("filetype:settings-")||name.starts_with("dark-ui:filetype:settings-")||name.starts_with("theme-ui:")) && *id==Some(base)) => {
                 // Vector coverage is integrated at the actual requested atlas
                 // size. Supersampling is a cache-miss cost, not per-frame work.
                 rasterize_svg_supersampled(tree,w,h)?
@@ -347,6 +347,9 @@ fn mixer_icon_aliases(app:&str)->&'static [&'static str]{
 pub fn resolve_icon(name: &str) -> Option<IconSource> {
     let dark=name.starts_with("dark-ui:");
     let name=name.strip_prefix("dark-ui:").unwrap_or(name);
+    let (phase,name)=if let Some((step,base))=name.strip_prefix("theme-ui:").and_then(|v|v.split_once(':')){
+        (step.parse::<u8>().ok()?.min(16) as f32/16.0,base)
+    }else{(if dark{1.0}else{0.0},name)};
     if let Some(path)=name.strip_prefix("wallpaper-photo:"){return Some(IconSource::Raster(image::open(path).ok()?.to_rgba8()));}
     if let Some(app)=name.strip_prefix("mixer-app:"){
         let (hint,title)=app.split_once('\n').unwrap_or((app,app));
@@ -377,9 +380,13 @@ pub fn resolve_icon(name: &str) -> Option<IconSource> {
             .find(|(k, _)| *k == key)
             .map(|(_, b)| *b)?;
         let themed;
-        let bytes=if dark{
-            themed=String::from_utf8_lossy(bytes).replace("#424247","#c8c8d0").replace("#515158","#c4c4ce").replace("#77777c","#a8a8b2").replace("#85858a","#8b8b98").replace("#005cbe","#6fa9ff");
-            themed.as_bytes()
+        let bytes=if phase>0.0{
+            let mut svg=String::from_utf8_lossy(bytes).into_owned();
+            for (from,a,b) in [("#424247",[66,66,71],[200,200,208]),("#515158",[81,81,88],[196,196,206]),("#77777c",[119,119,124],[168,168,178]),("#85858a",[133,133,138],[139,139,152]),("#005cbe",[0,92,190],[111,169,255])]{
+                let c=super::theme::mix_label([a[0],a[1],a[2],255],[b[0],b[1],b[2],255],phase);
+                svg=svg.replace(from,&format!("#{:02x}{:02x}{:02x}",c[0],c[1],c[2]));
+            }
+            themed=svg;themed.as_bytes()
         }else{bytes};
         let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
         return Some(IconSource::Svg(tree));

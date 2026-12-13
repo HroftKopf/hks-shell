@@ -86,16 +86,29 @@ pub const CONTROL_THUMB:[f32;4]=[0.99,0.99,0.99,1.0];
 const DARK_WINDOW:[f32;3]=[0.15,0.15,0.17];
 const DARK_SIDEBAR:[f32;3]=[0.115,0.115,0.13];
 const DARK_GROUP:[f32;3]=[0.165,0.165,0.185];
-pub fn dark_settings_scene(node:&mut super::hierarchy::LayerNode){
+pub fn mix_rgba(a:[f32;4],b:[f32;4],phase:f32)->[f32;4]{
+    let p=phase.clamp(0.0,1.0);
+    if p==0.0{return a;}if p==1.0{return b;}
+    std::array::from_fn(|i|a[i]+(b[i]-a[i])*p)
+}
+pub fn mix_label(a:[u8;4],b:[u8;4],phase:f32)->[u8;4]{
+    let p=phase.clamp(0.0,1.0);
+    std::array::from_fn(|i|(a[i] as f32+(b[i] as f32-a[i] as f32)*p).round() as u8)
+}
+/// Transform only semantic colors, not the geometry, texture or subtree opacity.
+/// A fresh light scene is built for each frame, so interpolation never accumulates.
+pub fn settings_scene_palette(node:&mut super::hierarchy::LayerNode,phase:f32){
+    let phase=phase.clamp(0.0,1.0);
+    if phase==0.0{return;}
     if let Some(p)=node.panel.as_mut(){
-        p.fill=dark_fill(p.fill,p.shadow_softness>0.0);
-        if p.outline[3]>0.0{
-            if p.outline[..3]==[0.0;3]{
-                p.outline[..3].copy_from_slice(&[0.86,0.86,0.90]);
-                p.outline[3]*=0.65;
-            }
-            else if p.outline==[1.0;4]&&p.radius>0.0{p.outline=[0.26,0.26,0.29,1.0];}
+        p.fill=mix_rgba(p.fill,dark_fill(p.fill,p.shadow_softness>0.0),phase);
+        let mut outline=p.outline;
+        if outline[3]>0.0{
+            if outline[..3]==[0.0;3]{
+                outline[..3].copy_from_slice(&[0.86,0.86,0.90]);outline[3]*=0.65;
+            }else if outline==[1.0;4]&&p.radius>0.0{outline=[0.26,0.26,0.29,1.0];}
         }
+        p.outline=mix_rgba(p.outline,outline,phase);
     }
     if let Some(l)=node.label.as_mut(){
         let rgb=[l.color[0],l.color[1],l.color[2]];
@@ -106,11 +119,27 @@ pub fn dark_settings_scene(node:&mut super::hierarchy::LayerNode){
             [0,92,190]=>[111,169,255],
             _=>rgb,
         };
-        l.color[..3].copy_from_slice(&out);
+        l.color=mix_label(l.color,[out[0],out[1],out[2],l.color[3]],phase);
     }
-    if let Some(i)=node.icon.as_mut(){dark_scene_icon(&mut i.name);}
-    for child in &mut node.children{dark_settings_scene(child);}
+    if let Some(icon)=node.icon.as_mut(){
+        // Bounded 16-step SVG palette cache for monochrome UI symbols.
+        // Installed application icons stay unchanged; their generic fallback
+        // changes at the midpoint without repeatedly scanning desktop files.
+        let mut dark=icon.name.clone();dark_scene_icon(&mut dark);
+        if dark!=icon.name{
+            if icon.name.starts_with("mixer-app:"){
+                if phase>=0.5{icon.name=dark;}
+            }else{
+                let step=(phase*16.0).round() as u8;
+                if step==16{icon.name=dark;}
+                else if step>0{icon.name=format!("theme-ui:{step}:{}",icon.name);}
+            }
+        }
+    }
+    for child in &mut node.children{settings_scene_palette(child,phase);}
 }
+#[allow(dead_code)]
+pub fn dark_settings_scene(node:&mut super::hierarchy::LayerNode){settings_scene_palette(node,1.0);}
 pub fn dark_scene_icon(name:&mut String){
     if name.starts_with("mixer-app:")||matches!(name.as_str(),
         "filetype:settings-search"|"filetype:settings-clear"|"filetype:settings-nav-back"|
@@ -150,6 +179,19 @@ fn dark_fill(c:[f32;4],shadow:bool)->[f32;4]{
 #[cfg(test)]
 mod dark_tests{
     use super::*;
+    #[test]fn theme_interpolates_colors_without_changing_alpha_or_geometry(){
+        let light=[250.0/255.0,250.0/255.0,250.0/255.0,1.0];
+        let dark=dark_fill(light,false);
+        assert_eq!(mix_rgba(light,dark,0.0),light);
+        assert_eq!(mix_rgba(light,dark,1.0),dark);
+        let half=mix_rgba(light,dark,0.5);
+        assert!((half[0]-(light[0]+dark[0])*0.5).abs()<0.00001);
+        assert_eq!(half[3],1.0);
+        assert_eq!(mix_label([31,31,34,255],[235,235,239,255],0.5),[133,133,137,255]);
+        let now=std::time::Instant::now();let duration=std::time::Duration::from_millis(200);
+        let track=crate::animation::Track::new(0.0,1.0,now,duration);
+        assert_eq!(track.sample(now),(0.0,false));assert_eq!(track.sample(now+duration/2),(0.5,false));assert_eq!(track.sample(now+duration),(1.0,true));
+    }
     #[test]fn settings_dark_elevations_are_swapped_and_subtle(){
         let window=dark_fill([250.0/255.0,250.0/255.0,250.0/255.0,1.0],false);
         let sidebar=dark_fill([237.0/255.0,237.0/255.0,238.0/255.0,1.0],false);

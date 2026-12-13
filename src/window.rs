@@ -86,6 +86,10 @@ impl Dispatch<wl_seat::WlSeat,()> for Preview{
 fn mouse_history_direction(button:u32)->Option<bool>{
     match button{0x113|0x116=>Some(false),0x114|0x115=>Some(true),_=>None}
 }
+fn keyboard_history_direction(key:u32,alt:bool)->Option<bool>{
+    match key{158=>Some(false),159=>Some(true),105 if alt=>Some(false),106 if alt=>Some(true),_=>None}
+}
+fn settings_input_debug()->bool{std::env::var_os("HKS_SETTINGS_INPUT_DEBUG").is_some()}
 impl Dispatch<wl_pointer::WlPointer,()> for Preview{
     fn event(s:&mut Self,p:&wl_pointer::WlPointer,event:wl_pointer::Event,_:&(),_:&Connection,_:&QueueHandle<Self>){
         if s.pointer.as_ref()!=Some(p){return;}
@@ -105,8 +109,13 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
             }
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Released),..}=>{if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.release();}}
             wl_pointer::Event::Button{button,state:WEnum::Value(wl_pointer::ButtonState::Pressed),..}=>{
-                if let (Some(forward),Some(settings),Some(_))=(mouse_history_direction(button),s.settings.as_mut(),s.pointer_position){
-                    if settings.history_navigation(forward,s.size){s.dirty=true;s.hover(s.pointer_position);}
+                // wl_pointer delivers button events for the focused surface;
+                // do not depend on a cached motion coordinate to navigate.
+                if let Some(settings)=s.settings.as_mut(){
+                    let direction=mouse_history_direction(button);
+                    let moved=direction.is_some_and(|forward|settings.history_navigation(forward,s.size));
+                    if settings_input_debug(){eprintln!("[settings-input] mouse button={button} (0x{button:x}) direction={direction:?} navigated={moved}");}
+                    if moved{s.dirty=true;s.hover(s.pointer_position);}
                 }
             }
             _=>{}
@@ -130,6 +139,14 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
             }
             wl_keyboard::Event::Key{key,state:WEnum::Value(wl_keyboard::KeyState::Pressed),..}=>{
                 if let Some(settings)=s.settings.as_mut(){
+                    let alt=s.keymap.as_ref().is_some_and(|state|state.mod_name_is_active(xkb::MOD_NAME_ALT,xkb::STATE_MODS_EFFECTIVE));
+                    let direction=keyboard_history_direction(key,alt);
+                    if let Some(forward)=direction{
+                        let moved=settings.history_navigation(forward,s.size);s.dirty|=moved;
+                        if settings_input_debug(){eprintln!("[settings-input] keyboard key={key} alt={alt} direction={direction:?} navigated={moved}");}
+                        return;
+                    }
+                    if settings_input_debug(){eprintln!("[settings-input] keyboard key={key} alt={alt}");}
                     if settings.wallpaper_editor_key(key){s.dirty=true;return;}
                     if settings.sound_menu_key(s.size,key){s.dirty=true;return;}
                     if settings.search_focused(){
@@ -361,7 +378,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
     let intro=crate::animation::Track::new(0.0,1.0,std::time::Instant::now(),std::time::Duration::from_millis(220));
     while !state.closed {
         let mut scrolled=false;
-        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_toggles();state.dirty|=s.poll_system_theme();state.dirty|=s.poll_notifications();state.dirty|=s.poll_displays();state.dirty|=s.poll_wallpaper();scrolled=s.poll_scroll(state.size);state.dirty|=scrolled;}
+        if let Some(s)=state.settings.as_mut(){state.dirty|=s.poll_sound();state.dirty|=s.poll_toggles();state.dirty|=s.poll_system_theme();state.dirty|=s.poll_theme_animation();state.dirty|=s.poll_notifications();state.dirty|=s.poll_displays();state.dirty|=s.poll_wallpaper();scrolled=s.poll_scroll(state.size);state.dirty|=scrolled;}
         if scrolled{state.hover(state.pointer_position);}
         if let Some(n)=state.notification.as_mut(){
             let previous=n.position().to_owned();state.dirty|=n.poll();if n.finished(){break;}
@@ -445,7 +462,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 _=>{std::thread::sleep(std::time::Duration::from_millis(16));}
             }
         }
-        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending()||s.scroll_animating()||s.toggles_animating()||s.notification_active()||s.displays_active()||s.system_theme_pending());
+        let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending()||s.scroll_animating()||s.toggles_animating()||s.notification_active()||s.displays_active()||s.system_theme_pending()||s.theme_animating());
         if state.dirty || audio_active || banner {
             events.dispatch_pending(&mut state).expect("preview dispatch");
             let _=conn.flush();
@@ -454,7 +471,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{if banner{2_000_000}else{0}}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()||s.scroll_animating()||s.toggles_animating()||s.notification_animating()||s.displays_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else if state.settings.as_ref().is_some_and(|s|s.notification_active()||s.displays_active()){250_000_000}else{100_000_000}};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{if banner{2_000_000}else{0}}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()||s.scroll_animating()||s.toggles_animating()||s.notification_animating()||s.displays_animating()||s.theme_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else if state.settings.as_ref().is_some_and(|s|s.notification_active()||s.displays_active()){250_000_000}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {
@@ -501,7 +518,15 @@ mod preview_tests {
 
 #[cfg(test)]
 mod mouse_history_tests{
-    use super::mouse_history_direction;
+    use super::{mouse_history_direction,keyboard_history_direction};
+    #[test]fn keyboard_browser_navigation_aliases(){
+        assert_eq!(keyboard_history_direction(158,false),Some(false));
+        assert_eq!(keyboard_history_direction(159,false),Some(true));
+        assert_eq!(keyboard_history_direction(105,true),Some(false));
+        assert_eq!(keyboard_history_direction(106,true),Some(true));
+        assert_eq!(keyboard_history_direction(105,false),None);
+        assert_eq!(keyboard_history_direction(106,false),None);
+    }
     #[test]fn evdev_side_buttons_map_to_browser_history(){
         for b in [0x113,0x116]{assert_eq!(mouse_history_direction(b),Some(false));}
         for b in [0x114,0x115]{assert_eq!(mouse_history_direction(b),Some(true));}
