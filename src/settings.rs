@@ -8,7 +8,7 @@ pub const CORNER_RADIUS:f32=16.0;
 const MAX_GROUP_WIDTH:f32=720.0;
 // Independent interface zoom, applied before Wayland output scaling.
 const UI_SCALE:f32=1.15;
-const SOUND_SCALE:f32=1.15;
+const SOUND_SCALE:f32=1.035;
 const SIDEBAR:f32=210.0;
 const PADDING:f32=8.0;
 const GAP:f32=10.0;
