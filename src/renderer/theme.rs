@@ -101,7 +101,11 @@ pub fn settings_scene_palette(node:&mut super::hierarchy::LayerNode,phase:f32){
     let phase=phase.clamp(0.0,1.0);
     if phase==0.0{return;}
     if let Some(p)=node.panel.as_mut(){
-        p.fill=mix_rgba(p.fill,dark_fill(p.fill,p.shadow_softness>0.0),phase);
+        let dark=if p.glass>0.0{
+            // Preserve a translucent, slightly elevated neutral material.
+            [0.29,0.29,0.32,p.fill[3]]
+        }else{dark_fill(p.fill,p.shadow_softness>0.0)};
+        p.fill=mix_rgba(p.fill,dark,phase);
         let mut outline=p.outline;
         if outline[3]>0.0{
             if outline[..3]==[0.0;3]{

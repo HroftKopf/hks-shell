@@ -17,6 +17,8 @@ pub struct Panel {
     pub opacity: f32,
     /// Positive values render a soft silhouette instead of a solid plate.
     pub shadow_softness: f32,
+    /// Opt-in analytic glass lighting; zero preserves the ordinary panel material.
+    pub glass: f32,
 }
 
 #[repr(C)]
@@ -70,7 +72,7 @@ impl PanelUniform {
         let (hw,hh,r)=curve.rect_panel(w/scale,h/scale);
         let (hw,hh,r)=(hw*scale,hh*scale,r*scale);
         let [sx,sy]=context.raster_scale();
-        Some(Self { rect:panel.rect, raster:[sx,sy,0.0,0.0],
+        Some(Self { rect:panel.rect, raster:[sx,sy,panel.glass.clamp(0.0,1.0),scale],
             panel:[hw,hh,r,curve.span], fill:panel.fill, outline:panel.outline,
             style:[panel.outline_width,panel.opacity,0.0,panel.shadow_softness.max(0.0)], clip:clip.0, planes:curve.planes })
     }
@@ -188,7 +190,7 @@ mod tests {
     fn panel()->Panel {
         Panel {rect:[20.0,40.0,220.0,400.0],radius:27.0,transition:1.0,
             fill:[0.02,0.02,0.02,0.3],outline:[1.0,1.0,1.0,0.35],
-            outline_width:0.9,opacity:1.0,shadow_softness:0.0}
+            outline_width:0.9,opacity:1.0,shadow_softness:0.0,glass:0.0}
     }
     #[test]
     fn geometry_is_independent_of_target_scale_and_position() {
@@ -209,6 +211,18 @@ mod tests {
         assert!(PanelUniform::resolve(p,RenderContext::new(900,600,1.0,1.0)).is_none());
     }
     #[test]
+    fn glass_material_is_opt_in_and_scale_aware(){
+        let mut p=panel();
+        let context=RenderContext::new(900,600,1.2,1.2);
+        let plain=PanelUniform::resolve(p,context).unwrap();
+        assert_eq!(plain.raster[2],0.0);
+        p.glass=0.8;
+        let glass=PanelUniform::resolve(p,context).unwrap();
+        assert_eq!(glass.raster[2],0.8);
+        assert_eq!(plain.rect,glass.rect);
+        assert_eq!(plain.planes,glass.planes);
+    }
+    #[test]
     fn uniform_layout_matches_wgsl() {
         assert_eq!(std::mem::size_of::<PanelUniform>(), (7+PLANES)*16);
     }
@@ -218,7 +232,7 @@ mod tests {
 mod scaled_tests {
     use super::*;
     #[test] fn scaled_compact_keeps_local_contour() {
-        let p=Panel{rect:[0.0,0.0,580.0,54.0],radius:27.0,transition:1.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.9,opacity:1.0,shadow_softness:0.0};
+        let p=Panel{rect:[0.0,0.0,580.0,54.0],radius:27.0,transition:1.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.9,opacity:1.0,shadow_softness:0.0,glass:0.0};
         let c=RenderContext::new(2000,1000,1.2,1.2);
         let clip=Rect([0.0,0.0,2000.0,1000.0]);
         let curve=Curve::for_height(1.0,27.0,54.0);
@@ -233,7 +247,7 @@ mod scaled_tests {
     use super::*;
     #[test]fn bounds_include_shadow_and_clip(){
         let c=RenderContext::new(2800,1200,1.2,1.2);
-        let p=Panel{rect:[100.0,100.0,40.0,20.0],radius:8.0,transition:0.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:10.0};
+        let p=Panel{rect:[100.0,100.0,40.0,20.0],radius:8.0,transition:0.0,fill:[1.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:10.0,glass:0.0};
         let u=PanelUniform::resolve(p,c).unwrap();let [x,y,w,h]=u.scissor(c,true).unwrap();
         assert!(x<=108&&y<=108&&x+w>=180&&y+h>=156);
         assert!(w<100&&h<100);

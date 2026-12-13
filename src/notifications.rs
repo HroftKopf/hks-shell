@@ -269,7 +269,7 @@ fn action_rects(r:Rect,n:usize)->Vec<Rect>{
     (0..n).map(|i|Rect([x+66.0+i as f32*(aw+6.0),y+h-30.0,aw,22.0])).collect()
 }
 fn inside(r:Rect,p:[f64;2])->bool{let [x,y,w,h]=r.0.map(f64::from);p[0]>=x&&p[0]<x+w&&p[1]>=y&&p[1]<y+h}
-fn panel(r:Rect,radius:f32,fill:[f32;4])->Panel{Panel{rect:r.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0}}
+fn panel(r:Rect,radius:f32,fill:[f32;4])->Panel{Panel{rect:r.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0,glass:0.0}}
 fn text(r:Rect,s:&str,size:f32,color:[u8;4],align:u8)->LayerNode{LayerNode{label:Some(Label{text:s.into(),rect:r,font_size:size,color,input_caret:None,row_align:align,align_right:false}),..Default::default()}}
 #[cfg(test)]mod tests{
     use super::*;

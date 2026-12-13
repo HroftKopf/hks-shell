@@ -268,7 +268,7 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1,()> for Preview {
 }
 
 fn panel(rect:[f32;4],fill:[f32;4])->Panel {
-    Panel{rect,radius:27.0,transition:1.0,fill,outline:[1.0,1.0,1.0,0.22],outline_width:0.9,opacity:1.0,shadow_softness:0.0}
+    Panel{rect,radius:27.0,transition:1.0,fill,outline:[1.0,1.0,1.0,0.22],outline_width:0.9,opacity:1.0,shadow_softness:0.0,glass:0.0}
 }
 fn preview_scene(size:[u32;2])->LayerNode {
     let [w,h]=size.map(|n|n as f32);

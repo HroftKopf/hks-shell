@@ -1,7 +1,7 @@
 // Independent positioned continuous-corner panels. Premultiplied alpha.
 struct Panel {
     rect: vec4<f32>, // logical x, y, width, height
-    raster: vec4<f32>, // target raster scale x/y
+    raster: vec4<f32>, // target raster scale x/y, glass strength, geometry scale
     panel: vec4<f32>, // half extents, corner extent, span
     fill: vec4<f32>,
     outline: vec4<f32>,
@@ -43,7 +43,11 @@ fn sd_continuous_panel(p: vec2<f32>) -> f32 {
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let p = frag.xy / u.raster.xy - u.rect.xy - u.rect.zw * 0.5;
     let d = sd_continuous_panel(p);
-    let aa = max(0.5 * length(vec2<f32>(dpdx(d), dpdy(d))), 0.0001);
+    let gradient = vec2<f32>(dpdx(d), dpdy(d));
+    let aa = max(0.5 * length(gradient), 0.0001);
+    // Convert to logical coordinates so the rim direction is scale invariant.
+    let grad_logical = gradient * u.raster.xy;
+    let normal = grad_logical / max(length(grad_logical), 0.00001);
     let logical = frag.xy / u.raster.xy;
     let visible = all(logical >= u.clip.xy) && all(logical < u.clip.xy + u.clip.zw);
     if (!visible) { return vec4<f32>(0.0); }
@@ -64,6 +68,26 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let ring = max(coverage - inner, 0.0);
     let fa = clamp(u.fill.a, 0.0, 1.0) * coverage;
     let oa = clamp(u.outline.a, 0.0, 1.0) * ring;
-    let rgb = u.outline.rgb * oa + u.fill.rgb * fa * (1.0 - oa);
-    return vec4<f32>(rgb, oa + fa * (1.0 - oa)) * clamp(u.style.y, 0.0, 1.0);
+    var rgb = u.outline.rgb * oa + u.fill.rgb * fa * (1.0 - oa);
+    var alpha = oa + fa * (1.0 - oa);
+    // Glass lighting is analytic, like the launcher's material. It does not
+    // sample desktop pixels; the compositor owns the actual backdrop blur.
+    if (u.raster.z > 0.0 && u.style.z < 0.5) {
+        let scale = max(u.raster.w, 0.001);
+        let depth = max(-d / scale, 0.0);
+        let vertical = clamp(p.y / max(u.rect.w * 0.5, 0.001), -1.0, 1.0);
+        let light = max(dot(normal, vec2<f32>(-0.60, -0.80)), 0.0);
+        let opposite = max(dot(normal, vec2<f32>(0.60, 0.80)), 0.0);
+        let luminance = dot(u.fill.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let dark = 1.0 - smoothstep(0.25, 0.85, luminance);
+        let rim = exp(-depth * depth / 1.5);
+        let bevel = exp(-depth * depth / 13.0);
+        let sheen = pow(max(1.0 - (vertical + 1.0) * 0.5, 0.0), 3.0);
+        let lowlight = clamp((opposite * rim * 0.12 + bevel * 0.025) * (1.0 - dark * 0.55) * u.raster.z * coverage, 0.0, 1.0);
+        rgb *= 1.0 - lowlight;
+        let reflection = clamp((rim * (0.055 + light * (0.30 + dark * 0.12)) + bevel * light * 0.065 + sheen * (0.035 + dark * 0.035)) * u.raster.z * coverage, 0.0, 1.0);
+        rgb = vec3<f32>(reflection) + rgb * (1.0 - reflection);
+        alpha = reflection + alpha * (1.0 - reflection);
+    }
+    return vec4<f32>(rgb, alpha) * clamp(u.style.y, 0.0, 1.0);
 }

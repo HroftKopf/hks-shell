@@ -127,7 +127,7 @@ impl GroupRenderer {
                     let (opacity,mask,clip,blur)=groups.pop().expect("balanced group plan");
                     let masked=mask.is_some();
                     let positioned=mask.unwrap_or(PositionedPanel{panel:Panel{rect:rect.0,radius:1.0,transition:0.0,
-                        fill:[0.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0},geometry_scale:1.0});
+                        fill:[0.0;4],outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0,glass:0.0},geometry_scale:1.0});
                     let p=positioned.panel;let scale=positioned.geometry_scale;
                     let curve=self.curves.get_rect(p.transition,p.radius/scale,p.rect[2]/scale,p.rect[3]/scale);
                     let Some(mut uniform)=PanelUniform::resolve_scaled(p,context,clip,&curve,scale) else {continue;};

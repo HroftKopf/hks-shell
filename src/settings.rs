@@ -1260,11 +1260,7 @@ impl Settings {
         let [sx,sy,sw,_]=l.sidebar.0;
         let search=search_rect(l.sidebar);
         let [x,y,_,h]=search.0;
-        let mut field=plate(search,h*0.5,[1.0;4]);
-        field.transition=0.0;
-        field.outline=[0.0,0.0,0.0,0.035];field.outline_width=0.6;
-        if self.search_focused{field.outline=ACCENT;field.outline_width=1.0;}
-        sidebar.children.push(LayerNode{panel:Some(field),..Default::default()});
+        sidebar.children.extend(search_glass_surface(search,self.search_focused));
         sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
         sidebar.children.push(search_label(search,&self.query,self.search_focused));
         if !self.query.is_empty(){
@@ -2000,17 +1996,24 @@ fn right_label(rect:[f32;4],text:&str,font_size:f32,color:[u8;4])->LayerNode{
     LayerNode{label:Some(Label{text:text.into(),rect:Rect(rect),font_size,color,input_caret:None,row_align:0,align_right:true}),..Default::default()}
 }
 fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
-    Panel{rect:rect.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0}
+    Panel{rect:rect.0,radius,transition:1.0,fill,outline:[0.0;4],outline_width:0.0,opacity:1.0,shadow_softness:0.0,glass:0.0}
 }
-// Shared capsule around Back/Forward. A restrained analytic shadow is
-// independent of the sidebar's much wider shadow.
+// Compact glass material for the two header controls only. Use one
+// continuous capsule so the arrows do not have individual reflective edges.
+fn glass_control(rect:Rect,focused:bool)->[LayerNode;2]{
+    let radius=rect.0[3]*0.5;
+    let mut glass=plate(rect,radius,[1.0,1.0,1.0,0.64]);
+    glass.transition=0.0;
+    glass.glass=0.88;
+    glass.outline=if focused{ACCENT}else{[0.0,0.0,0.0,0.12]};
+    glass.outline_width=if focused{1.0}else{0.7};
+    [control_shadow(rect,radius),LayerNode{panel:Some(glass),..Default::default()}]
+}
+fn search_glass_surface(rect:Rect,focused:bool)->[LayerNode;2]{
+    glass_control(rect,focused)
+}
 fn nav_surface(rect:Rect)->[LayerNode;2]{
-    let h=rect.0[3];
-    let mut capsule=plate(rect,h*0.5,[0.985,0.985,0.988,1.0]);
-    capsule.transition=0.0;
-    capsule.outline=[1.0;4];
-    capsule.outline_width=0.7;
-    [control_shadow(rect,h*0.5),LayerNode{panel:Some(capsule),..Default::default()}]
+    glass_control(rect,false)
 }
 fn control_shadow(rect:Rect,radius:f32)->LayerNode{
     let [x,y,w,h]=rect.0;
@@ -2252,7 +2255,7 @@ mod tests{
         assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Text(label,_) if label.text=="Wi-Fi" && (label.font_size-15.0*UI_SCALE).abs()<0.001)));
         assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Icon(icon,_) if icon.name==Page::Wifi.icon() && (icon.rect.0[2]-24.75*UI_SCALE).abs()<0.001)));
     }
-    #[test]fn navigation_capsule_has_independent_shadow_and_white_outline(){
+    #[test]fn navigation_capsule_has_independent_shadow_and_glass_material(){
         let l=layout(INITIAL).unwrap();
         let r=nav_rect(l.content,false);
         let rect=Rect([r.0[0],r.0[1],60.0,32.0]);
@@ -2262,8 +2265,20 @@ mod tests{
         assert_eq!(shadow.shadow_softness,12.0);
         assert_eq!(shadow.fill[3],0.03213);
         assert_eq!(capsule.rect,rect.0);
-        assert_eq!(capsule.outline,[1.0;4]);
+        assert_eq!(capsule.outline,[0.0,0.0,0.0,0.12]);
         assert_eq!(capsule.outline_width,0.7);
+        assert_eq!(capsule.glass,0.88);
+        assert_eq!(capsule.fill[3],0.64);
+        assert_eq!(shadow.glass,0.0);
+        let search=search_rect(l.sidebar);
+        for focused in [false,true]{
+            let field=search_glass_surface(search,focused)[1].panel.unwrap();
+            assert_eq!(field.rect,search.0);
+            assert_eq!(field.glass,capsule.glass);
+            assert_eq!(field.fill,capsule.fill);
+            assert_eq!(field.outline,if focused{ACCENT}else{capsule.outline});
+            assert_eq!(field.radius,search.0[3]*0.5);
+        }
         let forward=nav_rect(l.content,true);
         let back_hover=nav_hover(rect,r);
         let forward_hover=nav_hover(rect,forward);
