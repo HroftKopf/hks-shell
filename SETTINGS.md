@@ -19,3 +19,5 @@ Mouse side buttons navigate Settings history like browser Back/Forward, using th
 Settings history also accepts evdev keyboard Back/Forward and Alt+Left/Right when a mouse reports navigation as keyboard input. To diagnose missing events, launch the installed Settings binary with HKS_SETTINGS_INPUT_DEBUG=1. The log shows received button/key codes and whether a history move occurred. A compositor binding can consume a button before it reaches the application; no global bindings are changed.
 
 The sidebar account and categories pass under the fixed glass search capsule on scroll. The search retains input priority; the region above its top is clipped. Right pane and the three stabilized pages retain their existing layouts.
+
+The sidebar scrollbar supports left-button dragging (preserving the grab point), clicking its track to move the thumb, and wheel scrolling. Its hit area is wider than its visible thumb; scrolling remains bounded and the shared bottom padding is unchanged.

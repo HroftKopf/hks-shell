@@ -42,7 +42,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,ThemeChoice(bool),GlassStyle(bool),LauncherOpacity,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,DisplaySelect(usize),DisplayPicker(usize),DisplayItem(usize),DisplayDismiss,DisplayRefresh,DisplayKeep,DisplayRevert,DisplayCustomInput,DisplayCustomApply,DisplayCustomCancel,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,SidebarScrollbar,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,ThemeChoice(bool),GlassStyle(bool),LauncherOpacity,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationSearch,NotificationSearchClear,NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,DisplaySelect(usize),DisplayPicker(usize),DisplayItem(usize),DisplayDismiss,DisplayRefresh,DisplayKeep,DisplayRevert,DisplayCustomInput,DisplayCustomApply,DisplayCustomCancel,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const NOTIFICATION_POSITIONS:[(&str,&str);4]=[("top-right","Top right"),("top-left","Top left"),("bottom-right","Bottom right"),("bottom-left","Bottom left")];
@@ -82,6 +82,7 @@ pub struct Settings {
     history:Vec<Page>,
     history_index:usize,
     sidebar_scroll:f32,
+    sidebar_drag:Option<f32>, // offset from thumb top in design pixels
     scroll_motion:[crate::animation::SmoothScroll;6],
     launcher_scroll:f32,
     system_theme_job:Option<std::sync::mpsc::Receiver<Result<(),String>>>,
@@ -122,7 +123,7 @@ pub struct Settings {
     sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -184,6 +185,31 @@ fn scroll_limit(side:Rect,query:&str)->f32{
     let n=filtered_pages(query).len();
     if n==0{return 0.0;}
     padded_scroll_limit(filtered_top(n-1,query)+CATEGORY_H,sidebar_view(side).0[3])
+}
+// One geometry source for rendering, hit-testing and dragging.
+#[derive(Clone,Copy,Debug)]
+struct SidebarScrollbar{track:Rect,thumb:Rect,limit:f32}
+impl SidebarScrollbar{
+    fn grab_offset(self,y:f32)->f32{
+        if y>=self.thumb.0[1]&&y<=self.thumb.0[1]+self.thumb.0[3]{
+            y-self.thumb.0[1]
+        }else{self.thumb.0[3]*0.5}
+    }
+    fn scroll_at(self,y:f32,grab:f32)->f32{
+        let travel=self.track.0[3]-self.thumb.0[3];
+        if travel<=0.0{return 0.0;}
+        ((y-grab-self.track.0[1])/travel).clamp(0.0,1.0)*self.limit
+    }
+}
+fn sidebar_scrollbar(side:Rect,scroll:f32,query:&str)->Option<SidebarScrollbar>{
+    let limit=scroll_limit(side,query);
+    let [x,y,w,h]=sidebar_view(side).0;
+    if limit<=0.0||h<=20.0{return None;}
+    let thumb=(h*h/(h+limit)).max(20.0).min(h);
+    let offset=(h-thumb)*scroll.clamp(0.0,limit)/limit;
+    // Keep the 3px visual thumb but use a wider 9px hit area.
+    let track=Rect([x+w+0.0,y,9.0,h]);
+    Some(SidebarScrollbar{track,thumb:Rect([x+w+2.0,y+offset,3.0,thumb]),limit})
 }
 fn category_rows(side:Rect,scroll:f32,query:&str)->Vec<(Rect,Page)>{
     let view=sidebar_view(side);
@@ -375,6 +401,7 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     let l=layout(size)?;
     if !query.is_empty() && contains(clear_rect(l.sidebar),p){return Some(Hit::ClearSearch);}
     if contains(search_rect(l.sidebar),p){return Some(Hit::Search);}
+    if sidebar_scrollbar(l.sidebar,scroll,query).is_some_and(|bar|contains(bar.track,p)){return Some(Hit::SidebarScrollbar);}
     if contains(nav_rect(l.content,false),p){return Some(Hit::Back);}
     if contains(nav_rect(l.content,true),p){return Some(Hit::Forward);}
     if page==Page::General{
@@ -408,7 +435,7 @@ impl Settings {
     }
     fn show_page(&mut self,page:Page){
         if self.page==Page::Displays&&page!=Page::Displays{self.displays.decide(false);}
-        self.page=page;self.appearance_drag=None;self.launcher_scroll=0.0;self.scroll_motion[5].cancel();
+        self.page=page;self.sidebar_drag=None;self.appearance_drag=None;self.launcher_scroll=0.0;self.scroll_motion[5].cancel();
         self.display_menu=None;self.display_motion=Default::default();self.display_custom=None;self.display_scroll=0.0;self.scroll_motion[4].cancel();
         if page==Page::Displays{self.displays.refresh();}
         self.scroll_motion[1].cancel();self.scroll_motion[2].cancel();self.scroll_motion[3].cancel();
@@ -438,7 +465,7 @@ impl Settings {
     }
     pub fn history_navigation(&mut self,forward:bool,size:[u32;2])->bool{
         // A modal crop or active drag must not be interrupted by side buttons.
-        if self.wallpaper.editor.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some()||self.sound_drag.is_some(){return false;}
+        if self.wallpaper.editor.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some()||self.sound_drag.is_some()||self.sidebar_drag.is_some(){return false;}
         if (forward&&!self.can_forward())||(!forward&&!self.can_back()){return false;}
         for motion in &mut self.scroll_motion{motion.cancel();}
         self.unfocus_search();
@@ -447,6 +474,16 @@ impl Settings {
         true
     }
     pub fn pointer(&mut self,size:[u32;2],p:Option<[f64;2]>)->bool{
+        if let Some(grab)=self.sidebar_drag{
+            if let (Some(p),Some(l))=(p,layout(size)){
+                if let Some(bar)=sidebar_scrollbar(l.sidebar,self.sidebar_scroll,&self.query){
+                    let y=design_point(p)[1] as f32;let old=self.sidebar_scroll;
+                    self.sidebar_scroll=bar.scroll_at(y,grab);self.hover=Some(Hit::SidebarScrollbar);
+                    return old!=self.sidebar_scroll;
+                }
+            }
+            self.sidebar_drag=None;self.hover=None;return true;
+        }
         if let Some(old)=self.appearance_drag{if let (Some(p),Some(l))=(p,layout(size)){let v=appearance_opacity_at(launcher_scrolled(l.content,self.launcher_scroll),design_point(p));self.appearance_drag=Some(v);return v!=old;}else{return self.release();}}
         if let Some((hit,old))=self.crop_drag{
             if let (Some(p),Some(e))=(p,self.wallpaper.editor.as_mut()){
@@ -531,7 +568,7 @@ impl Settings {
             let remain=64usize.saturating_sub(self.query.chars().count());
             self.query.extend(text.chars().filter(|c|!c.is_control()).take(remain));
         }
-        self.scroll_motion[0].cancel();self.sidebar_scroll=0.0;self.hover=None;
+        self.scroll_motion[0].cancel();self.sidebar_scroll=0.0;self.sidebar_drag=None;self.hover=None;
     }
     pub fn submit_search(&mut self,size:[u32;2]){
         if self.display_custom.is_some(){self.apply_custom_scale();return;}
@@ -560,7 +597,7 @@ impl Settings {
         let Some(l)=layout(size) else{return false;};
         if !delta.is_finite(){return false;}
         if let Some(e)=self.wallpaper.editor.as_mut(){if contains(crop_image_rect(size,e),design_point(p)){e.set_zoom(e.zoom*(1.0-delta*0.002).clamp(0.8,1.2));return true;}return false;}
-        if self.sound_drag.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some(){return false;}
+        if self.sound_drag.is_some()||self.crop_drag.is_some()||self.appearance_drag.is_some()||self.sidebar_drag.is_some(){return false;}
         let c=sound_content(l.content);let now=std::time::Instant::now();
         if self.page==Page::Launcher&&contains(launcher_view(l.content),design_point(p)){return self.scroll_motion[5].wheel(self.launcher_scroll,delta/UI_SCALE,launcher_limit(l.content),now);}
         if self.page==Page::Displays&&contains(notification_view(l.content),design_point(p)){let limit=self.display_limit(l.content);return self.scroll_motion[4].wheel(self.display_scroll,delta/UI_SCALE,limit,now);}
@@ -573,7 +610,8 @@ impl Settings {
             let limit=self.sound_max_scroll(c);
             return self.scroll_motion[2].wheel(self.sound_scroll,delta/(UI_SCALE*SOUND_SCALE),limit,now);
         }
-        if !contains(sidebar_scroll_clip(l.sidebar),design_point(p)){return false;}
+        let point=design_point(p);
+        if !contains(sidebar_scroll_clip(l.sidebar),point)&&!sidebar_scrollbar(l.sidebar,self.sidebar_scroll,&self.query).is_some_and(|bar|contains(bar.track,point)){return false;}
         self.scroll_motion[0].wheel(self.sidebar_scroll,delta/UI_SCALE,scroll_limit(l.sidebar,&self.query),now)
     }
     pub fn scroll_animating(&self)->bool{self.scroll_motion.iter().any(|m|m.active())}
@@ -604,6 +642,12 @@ impl Settings {
         if self.display_custom.is_some()&&matches!(target,Some(Hit::Search|Hit::ClearSearch)){self.display_custom=None;}
         match target{
             Some(Hit::Search)=>{},
+            Some(Hit::SidebarScrollbar)=>{
+                if let Some(l)=layout(size){if let Some(bar)=sidebar_scrollbar(l.sidebar,self.sidebar_scroll,&self.query){
+                    let y=design_point(p)[1] as f32;let grab=bar.grab_offset(y);
+                    self.sidebar_scroll=bar.scroll_at(y,grab);self.sidebar_drag=Some(grab);self.hover=Some(Hit::SidebarScrollbar);
+                }}
+            }
             Some(Hit::ClearSearch)=>self.edit_search("",false,true),
             Some(Hit::Category(page))=>self.select(page),
             Some(Hit::Back)=>{self.history_navigation(false,size);}
@@ -1306,12 +1350,9 @@ impl Settings {
         }
         if filtered_pages(&self.query).is_empty(){let [vx,vy,vw,_]=view.0;categories.children.push(label([vx+7.0,vy+6.0,vw-14.0,30.0],"No results",13.0,SECONDARY));}
         sidebar.children.push(categories);
-        let limit=scroll_limit(l.sidebar,&self.query);
-        if limit>0.0{
-            let [vx,vy,vw,vh]=view.0;
-            let thumb=(vh*vh/(vh+limit)).max(20.0).min(vh);
-            let offset=(vh-thumb)*self.sidebar_scroll.clamp(0.0,limit)/limit;
-            sidebar.children.push(LayerNode{panel:Some(plate(Rect([vx+vw+2.0,vy+offset,3.0,thumb]),1.5,[0.28,0.34,0.39,0.30])),..Default::default()});
+        if let Some(bar)=sidebar_scrollbar(l.sidebar,self.sidebar_scroll,&self.query){
+            let alpha=if self.sidebar_drag.is_some(){0.58}else if self.hover==Some(Hit::SidebarScrollbar){0.45}else{0.30};
+            sidebar.children.push(LayerNode{panel:Some(plate(bar.thumb,1.5,[0.28,0.34,0.39,alpha])),..Default::default()});
         }
 
         let search=search_rect(l.sidebar);
@@ -1747,6 +1788,7 @@ impl Settings{
         }
     }
     pub fn release(&mut self)->bool{
+        if self.sidebar_drag.take().is_some(){self.hover=None;return true;}
         if let Some(value)=self.appearance_drag.take(){match crate::config::set_launcher_opacity(value){Ok(())=>{self.config=crate::config::Config::load();self.status=None;},Err(e)=>self.status=Some(e)}return true;}
         if self.crop_drag.take().is_some(){return true;}
         let Some((h,v))=self.sound_drag.take()else{return false;};
@@ -2260,7 +2302,7 @@ mod tests{
         }
     }
     #[test]fn translucent_sidebar_and_opaque_content_have_no_divider(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,[0.0;4]);
@@ -2286,7 +2328,7 @@ mod tests{
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -2398,7 +2440,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,sidebar_drag:None,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,theme_motion:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         assert!(!s.history_navigation(false,INITIAL));
         assert!(!s.history_navigation(true,INITIAL));
@@ -2544,6 +2586,25 @@ mod settings_structure_tests{
         for tinted in [false,true]{
             let [x,y,w,h]=glass_style_rect(l.content,tinted).0;
             assert_eq!(hit(MINIMUM,Page::Appearance,[(x+w*0.5)as f64,(y+h*0.5)as f64],0.0,""),Some(Hit::GlassStyle(tinted)));
+        }
+    }
+}
+
+#[cfg(test)]mod sidebar_drag_tests{
+    use super::*;
+    #[test]fn thumb_drag_preserves_grab_and_reaches_both_ends(){
+        for size in [MINIMUM,INITIAL,[1800,800]]{
+            let l=layout(size).unwrap();let limit=scroll_limit(l.sidebar,"");
+            if let Some(bar)=sidebar_scrollbar(l.sidebar,limit*0.4,""){
+                let y=bar.thumb.0[1]+bar.thumb.0[3]*0.31;
+                let grab=bar.grab_offset(y);
+                assert!((bar.scroll_at(y,grab)-limit*0.4).abs()<0.001);
+                assert_eq!(bar.scroll_at(bar.track.0[1]-20.0,grab),0.0);
+                assert_eq!(bar.scroll_at(bar.track.0[1]+bar.track.0[3]+20.0,grab),limit);
+                let x=bar.thumb.0[0]+1.0;
+                assert_eq!(hit(size,Page::General,[x as f64,y as f64],limit*0.4,""),Some(Hit::SidebarScrollbar));
+                assert_eq!(sidebar_scrollbar(l.sidebar,0.0,"__no_matching_page__").is_none(),true);
+            }
         }
     }
 }
