@@ -111,10 +111,17 @@ fn filtered_top(i:usize,query:&str)->f32{
 fn category_top(i:usize)->f32{
     i as f32*(CATEGORY_H+CATEGORY_GAP)+[4,12,15].into_iter().filter(|n|i>=*n).count() as f32*CATEGORY_GROUP_GAP
 }
+// Shared end-of-content spacing for every scrollable settings viewport.
+const SCROLL_BOTTOM_FRACTION:f32=1.0/3.0;
+fn padded_scroll_limit(content_height:f32,viewport_height:f32)->f32{
+    let viewport=viewport_height.max(0.0);
+    if content_height<=0.0||viewport<=0.0{return 0.0;}
+    (content_height+viewport*SCROLL_BOTTOM_FRACTION-viewport).max(0.0)
+}
 fn scroll_limit(side:Rect,query:&str)->f32{
     let n=filtered_pages(query).len();
     if n==0{return 0.0;}
-    (filtered_top(n-1,query)+CATEGORY_H-sidebar_view(side).0[3]).max(0.0)
+    padded_scroll_limit(filtered_top(n-1,query)+CATEGORY_H,sidebar_view(side).0[3])
 }
 fn category_rows(side:Rect,scroll:f32,query:&str)->Vec<(Rect,Page)>{
     let view=sidebar_view(side);
@@ -166,7 +173,11 @@ fn crop_controls(size:[u32;2])->[(Hit,Rect);4]{
 }
 fn wallpaper_cols(c:Rect)->usize{((wallpaper_view(c).0[2]+12.0)/130.0).floor().clamp(2.0,4.0) as usize}
 fn wallpaper_card(c:Rect,aspect:f32)->[f32;2]{let w=(wallpaper_view(c).0[2]-12.0*(wallpaper_cols(c)-1) as f32)/wallpaper_cols(c) as f32;[w,(w/aspect).min(102.0)+25.0]}
-fn wallpaper_limit(c:Rect,n:usize,aspect:f32)->f32{let rows=n.div_ceil(wallpaper_cols(c));(rows as f32*(wallpaper_card(c,aspect)[1]+10.0)-wallpaper_view(c).0[3]).max(0.0)}
+fn wallpaper_limit(c:Rect,n:usize,aspect:f32)->f32{
+    let rows=n.div_ceil(wallpaper_cols(c));
+    let height=(rows as f32*(wallpaper_card(c,aspect)[1]+10.0)-10.0).max(0.0);
+    padded_scroll_limit(height,wallpaper_view(c).0[3])
+}
 fn wallpaper_rows(c:Rect,n:usize,scroll:f32,aspect:f32)->Vec<(usize,Rect)>{
     let view=wallpaper_view(c);let [x,y,_,_]=view.0;let scroll=scroll.clamp(0.0,wallpaper_limit(c,n,aspect));
     let cols=wallpaper_cols(c);let [w,h]=wallpaper_card(c,aspect);
@@ -687,8 +698,11 @@ fn device_list_surface(list:Rect)->Rect{let [x,y,w,h]=list.0;Rect([x,y-2.0,w,h+4
 fn controls_top(count:usize)->f32{DEVICES_TOP+23.0+ROW_H*device_rows(count) as f32+15.0}
 fn advanced_top(count:usize,input:bool)->f32{controls_top(count)+ROW_H*(if input{3.0}else{4.0})+36.0}
 fn mixer_top(count:usize,input:bool)->f32{advanced_top(count,input)+23.0+ROW_H*2.0+50.0}
-const SOUND_BOTTOM_PAD:f32=60.0;
-fn sound_limit_height(content:Rect,count:usize,input:bool,height:f32)->f32{(mixer_top(count,input)+23.0+height.max(ROW_H)+SOUND_BOTTOM_PAD-content.0[3]).max(0.0)}
+fn sound_limit_height(content:Rect,count:usize,input:bool,height:f32)->f32{
+    let view=sound_view(content);
+    let end=content.0[1]+mixer_top(count,input)+23.0+height.max(ROW_H);
+    padded_scroll_limit(end-view.0[1],view.0[3])
+}
 #[cfg(test)]fn sound_limit(content:Rect,count:usize,input:bool,streams:usize)->f32{sound_limit_height(content,count,input,ROW_H*streams as f32)}
 fn mixer_row(c:Rect,count:usize,input:bool,index:usize,scroll:f32)->Rect{sound_row(c,mixer_top(count,input),index,scroll)}
 fn mixer_volume(r:Rect)->Rect{let [x,y,w,h]=r.0;let left=x+w*0.52;Rect([left,y+(h-18.0)*0.5,(x+w-106.0-left).max(16.0),18.0])}
@@ -1247,12 +1261,28 @@ mod tests{
         }
     }
     #[test]fn sound_scroll_leaves_bottom_space(){
-        let c=Rect([0.0,0.0,700.0,400.0]);
-        for input in [false,true]{
-            let height=ROW_H*6.0;let limit=sound_limit_height(c,2,input,height);
-            let bottom=mixer_top(2,input)+23.0+height-limit;
-            assert!((c.0[3]-bottom-SOUND_BOTTOM_PAD).abs()<0.001);
+        for viewport in [400.0,700.0,1000.0]{
+            let c=Rect([0.0,17.0,700.0,viewport]);let view=sound_view(c);
+            for input in [false,true]{
+                let height=ROW_H*12.0;let limit=sound_limit_height(c,2,input,height);
+                let bottom=c.0[1]+mixer_top(2,input)+23.0+height-limit;
+                assert!((view.0[1]+view.0[3]-bottom-view.0[3]/3.0).abs()<0.001);
+            }
         }
+    }
+    #[test]fn shared_scroll_padding_scales_with_viewport(){
+        for h in [300.0,600.0,900.0]{
+            assert!((padded_scroll_limit(h,h)-h/3.0).abs()<0.001);
+            assert!((padded_scroll_limit(h*2.0,h)-h*4.0/3.0).abs()<0.001);
+            assert_eq!(padded_scroll_limit(h*0.5,h),0.0);
+            assert_eq!(padded_scroll_limit(0.0,h),0.0);
+        }
+        let l=layout(MINIMUM).unwrap();let view=sidebar_view(l.sidebar);
+        let n=filtered_pages("").len();let end=filtered_top(n-1,"")+CATEGORY_H;
+        assert!((view.0[3]-end+scroll_limit(l.sidebar,"")-view.0[3]/3.0).abs()<0.001);
+        let c=l.content;let view=wallpaper_view(c);let n=24usize;let a=16.0/9.0;
+        let end=n.div_ceil(wallpaper_cols(c)) as f32*(wallpaper_card(c,a)[1]+10.0)-10.0;
+        assert!((view.0[3]-end+wallpaper_limit(c,n,a)-view.0[3]/3.0).abs()<0.001);
     }
     #[test]fn mixer_controls_and_zoom_geometry(){
         for size in [MINIMUM,INITIAL,[1800,1000]]{
