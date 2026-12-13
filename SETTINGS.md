@@ -1,0 +1,15 @@
+# Settings structure
+
+Wallpaper, Notifications and Sound are stabilized for the current phase: do not redesign their pages, change their controls, or replace their underlying functionality as part of unrelated settings work. Shared window chrome and bug fixes remain separate.
+
+Sidebar groups, in display and keyboard order:
+
+- Connectivity & power: Wi-Fi, Bluetooth, Network, Battery.
+- Appearance: Appearance, Displays, Wallpaper.
+- Shell: Desktop & Dock, Menu Bar, Launcher.
+- Alerts: Sound, Notifications, Focus.
+- System: General, Accessibility, Language, About.
+
+General owns configuration and links to system information. Launcher owns search, launcher geometry, material, opacity and navigation. Appearance owns the system color scheme, not individual component options.
+
+Next implementation phases: connectivity through NetworkManager / BlueZ; power through UPower; desktop/dock and menu bar when their actual features exist; accessibility and localization with real supported capabilities. No dummy toggles or unsupported settings should be presented as working. Displays persistence and arrangement editing remain follow-up work. Focus scheduling is a separate follow-up, not a rewrite of Notifications.

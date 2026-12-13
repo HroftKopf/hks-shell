@@ -7,3 +7,5 @@ The same click writes `org.gnome.desktop.interface color-scheme` through GSettin
 Launcher-specific controls now live in Settings → Launcher. Launcher opacity is an optional `glass.launcher_opacity` percentage (35–100); the slider previews the numerical setting and saves it on release. Reduce transparency forces fully opaque material without discarding the saved opacity. Corner radius and geometry remain read-only. The Launcher page uses shared smooth scrolling and one-third viewport bottom spacing.
 
 Existing image artwork is not inverted. Automatic scheduled theme switching is not implemented.
+
+Appearance presents fixed light and dark miniature previews. Both use the same system theme action. Settings uses one rounded window with an opaque sidebar, a 90% opaque content backing, and no sidebar divider or edge shadow. Controls remain fully opaque; the Wayland surface no longer advertises a fully opaque interior.

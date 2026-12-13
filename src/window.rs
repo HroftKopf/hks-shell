@@ -396,18 +396,14 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>) {
                 let [w,h]=state.size;
                 let region=compositor.create_region(&qh,());
                 if settings {
-                    // Input now covers the complete opaque window, not the
-                    // two old disjoint glass regions. Mark only the safely
-                    // opaque interior to avoid advertising rounded corners.
+                    // Input follows the entire rounded window. Its right
+                    // backing is translucent; never advertise it as opaque.
                     let radius=crate::settings::CORNER_RADIUS.ceil() as i32;
                     let wi=w as i32;let hi=h as i32;
                     let curve=crate::geometry::Curve::for_rect(0.0,radius as f32,w as f32,h as f32);
                     for [x,y,rw,rh] in curve.region_at((w as f32,h as f32),(wi,hi),(1.0,1.0),radius as f32,[w as f32*0.5,h as f32*0.5]){region.add(x,y,rw,rh);}
                     surface.set_input_region(Some(&region));
-                    region.subtract(0,0,wi,hi);
-                    region.add(radius,1,wi-2*radius,hi-2);
-                    region.add(1,radius,wi-2,hi-2*radius);
-                    surface.set_opaque_region(Some(&region));
+                    surface.set_opaque_region(None);
                 } else {
                     let curve=crate::geometry::Curve::for_height(1.0,27.0,h as f32);
                     for [x,y,w,h] in curve.region_padded_axes((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),27.0,[0.0,0.0]) {region.add(x,y,w,h);}

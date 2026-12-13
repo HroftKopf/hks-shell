@@ -18,6 +18,7 @@ const MUTED:[u8;4]=[150,150,155,255];
 const ACCENT:[f32;4]=[44.0/255.0,111.0/255.0,225.0/255.0,1.0];
 const ACCENT_TEXT:[u8;4]=[0,92,190,255];
 const WINDOW_FILL:[f32;4]=[250.0/255.0,250.0/255.0,250.0/255.0,1.0];
+const CONTENT_OPACITY:f32=0.90;
 const SIDEBAR_FILL:[f32;4]=[237.0/255.0,237.0/255.0,238.0/255.0,1.0];
 const GROUP_FILL:[f32;4]=[246.0/255.0,246.0/255.0,247.0/255.0,1.0];
 const ROW_H:f32=36.0;
@@ -30,7 +31,10 @@ pub const MINIMUM:[u32;2]=[782,500];
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Page {Wifi,Bluetooth,Network,Battery,General,Accessibility,Appearance,DesktopDock,Displays,MenuBar,Launcher,Wallpaper,Notifications,Sound,Focus,Language,About}
-const PAGES:[Page;17]=[Page::Wifi,Page::Bluetooth,Page::Network,Page::Battery,Page::General,Page::Accessibility,Page::Appearance,Page::DesktopDock,Page::Displays,Page::MenuBar,Page::Launcher,Page::Wallpaper,Page::Notifications,Page::Sound,Page::Focus,Page::Language,Page::About];
+// Connectivity & power / appearance / shell / alerts / system.
+// Keep the stabilized pages intact, and keep search/keyboard order aligned.
+const PAGES:[Page;17]=[Page::Wifi,Page::Bluetooth,Page::Network,Page::Battery,Page::Appearance,Page::Displays,Page::Wallpaper,Page::DesktopDock,Page::MenuBar,Page::Launcher,Page::Sound,Page::Notifications,Page::Focus,Page::General,Page::Accessibility,Page::Language,Page::About];
+const CATEGORY_GROUP_STARTS:[usize;4]=[4,7,10,13];
 impl Page {
     fn title(self)->&'static str {match self{Self::Wifi=>"Wi-Fi",Self::Bluetooth=>"Bluetooth",Self::Network=>"Network",Self::Battery=>"Battery",Self::General=>"General",Self::Accessibility=>"Accessibility",Self::Appearance=>"Appearance",Self::DesktopDock=>"Desktop & Dock",Self::Displays=>"Displays",Self::MenuBar=>"Menu Bar",Self::Launcher=>"Launcher",Self::Wallpaper=>"Wallpaper",Self::Notifications=>"Notifications",Self::Sound=>"Sound",Self::Focus=>"Focus",Self::Language=>"Language",Self::About=>"About"}}
     fn icon(self)->&'static str {match self{Self::Wifi=>"filetype:settings-wifi",Self::Bluetooth=>"filetype:settings-bluetooth",Self::Network=>"filetype:settings-network",Self::Battery=>"filetype:settings-battery",Self::General=>"filetype:settings-general",Self::Accessibility=>"filetype:settings-accessibility",Self::Appearance=>"filetype:settings-appearance",Self::DesktopDock=>"filetype:settings-desktop-dock",Self::Displays=>"filetype:settings-displays",Self::MenuBar=>"filetype:settings-menu-bar",Self::Launcher=>"filetype:settings-launcher",Self::Wallpaper=>"filetype:settings-wallpaper",Self::Notifications=>"filetype:settings-notifications",Self::Sound=>"filetype:settings-sound",Self::Focus=>"filetype:settings-focus",Self::Language=>"filetype:settings-language",Self::About=>"filetype:settings-about"}}
@@ -150,7 +154,7 @@ fn filtered_top(i:usize,query:&str)->f32{
     if query.trim().is_empty(){category_top(i)}else{i as f32*(CATEGORY_H+CATEGORY_GAP)}
 }
 fn category_top(i:usize)->f32{
-    i as f32*(CATEGORY_H+CATEGORY_GAP)+[4,12,15].into_iter().filter(|n|i>=*n).count() as f32*CATEGORY_GROUP_GAP
+    i as f32*(CATEGORY_H+CATEGORY_GAP)+CATEGORY_GROUP_STARTS.into_iter().filter(|n|i>=*n).count() as f32*CATEGORY_GROUP_GAP
 }
 // Shared end-of-content spacing for every scrollable settings viewport.
 const SCROLL_BOTTOM_FRACTION:f32=1.0/3.0;
@@ -225,8 +229,10 @@ fn wallpaper_rows(c:Rect,n:usize,scroll:f32,aspect:f32)->Vec<(usize,Rect)>{
     (0..n).filter_map(|i|{let r=Rect([x+(i%cols) as f32*(w+12.0),y+(i/cols) as f32*(h+10.0)-scroll,w,h]);r.intersect(view).map(|_|(i,r))}).collect()
 }
 fn config_rect(content:Rect)->Rect{
-    group_rect(content,167.0,1)
+    group_rect(content,59.0,1)
 }
+const GENERAL_LINKS:[Page;3]=[Page::About,Page::Language,Page::Accessibility];
+fn general_link(c:Rect,i:usize)->Rect{notification_row(c,131.0,i,0.0)}
 fn position_rect(content:Rect,up:bool)->Rect{
     let [x,y,w,_]=group_rect(content,59.0,2).0;
     Rect([x+w-12.0-if up{26.0}else{58.0},y+ROW_H+5.0,26.0,26.0])
@@ -276,9 +282,46 @@ fn notification_view(c:Rect)->Rect{let [x,y,w,h]=c.0;Rect([x,y+100.0,w,(h-100.0)
 fn notification_picker_rect(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
 fn notification_action(row:Rect)->Rect{let [x,y,w,h]=row.0;Rect([x+w-132.0,y+4.0,120.0,h-8.0])}
 fn theme_choice_rect(c:Rect,dark:bool)->Rect{
-    let [x,y,w,h]=notification_row(c,59.0,0,0.0).0;
-    let width=(w*0.43).min(168.0);let left=x+w-12.0-width;
-    Rect([left+if dark{width*0.5}else{0.0},y+4.0,width*0.5,h-8.0])
+    let [x,y,w,_]=group_rect(c,59.0,4).0;
+    let width=((w-44.0)*0.5).clamp(1.0,150.0);
+    let left=x+(w-2.0*width-14.0)*0.5;
+    Rect([left+if dark{width+14.0}else{0.0},y+9.0,width,126.0])
+}
+// These previews are illustrative artwork, not a second live theme renderer.
+// They are deliberately painted after the settings palette conversion.
+fn theme_preview(c:Rect,dark:bool,selected:bool,hover:bool,ui_dark:bool)->LayerNode{
+    let r=theme_choice_rect(c,dark);let [x,y,w,h]=r.0;
+    let mut node=LayerNode::default();
+    let preview=Rect([x+4.0,y+4.0,w-8.0,h-31.0]);
+    let [px,py,pw,ph]=preview.0;
+    let mut border=plate(Rect([x,y,w,h-23.0]),9.0,[0.0;4]);
+    border.transition=0.0;
+    border.outline=if selected{ACCENT}else if hover{if ui_dark{[0.8,0.8,0.85,0.28]}else{[0.0,0.0,0.0,0.18]}}else{[0.0;4]};
+    border.outline_width=if selected{2.0}else{1.0};
+    node.children.push(LayerNode{panel:Some(border),..Default::default()});
+    let mut wall=plate(preview,6.0,if dark{[0.12,0.18,0.33,1.0]}else{[0.32,0.60,0.86,1.0]});
+    wall.transition=0.0;
+    let mut art=LayerNode{panel:Some(wall),mask_to_panel:true,..Default::default()};
+    let desktop=Rect([px+pw*0.13,py+ph*0.17,pw*0.87,ph*0.83]);
+    let [dx,dy,dw,dh]=desktop.0;
+    let mut page=plate(desktop,4.0,if dark{[0.15,0.15,0.17,1.0]}else{WINDOW_FILL});page.transition=0.0;
+    let mut window=LayerNode{panel:Some(page),mask_to_panel:true,..Default::default()};
+    let mut sidebar=plate(Rect([dx,dy,dw*0.29,dh]),0.0,if dark{[0.115,0.115,0.13,1.0]}else{SIDEBAR_FILL});sidebar.transition=0.0;
+    window.children.push(LayerNode{panel:Some(sidebar),..Default::default()});
+    let neutral=if dark{[0.50,0.50,0.54,1.0]}else{[0.66,0.66,0.70,1.0]};
+    for i in 0..5{
+        let yy=dy+dh*(0.15+i as f32*0.15);
+        window.children.push(LayerNode{panel:Some(plate(Rect([dx+dw*0.035,yy,dw*0.21,dh*0.065]),1.5,if i==2{ACCENT}else{neutral})),..Default::default()});
+    }
+    for i in 0..2{
+        let yy=dy+dh*(0.19+i as f32*0.35);
+        window.children.push(LayerNode{panel:Some(plate(Rect([dx+dw*0.37,yy,dw*0.55,dh*0.24]),3.0,if dark{[0.20,0.20,0.22,1.0]}else{GROUP_FILL})),..Default::default()});
+        window.children.push(LayerNode{panel:Some(plate(Rect([dx+dw*0.41,yy+dh*0.08,dw*0.24,dh*0.035]),1.0,neutral)),..Default::default()});
+    }
+    art.children.push(window);node.children.push(art);
+    let color=if ui_dark{[235,235,239,255]}else{FG};
+    node.children.push(row_label([x,y+h-22.0,w,22.0],if dark{"Dark"}else{"Light"},13.0,color,2));
+    node
 }
 fn appearance_opacity_rect(c:Rect)->Rect{slider_rect(notification_row(c,167.0,1,0.0))}
 fn appearance_opacity_at(c:Rect,p:[f64;2])->u32{
@@ -292,7 +335,7 @@ fn launcher_view(c:Rect)->Rect{
     let [x,y,w,h]=c.0;Rect([x,y+55.0,w,(h-55.0).max(0.0)])
 }
 fn launcher_limit(c:Rect)->f32{
-    padded_scroll_limit(590.0-55.0,launcher_view(c).0[3])
+    padded_scroll_limit(662.0-55.0,launcher_view(c).0[3])
 }
 fn launcher_scrolled(c:Rect,scroll:f32)->Rect{let [x,y,w,h]=c.0;Rect([x,y-scroll.clamp(0.0,launcher_limit(c)),w,h])}
 fn launcher_hit(c:Rect,p:[f64;2],scroll:f32)->Option<Hit>{
@@ -312,7 +355,10 @@ fn hit(size:[u32;2],page:Page,p:[f64;2],scroll:f32,query:&str)->Option<Hit>{
     if contains(search_rect(l.sidebar),p){return Some(Hit::Search);}
     if contains(nav_rect(l.content,false),p){return Some(Hit::Back);}
     if contains(nav_rect(l.content,true),p){return Some(Hit::Forward);}
-    if page==Page::General && contains(config_rect(l.content),p){return Some(Hit::OpenConfig);}
+    if page==Page::General{
+        if contains(config_rect(l.content),p){return Some(Hit::OpenConfig);}
+        for (i,page) in GENERAL_LINKS.into_iter().enumerate(){if contains(general_link(l.content,i),p){return Some(Hit::Category(page));}}
+    }
     if page==Page::Appearance{
         for dark in [false,true]{if contains(theme_choice_rect(l.content,dark),p){return Some(Hit::ThemeChoice(dark));}}
     }
@@ -1228,8 +1274,7 @@ impl Settings {
             sidebar.children.push(LayerNode{panel:Some(plate(Rect([vx+vw+2.0,vy+offset,3.0,thumb]),1.5,[0.28,0.34,0.39,0.30])),..Default::default()});
         }
 
-        // The common opaque backing already supplies the content color.
-        // Do not cover the sidebar shadow with another opaque rectangle.
+        // The root backing supplies the content color. Keep controls opaque.
         let mut content=LayerNode{clip:Some(l.content),..Default::default()};
         let [_,y,_,_]=l.content.0;
         let [group_x,_,group_w,_]=group_rect(l.content,59.0,1).0;
@@ -1246,14 +1291,9 @@ impl Settings {
 
         match self.page{
             Page::General=>{
-                add_group(&mut content,l.content,59.0,"Search",&[
-                    ("Search sources","Apps, Files, Clipboard"),
-                    ("Calculator","Built-in"),
-                ],false,false);
-                add_group(&mut content,l.content,167.0,"Configuration",&[
-                    ("Configuration file","Open ›"),
-                ],true,self.hover==Some(Hit::OpenConfig));
-                if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+234.0,group_w-8.0,55.0],status,12.0,SECONDARY));}
+                add_group(&mut content,l.content,59.0,"Configuration",&[("Configuration file","Open ›")],true,self.hover==Some(Hit::OpenConfig));
+                add_group(&mut content,l.content,131.0,"System information",&[("About","›"),("Language","›"),("Accessibility","›")],false,false);
+                if let Some(status)=&self.status{content.children.push(label([group_x+4.0,y+274.0,group_w-8.0,55.0],status,12.0,SECONDARY));}
             }
             Page::Launcher=>{
                 let c=launcher_scrolled(l.content,self.launcher_scroll);
@@ -1283,21 +1323,17 @@ impl Settings {
                 body.children.push(row_label([x+w+5.0,y,52.0,h],&format!("{opacity}%"),11.0,SECONDARY,3));
                 add_toggle_progress(&mut body,toggle_rect(transparency_row(c)),self.toggle_progress(3,reduced),self.hover==Some(Hit::ReduceTransparency));
                 add_group(&mut body,c,311.0,"Corners",&[("Launcher corner radius",&radius),("Corners","Continuous")],false,false);
-                add_group(&mut body,c,419.0,"Navigation",&[("Mode selector","Tab"),("Browse results","Down"),("Close launcher","Esc")],false,false);
-                if let Some(status)=&self.status{body.children.push(label([gx+4.0,c.0[1]+558.0,gw-8.0,32.0],status,12.0,SECONDARY));}
+                add_group(&mut body,c,419.0,"Search & navigation",&[("Search sources","Apps, Files, Clipboard"),("Calculator","Built-in"),("Mode selector","Tab"),("Browse results","Down"),("Close launcher","Esc")],false,false);
+                if let Some(status)=&self.status{body.children.push(label([gx+4.0,c.0[1]+630.0,gw-8.0,32.0],status,12.0,SECONDARY));}
                 content.children.push(body);
             }
             Page::Appearance=>{
-                add_group(&mut content,l.content,59.0,"Theme",&[("Appearance","")],false,false);
-                for (dark,name) in [(false,"Light"),(true,"Dark")]{
-                    let r=theme_choice_rect(l.content,dark);let active=self.config.theme.is_dark()==dark;
-                    let mut fill=plate(r,5.0,if active{ACCENT}else if self.hover==Some(Hit::ThemeChoice(dark)){[0.93,0.93,0.94,1.0]}else{[0.985,0.985,0.99,1.0]});
-                    fill.transition=0.0;
-                    content.children.push(LayerNode{panel:Some(fill),..Default::default()});
-                    content.children.push(row_label(r.0,name,13.0,if active{[255;4]}else{FG},2));
-                }
+                let r=group_rect(l.content,59.0,4);
+                let mut panel=plate(r,9.0,GROUP_FILL);panel.transition=0.0;
+                content.children.push(label([group_x+4.0,y+59.0,group_w-8.0,22.0],"Appearance",13.0,FG));
+                content.children.push(LayerNode{panel:Some(panel),..Default::default()});
                 let status=self.system_theme_status.as_deref().unwrap_or("Sets the system color scheme and hks-shell appearance. Apps with their own theme may not follow it.");
-                content.children.push(label([group_x+4.0,y+135.0,group_w-8.0,70.0],status,12.0,SECONDARY));
+                content.children.push(label([group_x+4.0,y+239.0,group_w-8.0,65.0],status,12.0,SECONDARY));
             }
             Page::Displays=>self.display_scene(&mut content,l.content),
             Page::Notifications=>self.notification_scene(&mut content,l.content),
@@ -1321,7 +1357,7 @@ impl Settings {
             Page::Accessibility=>{
                 let reduced=self.config.glass.reduce_transparency;
                 add_group(&mut content,l.content,59.0,"Display",&[("Reduce transparency",if reduced{"On"}else{"Off"})],false,false);
-                content.children.push(label([group_x+4.0,y+135.0,group_w-8.0,44.0],"Change transparency in Appearance. More accessibility controls are not implemented yet.",12.0,SECONDARY));
+                content.children.push(label([group_x+4.0,y+135.0,group_w-8.0,44.0],"Launcher transparency is managed in Launcher. More accessibility controls are not implemented yet.",12.0,SECONDARY));
             }
             page=>{
                 let message=match page{
@@ -1333,18 +1369,27 @@ impl Settings {
                 content.children.push(label([group_x+4.0,y+66.0,group_w-8.0,30.0],message,14.0,SECONDARY));
             }
         }
-        // A single opaque window eliminates the old translucent gutter and
-        // perimeter. The right pane is flush with this background.
+        // One outer contour; the opaque sidebar covers the translucent backing.
+        // No separator or edge shadow between the two areas.
         let mut background=plate(Rect([0.0,0.0,size[0] as f32,size[1] as f32]),CORNER_RADIUS,WINDOW_FILL);
         background.transition=0.0;
         let mut root=LayerNode{panel:Some(background),mask_to_panel:true,..Default::default()};
-        root.children.push(sidebar_shadow(l.sidebar));
-        root.children.extend([content,sidebar,sidebar_divider(l.sidebar)]);
+        root.children.extend([content,sidebar]);
         if let Some(e)=self.wallpaper.editor.as_ref(){root.children.push(self.crop_scene(size,e));}
         // Transform every interactive subtree together; the outer window
         // contour stays in unscaled compositor logical coordinates.
         for child in &mut root.children{child.transform.scale=UI_SCALE;}
-        if self.config.theme.is_dark(){crate::renderer::theme::dark_settings_scene(&mut root);}
+        let dark=self.config.theme.is_dark();
+        if dark{crate::renderer::theme::dark_settings_scene(&mut root);}
+        // Apply alpha after semantic palette conversion, only to the base
+        // panel. The subtree opacity stays one, preserving text and widgets.
+        if let Some(bg)=root.panel.as_mut(){bg.fill[3]=CONTENT_OPACITY;}
+        if self.page==Page::Appearance&&self.wallpaper.editor.is_none(){
+            for preview_dark in [false,true]{
+                let mut preview=theme_preview(l.content,preview_dark,dark==preview_dark,self.hover==Some(Hit::ThemeChoice(preview_dark)),dark);
+                preview.transform.scale=UI_SCALE;root.children.push(preview);
+            }
+        }
         root
     }
 }
@@ -1978,23 +2023,6 @@ fn sidebar_surface(rect:Rect)->LayerNode{
     // No extra full-window isolation pass or inset white frame.
     LayerNode{panel:Some(p),..Default::default()}
 }
-// A narrow analytic edge shadow rather than a second floating window.
-// The root mask clips the top and bottom; only the right tail is visible.
-const SHADOW_SOFTNESS:f32=4.0;
-const SHADOW_ALPHA:f32=0.015;
-fn sidebar_divider(rect:Rect)->LayerNode{
-    let [_,_,right,h]=sidebar_backing(rect).0;
-    let mut line=plate(Rect([right,0.0,1.0/UI_SCALE,h]),0.0,[0.0,0.0,0.0,0.10]);
-    line.transition=0.0;
-    LayerNode{panel:Some(line),..Default::default()}
-}
-fn sidebar_shadow(rect:Rect)->LayerNode{
-    let [_,_,right,h]=sidebar_backing(rect).0;
-    let mut shadow=plate(Rect([right-2.0,0.0,2.0,h]),0.0,[0.0,0.0,0.0,SHADOW_ALPHA]);
-    shadow.transition=0.0;
-    shadow.shadow_softness=SHADOW_SOFTNESS/UI_SCALE;
-    LayerNode{panel:Some(shadow),..Default::default()}
-}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -2129,28 +2157,23 @@ mod tests{
         let gap_x=(l.sidebar.0[0]+l.sidebar.0[2]+l.content.0[0])*0.5;
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
-    #[test]fn opaque_light_window_and_integrated_sidebar(){
+    #[test]fn translucent_content_and_opaque_sidebar_have_no_divider(){
         let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),launcher_scroll:0.0,system_theme_job:None,system_theme_status:None,displays:Default::default(),display_scroll:0.0,display_menu:None,display_motion:Default::default(),display_custom:None,notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),notification_query:String::new(),notification_search_focused:false,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,appearance_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
-        assert_eq!(bg.fill,WINDOW_FILL);
+        assert_eq!(bg.fill,[WINDOW_FILL[0],WINDOW_FILL[1],WINDOW_FILL[2],CONTENT_OPACITY]);
         assert_eq!(bg.transition,0.0);
-        let sidebar=root.children[2].panel.unwrap();
+        let sidebar=root.children[1].panel.unwrap();
         assert_eq!(sidebar.fill,SIDEBAR_FILL);
         assert_eq!(sidebar.outline_width,0.0);
         assert_eq!(sidebar.radius,0.0);
         assert_eq!(sidebar.rect,sidebar_backing(layout(INITIAL).unwrap().sidebar).0);
         assert_eq!(sidebar.rect[0],0.0);
         assert_eq!(sidebar.rect[1],0.0);
-        assert_eq!(root.children[2].transform.scale,UI_SCALE);
-        let shadow=root.children[0].panel.unwrap();
-        assert!((shadow.shadow_softness*UI_SCALE-SHADOW_SOFTNESS).abs()<0.001);
-        assert_eq!(shadow.fill[3],SHADOW_ALPHA);
-        assert_eq!(shadow.rect[0]+shadow.rect[2],sidebar.rect[2]);
-        assert!(root.children[1].panel.is_none());
-        let divider=root.children[3].panel.unwrap();
-        assert_eq!(divider.rect[0],sidebar.rect[2]);
-        assert!((divider.rect[2]*UI_SCALE-1.0).abs()<0.001);
+        assert_eq!(root.children[1].transform.scale,UI_SCALE);
+        assert_eq!(root.children.len(),2);
+        assert!(root.children[0].panel.is_none());
+        assert_eq!(root.transform.opacity,1.0);
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
@@ -2355,6 +2378,30 @@ mod desktop_theme_tests{
         for scroll in [0.0,60.0,100.0]{
             let r=appearance_opacity_rect(launcher_scrolled(c,scroll)).0;
             assert_eq!(launcher_hit(c,[(r[0]+r[2]*0.5)as f64,(r[1]+r[3]*0.5)as f64],scroll),Some(Hit::LauncherOpacity));
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod settings_structure_tests{
+    use super::*;
+    #[test]fn groups_and_search_follow_the_same_order(){
+        assert_eq!(CATEGORY_GROUP_STARTS,[4,7,10,13]);
+        assert_eq!(PAGES[4..7],[Page::Appearance,Page::Displays,Page::Wallpaper]);
+        assert_eq!(PAGES[10..13],[Page::Sound,Page::Notifications,Page::Focus]);
+        assert_eq!(filtered_pages(""),PAGES.to_vec());
+        for i in CATEGORY_GROUP_STARTS{assert!((category_top(i)-category_top(i-1)-CATEGORY_H-CATEGORY_GAP-CATEGORY_GROUP_GAP).abs()<0.001);}
+    }
+    #[test]fn theme_previews_and_general_links_are_clickable(){
+        let l=layout(INITIAL).unwrap();
+        for dark in [false,true]{
+            let [x,y,w,h]=theme_choice_rect(l.content,dark).0;
+            assert_eq!(hit(INITIAL,Page::Appearance,[(x+w*0.5) as f64,(y+h*0.5) as f64],0.0,""),Some(Hit::ThemeChoice(dark)));
+        }
+        for (i,page) in GENERAL_LINKS.into_iter().enumerate(){
+            let [x,y,w,h]=general_link(l.content,i).0;
+            assert_eq!(hit(INITIAL,Page::General,[(x+w*0.5) as f64,(y+h*0.5) as f64],0.0,""),Some(Hit::Category(page)));
         }
     }
 }
