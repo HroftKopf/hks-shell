@@ -38,7 +38,7 @@ impl Page {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationApp(usize),NotificationAppFlag(usize),NotificationAppBack,NotificationClear,NotificationTest,Audio(SoundHit)}
+enum Hit {Category(Page),Search,ClearSearch,Back,Forward,OpenConfig,PositionDown,PositionUp,ReduceTransparency,WallpaperFile(usize),WallpaperAdd,CropPan,CropZoom,CropReset,CropCancel,CropApply,NotificationEnabled,NotificationSounds,NotificationFlag(usize),NotificationPosition,NotificationDuration,NotificationCount,NotificationMenuItem(usize),NotificationMenuDismiss,NotificationTab(u8),NotificationApp(usize),NotificationAppFlag(usize,usize),NotificationClear,NotificationTest,Audio(SoundHit)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum SoundHit{Tab(bool),DeviceRow(usize),Volume(bool),Mute(bool),Balance,ResetBalance,TestChannel(bool),Meter,Effects,AlertVolume,AlertSound,Preview,StreamVolume(u32),StreamMute(u32),AppVolume(u64),AppMute(u64),ExpandApp(u64),Refresh,MenuItem(usize),DismissMenu}
 const NOTIFICATION_POSITIONS:[(&str,&str);4]=[("top-right","Top right"),("top-left","Top left"),("bottom-right","Bottom right"),("bottom-left","Bottom left")];
@@ -81,6 +81,7 @@ pub struct Settings {
     scroll_motion:[crate::animation::SmoothScroll;4],
     notification_scroll:f32,notification_tab:u8,notification_app:Option<String>,notification_index:crate::notifications::HistoryIndex,
     notification_tab_visual:f32,notification_tab_motion:Option<crate::animation::Track>,notification_menu:NotificationMenu,
+    notification_app_motion:std::collections::BTreeMap<String,AppDisclosure>,
     query:String,
     search_focused:bool,
     account:String,
@@ -105,11 +106,11 @@ pub struct Settings {
     peak_until:Option<std::time::Instant>,
     drag_device:Option<crate::audio::Device>,
     drag_sent:Option<(std::time::Instant,u32)>,
-    toggle_visual:Option<[crate::animation::ToggleMotion;14]>,
+    toggle_visual:Option<[crate::animation::ToggleMotion;10]>,
     sound_tick:Option<std::time::Instant>,
 }
 impl Default for Settings {
-    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
+    fn default()->Self {Self{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::load(),audio:Some(crate::audio::Audio::new()),wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None}}
 }
 
 fn layout(size:[u32;2])->Option<crate::renderer::layout::SplitLayout>{
@@ -223,6 +224,42 @@ fn position_rect(content:Rect,up:bool)->Rect{
     let [x,y,w,_]=group_rect(content,59.0,2).0;
     Rect([x+w-12.0-if up{26.0}else{58.0},y+ROW_H+5.0,26.0,26.0])
 }
+const APP_PERMISSION_LABELS:[&str;4]=["Allow notifications","Play sounds","Show banners","Keep history"];
+fn app_flags(app:&crate::config::NotificationApp)->[bool;4]{[app.enabled,app.sounds,app.banners,app.history]}
+struct AppDisclosure{
+    phase:f32,track:Option<crate::animation::Track>,toggles:[crate::animation::ToggleMotion;4],
+}
+impl AppDisclosure{
+    fn new(flags:[bool;4])->Self{Self{phase:0.0,track:None,toggles:flags.map(crate::animation::ToggleMotion::new)}}
+    fn active(&self)->bool{self.track.is_some()||self.toggles.iter().any(|t|t.active())}
+    fn retarget(&mut self,open:bool,now:std::time::Instant){
+        let to=if open{1.0}else{0.0};
+        let seconds=if open{0.22}else{0.18};
+        self.track=Some(crate::animation::Track::new(self.phase,to,now,std::time::Duration::from_secs_f32(seconds*(to-self.phase).abs().max(0.05))));
+    }
+    fn tick(&mut self,now:std::time::Instant,flags:[bool;4])->bool{
+        let mut changed=false;
+        if let Some(t)=self.track{let (phase,done)=t.sample(now);self.phase=phase;changed=true;if done{self.track=None;}}
+        for (t,on) in self.toggles.iter_mut().zip(flags){changed|=t.update(on,now);}
+        changed
+    }
+}
+#[derive(Clone,Copy,Debug)]
+struct AppDisclosureRow{header:Rect,reveal:f32}
+impl AppDisclosureRow{
+    fn permission(&self,i:usize)->Rect{let [x,y,w,h]=self.header.0;Rect([x,y+h+i as f32*ROW_H,w,ROW_H])}
+    fn permission_visible(&self,i:usize)->bool{self.reveal+0.01>=(i+1) as f32*ROW_H}
+}
+fn app_disclosure_layout(base:Rect,phases:impl Iterator<Item=f32>)->Vec<AppDisclosureRow>{
+    let [x,mut y,w,h]=base.0;
+    phases.map(|phase|{
+        let reveal=ROW_H*APP_PERMISSION_LABELS.len() as f32*phase.clamp(0.0,1.0);
+        let row=AppDisclosureRow{header:Rect([x,y,w,h]),reveal};y+=h+reveal;row
+    }).collect()
+}
+fn app_permission_divider(x:f32,y:f32,w:f32)->LayerNode{
+    LayerNode{panel:Some(plate(Rect([x+12.0,y,w-24.0,1.0]),0.5,[0.28,0.34,0.39,0.085])),..Default::default()}
+}
 fn notification_row(c:Rect,top:f32,i:usize,scroll:f32)->Rect{let [x,y,w,_]=group_rect(c,top-scroll,1).0;Rect([x,y+i as f32*ROW_H,w,ROW_H])}
 fn notification_tabs(c:Rect)->Rect{let [x,y,w,_]=group_rect(c,59.0,1).0;Rect([x,y-23.0,w,30.0])}
 fn notification_tab_rect(c:Rect,i:u8)->Rect{let [x,y,w,h]=notification_tabs(c).0;let w=w/3.0;Rect([x+i as f32*w,y,w,h])}
@@ -266,7 +303,7 @@ impl Settings {
     fn show_page(&mut self,page:Page){
         self.page=page;
         self.scroll_motion[1].cancel();self.scroll_motion[2].cancel();self.scroll_motion[3].cancel();
-        self.notification_scroll=0.0;self.notification_tab=0;self.notification_app=None;self.notification_tab_visual=0.0;self.notification_tab_motion=None;self.notification_menu=Default::default();
+        self.notification_scroll=0.0;self.notification_tab=0;self.notification_app=None;self.notification_tab_visual=0.0;self.notification_tab_motion=None;self.notification_menu=Default::default();self.notification_app_motion.clear();
         if page==Page::Notifications{self.notification_index.refresh(true);}
         if page==Page::Wallpaper{self.wallpaper.refresh();self.wallpaper_scroll=0.0;}
         if page==Page::Sound{if self.audio.is_none(){self.audio=Some(crate::audio::Audio::new());}}
@@ -340,8 +377,8 @@ impl Settings {
     pub fn sound_animating(&self)->bool{self.alert_animation.active()||!self.mixer_motion.is_empty()||self.tab_motion.is_some()}
     pub fn toggles_animating(&self)->bool{self.toggle_visual.as_ref().is_some_and(|v|v.iter().any(|x|x.active()))}
     pub fn poll_toggles(&mut self)->bool{
-        let prefs=&self.config.notifications;let app=self.notification_app.as_ref().and_then(|k|prefs.apps.get(k)).cloned().unwrap_or_default();
-        let targets=[self.audio.as_ref().is_some_and(|a|a.muted(false)),self.audio.as_ref().is_some_and(|a|a.muted(true)),self.config.sound.interface_sounds,self.config.glass.reduce_transparency,prefs.enabled,prefs.sounds,prefs.dnd,prefs.history,prefs.previews,prefs.reduce_motion,app.enabled,app.sounds,app.banners,app.history];
+        let prefs=&self.config.notifications;
+        let targets=[self.audio.as_ref().is_some_and(|a|a.muted(false)),self.audio.as_ref().is_some_and(|a|a.muted(true)),self.config.sound.interface_sounds,self.config.glass.reduce_transparency,prefs.enabled,prefs.sounds,prefs.dnd,prefs.history,prefs.previews,prefs.reduce_motion];
         let visual=self.toggle_visual.get_or_insert_with(||targets.map(crate::animation::ToggleMotion::new));
         let now=std::time::Instant::now();let mut changed=false;
         for (v,on) in visual.iter_mut().zip(targets){changed|=v.update(on,now);}
@@ -447,16 +484,15 @@ impl Settings {
                 if self.notification_tab!=tab{
                     let now=std::time::Instant::now();let from=self.notification_tab_visual;
                     self.notification_tab_motion=Some(crate::animation::Track::new(from,tab as f32,now,std::time::Duration::from_secs_f32(0.22*((tab as f32-from).abs()/1.0).clamp(0.15,1.0))));
-                    self.notification_tab=tab;self.notification_app=None;self.notification_scroll=0.0;self.scroll_motion[3].cancel();self.status=None;self.notification_index.refresh(true);
+                    self.notification_tab=tab;self.notification_app=None;self.notification_app_motion.clear();self.notification_scroll=0.0;self.scroll_motion[3].cancel();self.status=None;self.notification_index.refresh(true);
                 }
             }
-            Some(Hit::NotificationApp(i))=>{if let Some(app)=self.notification_index.apps.get(i){self.notification_app=Some(app.key.clone());self.notification_scroll=0.0;self.toggle_visual=None;}}
-            Some(Hit::NotificationAppBack)=>{self.notification_app=None;self.notification_scroll=0.0;self.toggle_visual=None;}
-            Some(Hit::NotificationAppFlag(i))=>{
-                if let Some(key)=self.notification_app.as_ref(){
-                    let app=self.config.notifications.apps.get(key).cloned().unwrap_or_default();
+            Some(Hit::NotificationApp(i))=>self.toggle_notification_app(i),
+            Some(Hit::NotificationAppFlag(index,i))=>{
+                if let Some(key)=self.notification_index.apps.get(index).map(|app|app.key.clone()).filter(|key|self.notification_app.as_ref()==Some(key)){
+                    let app=self.config.notifications.apps.get(&key).cloned().unwrap_or_default();
                     let (field,on)=match i{0=>("enabled",app.enabled),1=>("sounds",app.sounds),2=>("banners",app.banners),_=>("history",app.history)};
-                    match crate::config::set_notification_app(key,field,!on){Ok(())=>{self.config=crate::config::Config::load();self.status=None;},Err(e)=>self.status=Some(e)}
+                    match crate::config::set_notification_app(&key,field,!on){Ok(())=>{self.config=crate::config::Config::load();self.status=None;},Err(e)=>self.status=Some(e)}
                 }
             }
             Some(Hit::NotificationClear)=>{self.status=Some(match self.notification_index.clear(){Ok(())=>"Clear requested. The notification daemon must be running.".into(),Err(e)=>e});}
@@ -484,15 +520,25 @@ impl Settings {
         let mut s=Self::default();s.select(Page::Notifications);s.notification_tab=2;s.notification_tab_visual=2.0;s
     }
     pub fn notification_active(&self)->bool{self.page==Page::Notifications}
-    pub fn notification_animating(&self)->bool{self.notification_tab_motion.is_some()||self.notification_menu.animation.active()}
+    pub fn notification_animating(&self)->bool{self.notification_tab_motion.is_some()||self.notification_menu.animation.active()||self.notification_app_motion.values().any(|m|m.active())}
     pub fn poll_notifications(&mut self)->bool{
         if !self.notification_active(){return false;}
         let now=std::time::Instant::now();let mut animated=self.notification_menu.tick(now);
         if let Some(track)=self.notification_tab_motion{let (value,done)=track.sample(now);self.notification_tab_visual=value;animated=true;if done{self.notification_tab_motion=None;}}
         let changed=self.notification_index.refresh(false);
         if changed&&self.notification_index.history.is_empty()&&self.status.as_deref().is_some_and(|s|s.starts_with("Clear requested")){self.status=Some("History cleared.".into());}
-        // Retain a selected app across reordering; reset if it aged out.
-        if self.notification_app.as_ref().is_some_and(|k|!self.notification_index.apps.iter().any(|a|&a.key==k)){self.notification_app=None;self.toggle_visual=None;}
+        // Keep disclosure state attached to stable app identities when the
+        // live registry is refreshed or reordered.
+        if self.notification_app.as_ref().is_some_and(|k|!self.notification_index.apps.iter().any(|a|&a.key==k)){self.notification_app=None;}
+        let prefs=&self.config.notifications;
+        let known=&self.notification_index.apps;
+        self.notification_app_motion.retain(|key,m|{
+            if !known.iter().any(|a|&a.key==key){return false;}
+            let app=prefs.apps.get(key).cloned().unwrap_or_default();
+            animated|=m.tick(now,app_flags(&app));
+            m.phase>0.0||m.active()||self.notification_app.as_ref()==Some(key)
+        });
+        if changed{self.hover=None;}
         changed||animated
     }
     fn notification_save(&mut self,key:&str,value:toml_edit::Item){
@@ -542,11 +588,28 @@ impl Settings {
         }
         true
     }
+    fn toggle_notification_app(&mut self,index:usize){
+        let Some(key)=self.notification_index.apps.get(index).map(|app|app.key.clone())else{return;};
+        let now=std::time::Instant::now();
+        let old=self.notification_app.take();
+        if let Some(old)=old.as_ref(){
+            if let Some(m)=self.notification_app_motion.get_mut(old){m.retarget(false,now);}
+        }
+        if old.as_ref()!=Some(&key){
+            let app=self.config.notifications.apps.get(&key).cloned().unwrap_or_default();
+            self.notification_app_motion.entry(key.clone()).or_insert_with(||AppDisclosure::new(app_flags(&app))).retarget(true,now);
+            self.notification_app=Some(key);
+        }
+        self.hover=None;
+    }
+    fn notification_app_layout(&self,c:Rect,scroll:f32)->Vec<AppDisclosureRow>{
+        let base=notification_row(c,110.0,0,scroll);
+        app_disclosure_layout(base,self.notification_index.apps.iter().map(|app|self.notification_app_motion.get(&app.key).map_or(0.0,|m|m.phase)))
+    }
     fn notification_limit(&self,c:Rect)->f32{
         let end=match self.notification_tab{
             0=>self.notification_menu.kind.map_or(550.0,|kind|(550.0f32).max(372.0+23.0+ROW_H*kind as f32+4.0+ROW_H-8.0+notification_menu_height(kind)+8.0)),
-            1 if self.notification_app.is_some()=>359.0,
-            1=>150.0+ROW_H*self.notification_index.apps.len().max(1) as f32,
+            1=>self.notification_app_layout(c,0.0).last().map_or(133.0+ROW_H,|r|r.header.0[1]-c.0[1]+ROW_H+r.reveal),
             _=>if self.notification_index.history.is_empty(){169.0}else{205.0+82.0*self.notification_index.history.len() as f32},
         };
         padded_scroll_limit(end-100.0,notification_view(c).0[3])
@@ -575,11 +638,16 @@ impl Settings {
                     if contains(rect,p){return Some(hit);}
                 }
             }
-            1 if self.notification_app.is_some()=>{
-                if contains(notification_action(row(110.0,0)),p){return Some(Hit::NotificationAppBack);}
-                for i in 0..4{if contains(toggle_rect(row(192.0,i)),p){return Some(Hit::NotificationAppFlag(i));}}
+            1=>{
+                for (i,r) in self.notification_app_layout(c,scroll).into_iter().enumerate(){
+                    if contains(r.header,p){return Some(Hit::NotificationApp(i));}
+                    let app=&self.notification_index.apps[i];
+                    if self.notification_app.as_ref()!=Some(&app.key){continue;}
+                    for j in 0..APP_PERMISSION_LABELS.len(){
+                        if r.permission_visible(j)&&contains(toggle_rect(r.permission(j)),p){return Some(Hit::NotificationAppFlag(i,j));}
+                    }
+                }
             }
-            1=>{for i in 0..self.notification_index.apps.len(){if contains(row(110.0,i),p){return Some(Hit::NotificationApp(i));}}}
             _=>{if !self.notification_index.history.is_empty()&&contains(notification_action(row(110.0,0)),p){return Some(Hit::NotificationClear);}}
         }
         None
@@ -615,28 +683,46 @@ impl Settings {
                 }
             }
             1=>{
-                if let Some(key)=self.notification_app.as_ref(){
-                    let app=prefs.apps.get(key).cloned().unwrap_or_default();
-                    let name=self.notification_index.apps.iter().find(|a|&a.key==key).map_or(key.as_str(),|a|a.name.as_str());
-                    add_group(&mut body,c,110.0-scroll,"Application",&[(name,"")],false,false);
-                    wallpaper_button(&mut body,notification_action(row(110.0,0)),"All apps",true,self.hover==Some(Hit::NotificationAppBack));
-                    add_group(&mut body,c,192.0-scroll,"Permissions",&[("Allow notifications",""),("Play sounds",""),("Show banners",""),("Keep history","")],false,false);
-                    for (i,on) in [app.enabled,app.sounds,app.banners,app.history].into_iter().enumerate(){add_toggle_progress(&mut body,toggle_rect(row(192.0,i)),self.toggle_progress(10+i,on),self.hover==Some(Hit::NotificationAppFlag(i)));}
-                }else if self.notification_index.apps.is_empty(){
+                if self.notification_index.apps.is_empty(){
                     add_group(&mut body,c,110.0-scroll,"Applications",&[("No applications observed yet","")],false,false);
                 }else{
                     let [x,y,w,_]=group_rect(c,110.0-scroll,1).0;
                     body.children.push(label([x+4.0,y-23.0,w-8.0,22.0],"Application Notifications",13.0,FG));
-                    for (i,app) in self.notification_index.apps.iter().enumerate(){
-                        let r=row(110.0,i);if r.intersect(view).is_none(){continue;}let [x,y,w,h]=r.0;
+                    let rows=self.notification_app_layout(c,scroll);
+                    // One continuous backing spans the list, including every
+                    // animated permission panel. Rows below move with its height.
+                    let last=rows.last().unwrap();
+                    let height=last.header.0[1]+ROW_H+last.reveal-y;
+                    let mut surface=plate(Rect([x,y,w,height]),9.0,GROUP_FILL);surface.transition=0.0;
+                    let mut group=LayerNode{panel:Some(surface),mask_to_panel:true,..Default::default()};
+                    for (i,(app,layout)) in self.notification_index.apps.iter().zip(rows).enumerate(){
+                        let r=layout.header;let [x,y,w,h]=r.0;
+                        if Rect([x,y,w,h+layout.reveal]).intersect(view).is_none(){continue;}
                         let hover=self.hover==Some(Hit::NotificationApp(i));
-                        body.children.push(LayerNode{panel:Some(plate(r,5.0,if hover{[0.92,0.92,0.93,1.0]}else{GROUP_FILL})),..Default::default()});
+                        let open=self.notification_app.as_ref()==Some(&app.key);
+                        if i>0{group.children.push(app_permission_divider(x,y,w));}
+                        if hover{let mut p=plate(r,5.0,[0.92,0.92,0.93,1.0]);p.transition=0.0;group.children.push(LayerNode{panel:Some(p),..Default::default()});}
                         let icon=if app.icon.starts_with('/') {app.icon.clone()}else{format!("mixer-app:{}\n{}",app.icon,app.name)};
-                        body.children.push(LayerNode{icon:Some(SceneIcon{name:icon,rect:Rect([x+10.0,y+(h-24.0)*0.5,24.0,24.0]),opacity:1.0}),..Default::default()});
-                        body.children.push(row_label([x+44.0,y,w-146.0,h],&app.name,13.0,FG,1));
-                        let enabled=prefs.apps.get(&app.key).is_none_or(|a|a.enabled);
-                        body.children.push(row_label([x+w-96.0,y,82.0,h],if enabled{"On ›"}else{"Off ›"},12.0,SECONDARY,3));
+                        group.children.push(LayerNode{icon:Some(SceneIcon{name:icon,rect:Rect([x+10.0,y+(h-24.0)*0.5,24.0,24.0]),opacity:1.0}),..Default::default()});
+                        group.children.push(row_label([x+44.0,y,w-146.0,h],&app.name,13.0,FG,1));
+                        let config=prefs.apps.get(&app.key).cloned().unwrap_or_default();
+                        group.children.push(row_label([x+w-100.0,y,64.0,h],if config.enabled{"On"}else{"Off"},12.0,SECONDARY,3));
+                        group.children.push(LayerNode{icon:Some(SceneIcon{name:if open{"filetype:settings-dropdown".into()}else{"filetype:settings-nav-forward".into()},rect:Rect([x+w-28.0,y+(h-13.0)*0.5,13.0,13.0]),opacity:1.0}),..Default::default()});
+                        if layout.reveal<=0.01{continue;}
+                        let mut details=LayerNode{clip:Some(Rect([x,y+h,w,layout.reveal])),..Default::default()};
+                        let flags=app_flags(&config);
+                        let motion=self.notification_app_motion.get(&app.key);
+                        for (j,name) in APP_PERMISSION_LABELS.iter().enumerate(){
+                            let row=layout.permission(j);let [px,py,pw,ph]=row.0;
+                            if py>=y+h+layout.reveal{break;}
+                            details.children.push(app_permission_divider(px,py,pw));
+                            details.children.push(row_label([px+44.0,py,pw-108.0,ph],name,13.0,FG,1));
+                            let progress=motion.map_or(if flags[j]{1.0}else{0.0},|m|m.toggles[j].value);
+                            add_toggle_progress(&mut details,toggle_rect(row),progress,self.hover==Some(Hit::NotificationAppFlag(i,j)));
+                        }
+                        group.children.push(details);
                     }
+                    body.children.push(group);
                 }
             }
             _=>{
@@ -1703,7 +1789,7 @@ mod tests{
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
     #[test]fn opaque_light_window_and_integrated_sidebar(){
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
         assert_eq!(bg.fill,WINDOW_FILL);
@@ -1727,7 +1813,7 @@ mod tests{
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
         use crate::renderer::hierarchy::CompositeCommand;
-        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let l=layout(INITIAL).unwrap();
         let (r,page)=category_rows(l.sidebar,0.0,"")[0];
         let [x,y,w,h]=r.0;
@@ -1825,7 +1911,7 @@ mod tests{
         s.edit_search("",false,true);assert_eq!(filtered_pages(&s.query).len(),PAGES.len());
     }
     #[test]fn navigation_history_branches_after_back(){
-        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
+        let mut s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,scroll_motion:Default::default(),notification_scroll:0.0,notification_tab:0,notification_app:None,notification_index:Default::default(),notification_tab_visual:0.0,notification_tab_motion:None,notification_menu:Default::default(),notification_app_motion:Default::default(),query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,wallpaper:Default::default(),wallpaper_scroll:0.0,wallpaper_output:None,crop_drag:None,sound_scroll:0.0,sound_input:false,tab_visual:0.0,tab_motion:None,expanded_apps:Default::default(),mixer_motion:Default::default(),sound_drag:None,alert_animation:Default::default(),last_level:0,peak_level:0,peak_until:None,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         assert!(!s.can_back()&&!s.can_forward());
         s.select(Page::Appearance);s.select(Page::Language);
         s.travel(false);assert_eq!(s.page,Page::Appearance);assert!(s.can_forward());
@@ -1855,5 +1941,31 @@ mod notification_dropdown_tests{
             assert_eq!(notification_menu_hit(kind,header,true,0.0,0.0,[200.0,400.0]),Some(Hit::NotificationMenuDismiss));
             assert_eq!(notification_menu_hit(kind,header,false,0.0,0.0,[200.0,400.0]),None);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod notification_app_disclosure_tests{
+    use super::*;
+    #[test]fn inline_permissions_share_width_and_push_following_apps(){
+        let base=Rect([10.0,20.0,400.0,ROW_H]);
+        for phase in [0.0,0.25,0.5,1.0]{
+            let rows=app_disclosure_layout(base,[phase,0.0].into_iter());
+            assert_eq!(rows[1].header.0[1],20.0+ROW_H+rows[0].reveal);
+            for i in 0..4{
+                assert_eq!(rows[0].permission(i).0[2],400.0);
+                assert_eq!(rows[0].permission_visible(i),phase*4.0>= (i+1) as f32);
+            }
+        }
+    }
+    #[test]fn disclosure_reverses_from_visible_position(){
+        use std::time::{Instant,Duration};
+        let now=Instant::now();let mut d=AppDisclosure::new([true;4]);
+        d.retarget(true,now);let mid=now+Duration::from_millis(100);
+        d.tick(mid,[true;4]);let before=d.phase;
+        assert!(before>0.0&&before<1.0);
+        d.retarget(false,mid);d.tick(mid,[true;4]);assert_eq!(d.phase,before);
+        d.tick(mid+Duration::from_millis(180),[true;4]);assert_eq!(d.phase,0.0);assert!(!d.active());
     }
 }
