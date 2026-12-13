@@ -1,7 +1,7 @@
 //! Pulse-compatible sound controls. All server I/O runs off the Wayland thread.
 use std::{io::{BufRead,BufReader,Read,Write},process::{Child,Command,Stdio},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU8,AtomicU64,Ordering},mpsc::{self,Receiver,Sender}},time::Duration};
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
-pub struct Device {pub name:String,pub description:String,pub channels:Vec<(String,u32)>,pub muted:bool}
+pub struct Device {pub name:String,pub description:String,pub channels:Vec<(String,u32)>,pub muted:bool,pub app_id:String,pub app_binary:String,pub app_pid:String,pub app_icon:String,pub media_name:String}
 impl Device {
     pub fn volume(&self)->u32{((u64::from(self.channels.iter().map(|(_,v)|*v).max().unwrap_or(0))*100+32768)/65536) as u32}
     pub fn stereo(&self)->bool{self.channels.len()==2&&self.channels[0].0=="front-left"&&self.channels[1].0=="front-right"}
@@ -38,7 +38,8 @@ fn parse_streams(text:&str)->Vec<Device>{
     let mut app=String::new();let mut media=String::new();
     fn finish(list:&mut Vec<Device>,d:&mut Device,app:&mut String,media:&mut String){
         if !d.name.is_empty(){
-            d.description=if !app.is_empty(){std::mem::take(app)}else if !media.is_empty(){std::mem::take(media)}else{format!("Audio stream {}",d.name)};
+            d.description=if !app.is_empty(){std::mem::take(app)}else if !media.is_empty(){media.clone()}else{format!("Audio stream {}",d.name)};
+            d.media_name=media.clone();
             list.push(std::mem::take(d));
         }
         app.clear();media.clear();
@@ -50,9 +51,54 @@ fn parse_streams(text:&str)->Vec<Device>{
         else if let Some(v)=t.strip_prefix("Volume: "){d.channels=v.split(',').filter_map(|s|{let (name,value)=s.trim().split_once(':')?;Some((name.into(),value.split_whitespace().next()?.parse().ok()?))}).collect();}
         else if let Some(v)=t.strip_prefix("application.name = "){app=v.trim_matches('"').into();}
         else if let Some(v)=t.strip_prefix("media.name = "){media=v.trim_matches('"').into();}
+        else if let Some(v)=t.strip_prefix("application.id = "){d.app_id=v.trim_matches('"').into();}
+        else if let Some(v)=t.strip_prefix("application.process.binary = "){d.app_binary=v.trim_matches('"').into();}
+        else if let Some(v)=t.strip_prefix("application.process.id = "){d.app_pid=v.trim_matches('"').into();}
+        else if let Some(v)=t.strip_prefix("application.icon_name = "){d.app_icon=v.trim_matches('"').into();}
     }
     finish(&mut list,&mut d,&mut app,&mut media);
     list.sort_by_key(|d|d.name.parse::<u32>().unwrap_or(0));list
+}
+#[derive(Clone,Debug)]
+pub struct AppGroup{pub key:u64,pub title:String,pub icon:String,pub members:Vec<u32>}
+fn generic_name(n:&str)->bool{let n=n.to_lowercase();n.contains("voiceengine")||n=="webrtc"||n=="audio stream"||n.starts_with("audio stream ")}
+fn canonical(s:&str)->String{
+    let s=s.trim().to_ascii_lowercase();
+    let s=s.rsplit('/').next().unwrap_or(&s).trim_end_matches(".desktop");
+    match s{"zen"|"zen-bin"|"zen-browser"|"app.zen_browser.zen"=>"zen".into(),"dota2"|"dota 2"=>"dota2".into(),"discord"|"discordcanary"|"com.discordapp.discord"=>"discord".into(),_=>s.to_owned()}
+}
+fn identity(d:&Device)->String{
+    if !d.app_id.is_empty(){format!("app:{}",canonical(&d.app_id))}
+    else if !d.app_binary.is_empty(){format!("app:{}",canonical(&d.app_binary))}
+    else if !generic_name(&d.description){format!("app:{}",canonical(&d.description))}
+    else{format!("stream:{}",d.name)}
+}
+fn app_title(d:&Device)->String{
+    let raw=if generic_name(&d.description)&&!d.app_binary.is_empty(){d.app_binary.as_str()}else{d.description.as_str()};
+    match canonical(raw).as_str(){"zen"=>"Zen Browser".into(),"dota2"=>"Dota 2".into(),"discord"=>"Discord".into(),_=>if generic_name(raw){"Voice / audio stream".into()}else{raw.to_owned()}}
+}
+pub fn group_streams(streams:&[Device])->Vec<AppGroup>{
+    use std::{collections::BTreeMap,hash::{Hash,Hasher}};
+    let mut groups:BTreeMap<String,AppGroup>=BTreeMap::new();
+    for d in streams{
+        let Ok(id)=d.name.parse::<u32>()else{continue;};
+        // WebRTC often labels streams with an engine name. Attribute only
+        // using matching process identity, never guess from the engine label.
+        let owner=if generic_name(&d.description)||d.app_id.is_empty(){
+            streams.iter().find(|other|!generic_name(&other.description)&&
+                ((!d.app_pid.is_empty()&&d.app_pid==other.app_pid)||
+                 (!d.app_binary.is_empty()&&canonical(&d.app_binary)==canonical(&other.app_binary)))&&
+                 (d.app_id.is_empty()||d.app_id==other.app_id)).unwrap_or(d)
+        }else{d};
+        let key=identity(owner);
+        let entry=groups.entry(key.clone()).or_insert_with(||{
+            let mut h=std::collections::hash_map::DefaultHasher::new();key.hash(&mut h);
+            let icon=if !owner.app_icon.is_empty(){owner.app_icon.clone()}else if !owner.app_id.is_empty(){owner.app_id.clone()}else if !owner.app_binary.is_empty(){owner.app_binary.clone()}else{canonical(&owner.description)};
+            AppGroup{key:h.finish(),title:app_title(owner),icon,members:Vec::new()}
+        });
+        entry.members.push(id);
+    }
+    let mut groups=groups.into_values().collect::<Vec<_>>();groups.sort_by(|a,b|a.title.to_lowercase().cmp(&b.title.to_lowercase()).then(a.key.cmp(&b.key)));groups
 }
 fn snapshot()->Result<Snapshot,String>{
     let info=run(&["info"])?;
@@ -62,7 +108,7 @@ fn snapshot()->Result<Snapshot,String>{
         output:value("Default Sink:"),input:value("Default Source:"),server:value("Server Name:"),error:None})
 }
 #[derive(Clone,Debug)]
-pub enum Action{Device(bool,String),Volume(bool,String,Vec<(String,u32)>,u32),Mute(bool,String,bool),StreamVolume(String,Vec<(String,u32)>,u32),StreamMute(String,bool),Balance(String,u32,f32),TestChannel(String,bool),Meter(Option<String>),Refresh}
+pub enum Action{Device(bool,String),Volume(bool,String,Vec<(String,u32)>,u32),Mute(bool,String,bool),StreamVolume(String,Vec<(String,u32)>,u32),StreamMute(String,bool),AppVolume(u64,Vec<(String,Vec<(String,u32)>)>,u32),AppMute(u64,Vec<String>,bool),Balance(String,u32,f32),TestChannel(String,bool),Meter(Option<String>),Refresh}
 fn scaled_channels(channels:&[(String,u32)],v:u32)->Vec<(String,u32)>{
     let peak=channels.iter().map(|(_,v)|*v).max().unwrap_or(0);
     let target=v.min(100)*65536/100;
@@ -75,9 +121,10 @@ fn balance_channels(volume:u32,b:f32)->[u32;2]{
 fn same_slider(a:&Action,b:&Action)->bool{match (a,b){
     (Action::Volume(i,n,_,_),Action::Volume(j,m,_,_))=>i==j&&n==m,
     (Action::Balance(n,_,_),Action::Balance(m,_,_))=>n==m,
-    (Action::StreamVolume(n,_,_),Action::StreamVolume(m,_,_))=>n==m,_=>false
+    (Action::StreamVolume(n,_,_),Action::StreamVolume(m,_,_))=>n==m,
+    (Action::AppVolume(n,_,_),Action::AppVolume(m,_,_))=>n==m,_=>false
 }}
-fn slider(a:&Action)->bool{matches!(a,Action::Volume(..)|Action::Balance(..)|Action::StreamVolume(..))}
+fn slider(a:&Action)->bool{matches!(a,Action::Volume(..)|Action::Balance(..)|Action::StreamVolume(..)|Action::AppVolume(..))}
 fn apply_display(d:&mut Device,input:bool,action:&Action){
     match action{
         Action::Volume(i,name,channels,v) if *i==input&&*name==d.name=>{d.channels=scaled_channels(channels,*v);}
@@ -89,6 +136,8 @@ fn apply_stream(d:&mut Device,action:&Action){
     match action{
         Action::StreamVolume(id,channels,v) if id==&d.name=>d.channels=scaled_channels(channels,*v),
         Action::StreamMute(id,on) if id==&d.name=>d.muted=*on,
+        Action::AppVolume(_,members,v)=>{if let Some((_,channels))=members.iter().find(|(id,_)|id==&d.name){d.channels=scaled_channels(channels,*v);}}
+        Action::AppMute(_,members,on) if members.contains(&d.name)=>d.muted=*on,
         _=>{}
     }
 }
@@ -111,6 +160,16 @@ fn apply(action:Action)->Result<(),String>{
             let refs=args.iter().map(String::as_str).collect::<Vec<_>>();run(&refs)?;
         }
         Action::StreamMute(id,on)=>{run(&["set-sink-input-mute",&id,if on{"1"}else{"0"}])?;}
+        Action::AppVolume(_,members,v)=>{
+            let mut error=None;
+            for (id,channels) in members{if let Err(e)=apply(Action::StreamVolume(id,channels,v)){error=Some(e);}}
+            if let Some(e)=error{return Err(e);}
+        }
+        Action::AppMute(_,members,on)=>{
+            let mut error=None;
+            for id in members{if let Err(e)=apply(Action::StreamMute(id,on)){error=Some(e);}}
+            if let Some(e)=error{return Err(e);}
+        }
         Action::TestChannel(name,right)=>play_channel(name,right)?,
         _=>{}
     } Ok(())
@@ -213,15 +272,19 @@ impl Audio{
         if slider(&a){self.pending_sliders.retain(|(_,old)|!same_slider(old,&a));self.pending_sliders.push((id,a.clone()));}
         if let Action::Device(input,name)=&a{self.pending_devices.retain(|(i,_,_)|i!=input);self.pending_devices.push((*input,id,name.clone()));}
         if let Action::StreamMute(name,_)=&a{self.pending_stream_mutes.retain(|(_,old)|!matches!(old,Action::StreamMute(n,_) if n==name));self.pending_stream_mutes.push((id,a.clone()));}
+        if let Action::AppMute(key,_,_)=&a{self.pending_stream_mutes.retain(|(_,old)|!matches!(old,Action::AppMute(k,_,_) if k==key));self.pending_stream_mutes.push((id,a.clone()));}
         let _=self.tx.send((id,a));id
     }
     pub fn requested_device(&self,input:bool)->&str{self.pending_devices.iter().find(|(i,_,_)|*i==input).map(|(_,_,name)|name.as_str()).unwrap_or(if input{self.state.input.as_str()}else{self.state.output.as_str()})}
     pub fn device_pending(&self,input:bool)->bool{self.pending_devices.iter().any(|(i,_,_)|*i==input)}
     pub fn display_stream(&self,id:u32)->Option<Device>{
         let mut d=self.state.streams.iter().find(|d|d.name.parse::<u32>().ok()==Some(id))?.clone();
-        for (_,a) in self.pending_sliders.iter().chain(self.pending_stream_mutes.iter()){apply_stream(&mut d,a);}
+        let mut pending=self.pending_sliders.iter().chain(self.pending_stream_mutes.iter()).collect::<Vec<_>>();pending.sort_by_key(|(id,_)|*id);
+        for (_,a) in pending{apply_stream(&mut d,a);}
         Some(d)
     }
+    pub fn app_groups(&self)->Vec<AppGroup>{group_streams(&self.state.streams)}
+    pub fn app_members(&self,key:u64)->Vec<Device>{self.app_groups().into_iter().find(|g|g.key==key).map(|g|g.members.into_iter().filter_map(|id|self.display_stream(id)).collect()).unwrap_or_default()}
     pub fn display_device(&self,input:bool)->Option<Device>{
         let mut d=self.state.device(input)?.clone();
         for (_,a) in &self.pending_sliders{apply_display(&mut d,input,a);}
@@ -262,7 +325,7 @@ impl Audio{
                     }
                     self.pending_sliders.retain(|(seq,_)|*seq>id);
                 }
-                if matches!(&action,Action::StreamMute(..)){
+                if matches!(&action,Action::StreamMute(..)|Action::AppMute(..)){
                     if error.is_none()&&self.snapshot_revision<=id{for d in &mut self.state.streams{apply_stream(d,&action);}}
                     self.pending_stream_mutes.retain(|(seq,_)|*seq!=id);
                 }
@@ -356,3 +419,10 @@ mod mute_tests{
  let mut d=parse_streams("Sink Input #42\n Mute: no\n Volume: front-left: 65536 / 100% / 0 dB, front-right: 32768 / 50% / 0 dB\n Properties:\n application.name = \"Firefox\"\n media.name = \"Music\"\n");
  assert_eq!(d[0].name,"42");assert_eq!(d[0].description,"Firefox");let c=d[0].channels.clone();apply_stream(&mut d[0],&Action::StreamVolume("42".into(),c,50));assert_eq!(d[0].volume(),50);apply_stream(&mut d[0],&Action::StreamMute("42".into(),true));assert!(d[0].muted);
 }}
+
+#[cfg(test)]mod app_mixer_tests{use super::*;
+#[test]fn groups_browser_streams_and_attributes_engine_by_pid(){
+ let streams=vec![Device{name:"1".into(),description:"Zen".into(),app_binary:"zen".into(),app_pid:"123".into(),..Default::default()},Device{name:"2".into(),description:"Zen".into(),..Default::default()},Device{name:"3".into(),description:"WEBRTC VoiceEngine".into(),app_pid:"123".into(),..Default::default()},Device{name:"4".into(),description:"dota2".into(),..Default::default()}];
+ let g=group_streams(&streams);assert_eq!(g.len(),2);let zen=g.iter().find(|g|g.title=="Zen Browser").unwrap();assert_eq!(zen.members,vec![1,2,3]);
+}
+}
