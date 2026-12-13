@@ -726,3 +726,10 @@ with a 2s fallback. Sound toggle knobs and fills animate with a short
 exponential ease-out; the mic meter polls at 16ms while explicitly active.
 Sidebar shadow uses a 62px Gaussian-like falloff plus 5px offset, with a
 smooth finite-support taper; peak alpha is unchanged.
+
+Settings light redesign: integrated full-height sidebar under the root 16px
+circular mask, no floating white outline or extra sidebar isolation group.
+Neutral near-white content, quieter grouped rows and a compact 34x16 pill
+switch with elongated thumb (original hit target preserved). Sidebar shadow
+is a single narrow edge strip, alpha 0.045, 62px two-scale Gaussian falloff.
+Existing UI zoom, centered bounded content and category functionality remain.

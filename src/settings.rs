@@ -2,9 +2,9 @@
 //! Shared by the xdg-shell host and layout tests; no Wayland or GPU ownership.
 use crate::renderer::{hierarchy::{Label,LayerNode,Rect,SceneIcon},layout::horizontal_split,panels::Panel};
 
-// Concentric circular window/sidebar contours matching Niri 16.
+// One circular outer contour, matching Niri's global 16px radius.
+// The sidebar is now an integrated surface, not a floating card.
 pub const CORNER_RADIUS:f32=16.0;
-const SIDEBAR_RADIUS:f32=CORNER_RADIUS-PADDING;
 const MAX_GROUP_WIDTH:f32=720.0;
 // Independent interface zoom, applied before Wayland output scaling.
 const UI_SCALE:f32=1.15;
@@ -14,11 +14,11 @@ const GAP:f32=10.0;
 const FG:[u8;4]=[31,31,34,255];
 const SECONDARY:[u8;4]=[100,100,105,255];
 const MUTED:[u8;4]=[150,150,155,255];
-const ACCENT:[f32;4]=[0.0,103.0/255.0,218.0/255.0,1.0];
+const ACCENT:[f32;4]=[44.0/255.0,111.0/255.0,225.0/255.0,1.0];
 const ACCENT_TEXT:[u8;4]=[0,92,190,255];
-const WINDOW_FILL:[f32;4]=[248.0/255.0,248.0/255.0,249.0/255.0,1.0];
-const SIDEBAR_FILL:[f32;4]=[245.0/255.0,245.0/255.0,246.0/255.0,1.0];
-const GROUP_FILL:[f32;4]=[241.0/255.0,241.0/255.0,243.0/255.0,1.0];
+const WINDOW_FILL:[f32;4]=[252.0/255.0,252.0/255.0,252.0/255.0,1.0];
+const SIDEBAR_FILL:[f32;4]=[242.0/255.0,242.0/255.0,243.0/255.0,1.0];
+const GROUP_FILL:[f32;4]=[246.0/255.0,246.0/255.0,247.0/255.0,1.0];
 const ROW_H:f32=36.0;
 const HISTORY_MAX:usize=64;
 const CATEGORY_H:f32=30.0;
@@ -308,8 +308,9 @@ impl Settings {
         let [sx,sy,sw,_]=l.sidebar.0;
         let search=search_rect(l.sidebar);
         let [x,y,w,h]=search.0;
-        let mut field=plate(search,h*0.5,[0.90,0.90,0.91,1.0]);
+        let mut field=plate(search,h*0.5,[0.925,0.925,0.93,1.0]);
         field.transition=0.0;
+        field.outline=[1.0,1.0,1.0,0.85];field.outline_width=0.8;
         if self.search_focused{field.outline=ACCENT;field.outline_width=1.0;}
         sidebar.children.push(LayerNode{panel:Some(field),..Default::default()});
         sidebar.children.push(LayerNode{icon:Some(SceneIcon{name:"filetype:settings-search".into(),rect:Rect([x+9.0,y+7.0,16.0,16.0]),opacity:1.0}),..Default::default()});
@@ -329,7 +330,7 @@ impl Settings {
             let [x,y,w,h]=r.0;
             let mut item=LayerNode::default();
             if selected || self.hover==Some(Hit::Category(page)){
-                item.panel=Some(plate(r,8.0,if selected{ACCENT}else{[0.28,0.34,0.39,0.10]}));
+                item.panel=Some(plate(r,7.0,if selected{ACCENT}else{[0.28,0.34,0.39,0.075]}));
             }
             item.children.push(LayerNode{icon:Some(SceneIcon{name:page.icon().into(),rect:Rect([x+5.625,y+2.625,24.75,24.75]),opacity:1.0}),..Default::default()});
             item.children.push(label([x+37.0,y+5.0,w-43.0,h-2.0],page.title(),15.0,if selected{[255;4]}else{FG}));
@@ -359,7 +360,7 @@ impl Settings {
         }
         // Keep the subtle divider above hover fills.
         content.children.push(nav_divider(nav));
-        content.children.push(label([group_x+72.0,y+14.0,group_w-72.0,31.0],self.page.title(),20.0,FG));
+        content.children.push(label([group_x+72.0,y+14.0,group_w-72.0,31.0],self.page.title(),18.0,FG));
 
         match self.page{
             Page::General=>{
@@ -445,12 +446,14 @@ fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&s
     let rect=group_rect(content,top,rows.len());
     let [gx,gy,gw,gh]=rect.0;
     root.children.push(label([gx+4.0,y+top,gw-8.0,22.0],title,13.0,FG));
-    let mut group=LayerNode{panel:Some(plate(rect,6.0,if hover{[1.0,1.0,1.0,0.70]}else{GROUP_FILL})),..Default::default()};
+    let mut surface=plate(rect,9.0,if hover{[0.93,0.93,0.94,1.0]}else{GROUP_FILL});
+    surface.transition=0.0;
+    let mut group=LayerNode{panel:Some(surface),..Default::default()};
     let value_x=gx+gw*0.52;
     for (i,(name,value)) in rows.iter().enumerate(){
         let yy=gy+i as f32*ROW_H;
         if i>0{
-            group.children.push(LayerNode{panel:Some(plate(Rect([gx+12.0,yy,gw-24.0,1.0]),0.5,[0.28,0.34,0.39,0.14])),..Default::default()});
+            group.children.push(LayerNode{panel:Some(plate(Rect([gx+12.0,yy,gw-24.0,1.0]),0.5,[0.28,0.34,0.39,0.085])),..Default::default()});
         }
         group.children.push(label([gx+12.0,yy+8.0,(value_x-gx-22.0).max(1.0),24.0],name,14.0,FG));
         if !value.is_empty(){group.children.push(right_label([value_x,yy+8.0,(gx+gw-12.0-value_x).max(1.0),24.0],value,14.0,if action{ACCENT_TEXT}else{SECONDARY}));}
@@ -461,13 +464,24 @@ fn add_group(root:&mut LayerNode,content:Rect,top:f32,title:&str,rows:&[(&str,&s
 fn add_toggle(root:&mut LayerNode,rect:Rect,on:bool,hover:bool){add_toggle_progress(root,rect,if on{1.0}else{0.0},hover);}
 fn add_toggle_progress(root:&mut LayerNode,rect:Rect,t:f32,hover:bool){
     let [x,y,w,h]=rect.0;let t=t.clamp(0.0,1.0);
-    let off=[0.43,0.48,0.52,if hover{0.52}else{0.34}];
-    let on=if hover{[0.18,0.36,0.66,1.0]}else{ACCENT};
+    // Keep the original generous hit target, but use a compact pill track
+    // and elongated thumb like the new reference.
+    let tw=34.0_f32.min(w);let th=16.0_f32.min(h);
+    let tx=x+w-tw;let ty=y+(h-th)*0.5;
+    let off=if hover{[0.79,0.79,0.81,1.0]}else{[0.85,0.85,0.86,1.0]};
+    let on=if hover{[0.13,0.36,0.78,1.0]}else{ACCENT};
     let fill=std::array::from_fn(|i|off[i]+(on[i]-off[i])*t);
-    root.children.push(LayerNode{panel:Some(plate(rect,h*0.5,fill)),..Default::default()});
-    let diameter=h-4.0;
-    let left=x+2.0+(w-diameter-4.0)*t;
-    root.children.push(LayerNode{panel:Some(plate(Rect([left,y+2.0,diameter,diameter]),diameter*0.5,[1.0;4])),..Default::default()});
+    let mut track=plate(Rect([tx,ty,tw,th]),th*0.5,fill);
+    track.transition=0.0;track.outline=[0.0,0.0,0.0,0.04];track.outline_width=0.6;
+    root.children.push(LayerNode{panel:Some(track),..Default::default()});
+    let kh=th-4.0;let kw=kh+6.0;
+    let kx=tx+2.0+(tw-kw-4.0)*t;let ky=ty+2.0;
+    let mut shadow=plate(Rect([kx,ky+0.7,kw,kh]),kh*0.5,[0.0,0.0,0.0,0.14]);
+    shadow.transition=0.0;shadow.shadow_softness=2.0;
+    root.children.push(LayerNode{panel:Some(shadow),..Default::default()});
+    let mut knob=plate(Rect([kx,ky,kw,kh]),kh*0.5,[1.0;4]);
+    knob.transition=0.0;knob.outline=[0.0,0.0,0.0,0.05];knob.outline_width=0.5;
+    root.children.push(LayerNode{panel:Some(knob),..Default::default()});
 }
 // Sound uses the same group layout as other pages, with its own scrolling
 // viewport below the fixed navigation header.
@@ -714,20 +728,24 @@ fn nav_divider(rect:Rect)->LayerNode{
     let height=16.0;
     LayerNode{panel:Some(plate(Rect([x+w*0.5-0.5,y+(h-height)*0.5,1.0,height]),0.5,[0.0,0.0,0.0,0.065])),..Default::default()}
 }
-fn sidebar_surface(rect:Rect)->LayerNode{
-    let mut p=plate(rect,SIDEBAR_RADIUS/UI_SCALE,SIDEBAR_FILL);
-    p.transition=0.0;
-    p.outline=[1.0;4];
-    p.outline_width=1.0/UI_SCALE;
-    LayerNode{panel:Some(p),mask_to_panel:true,..Default::default()}
-}
-// One analytic draw. The window mask clips the top, bottom and left
-// falloff at its narrow inset; the right falloff extends into the content.
-const SHADOW_SOFTNESS:f32=62.0;
-const SHADOW_OFFSET_X:f32=5.0;
-fn sidebar_shadow(rect:Rect)->LayerNode{
+fn sidebar_backing(rect:Rect)->Rect{
     let [x,y,w,h]=rect.0;
-    let mut shadow=plate(Rect([x+SHADOW_OFFSET_X/UI_SCALE,y,w,h]),SIDEBAR_RADIUS/UI_SCALE,[0.0,0.0,0.0,0.0595]);
+    Rect([0.0,0.0,x+w,h+2.0*y])
+}
+fn sidebar_surface(rect:Rect)->LayerNode{
+    let mut p=plate(sidebar_backing(rect),0.0,SIDEBAR_FILL);
+    p.transition=0.0;
+    // The existing root window mask supplies the only outer radius.
+    // No extra full-window isolation pass or inset white frame.
+    LayerNode{panel:Some(p),..Default::default()}
+}
+// A narrow analytic edge shadow rather than a second floating window.
+// The root mask clips the top and bottom; only the right tail is visible.
+const SHADOW_SOFTNESS:f32=62.0;
+const SHADOW_ALPHA:f32=0.045;
+fn sidebar_shadow(rect:Rect)->LayerNode{
+    let [_,_,right,h]=sidebar_backing(rect).0;
+    let mut shadow=plate(Rect([right-2.0,0.0,2.0,h]),0.0,[0.0,0.0,0.0,SHADOW_ALPHA]);
     shadow.transition=0.0;
     shadow.shadow_softness=SHADOW_SOFTNESS/UI_SCALE;
     LayerNode{panel:Some(shadow),..Default::default()}
@@ -735,6 +753,15 @@ fn sidebar_shadow(rect:Rect)->LayerNode{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn compact_toggle_thumb_stays_inside_track(){
+        let mut root=LayerNode::default();let r=Rect([0.0,0.0,38.0,22.0]);
+        for t in [0.0,0.5,1.0]{
+            root.children.clear();add_toggle_progress(&mut root,r,t,false);
+            let track=root.children[0].panel.unwrap();let knob=root.children[2].panel.unwrap();
+            assert!(knob.rect[0]>=track.rect[0]&&knob.rect[0]+knob.rect[2]<=track.rect[0]+track.rect[2]);
+            assert!(knob.rect[2]>knob.rect[3]);assert_eq!(track.rect[3],16.0);
+        }
+    }
     #[test]fn sound_dropdown_stays_inside_view_and_scrolls(){
         let menu=SoundMenu{kind:SoundMenuKind::Device(true),items:(0..20).map(|i|(i.to_string(),format!("Device {i}"))).collect(),selected:"12".into(),first:12};
         for size in [MINIMUM,INITIAL,[1800,1000]]{
@@ -754,7 +781,7 @@ mod tests{
         let gap_x=(l.sidebar.0[0]+l.sidebar.0[2]+l.content.0[0])*0.5;
         assert_eq!(hit(INITIAL,Page::General,[gap_x as f64,110.0],0.0,""),None);
     }
-    #[test]fn opaque_light_window_and_sidebar_outline(){
+    #[test]fn opaque_light_window_and_integrated_sidebar(){
         let s=Settings{page:Page::General,history:vec![Page::General],history_index:0,sidebar_scroll:0.0,query:String::new(),search_focused:false,account:local_account(),hover:None,status:None,config:crate::config::Config::default(),audio:None,sound_scroll:0.0,sound_drag:None,sound_menu:None,last_level:0,drag_device:None,drag_sent:None,toggle_visual:None,sound_tick:None};
         let root=s.scene(INITIAL);
         let bg=root.panel.unwrap();
@@ -762,15 +789,16 @@ mod tests{
         assert_eq!(bg.transition,0.0);
         let sidebar=root.children.last().unwrap().panel.unwrap();
         assert_eq!(sidebar.fill,SIDEBAR_FILL);
-        assert_eq!(sidebar.outline,[1.0;4]);
-        assert!((sidebar.radius*UI_SCALE-SIDEBAR_RADIUS).abs()<0.001);
-        assert!((sidebar.outline_width*UI_SCALE-1.0).abs()<0.001);
+        assert_eq!(sidebar.outline_width,0.0);
+        assert_eq!(sidebar.radius,0.0);
+        assert_eq!(sidebar.rect,sidebar_backing(layout(INITIAL).unwrap().sidebar).0);
+        assert_eq!(sidebar.rect[0],0.0);
+        assert_eq!(sidebar.rect[1],0.0);
         assert_eq!(root.children.last().unwrap().transform.scale,UI_SCALE);
         let shadow=root.children[0].panel.unwrap();
         assert!((shadow.shadow_softness*UI_SCALE-SHADOW_SOFTNESS).abs()<0.001);
-        assert!(SHADOW_SOFTNESS-SHADOW_OFFSET_X>PADDING);
-        assert_eq!(SHADOW_SOFTNESS+SHADOW_OFFSET_X,67.0);
-        assert_eq!(shadow.fill[3],0.0595);
+        assert_eq!(shadow.fill[3],SHADOW_ALPHA);
+        assert_eq!(shadow.rect[0]+shadow.rect[2],sidebar.rect[2]);
         assert!(root.children[1].panel.is_none());
     }
     #[test]fn scaled_ui_matches_pointer_and_rendered_geometry(){
@@ -829,7 +857,7 @@ mod tests{
             assert_eq!(hit([1800,800],Page::Launcher,[(x+5.0)as f64,(y+5.0)as f64],0.0,""),Some(expected));
         }
         assert_eq!(CORNER_RADIUS,16.0);
-        assert_eq!(SIDEBAR_RADIUS+PADDING,CORNER_RADIUS);
+        assert_eq!(sidebar_backing(l.sidebar).0[0],0.0);
     }
     #[test]fn transparency_toggle_hit_and_removed_close(){
         let size=MINIMUM;let l=layout(size).unwrap();

@@ -51,8 +51,11 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // with finite support. Used only for the settings sidebar.
     if (u.style.w > 0.0) {
         let t = clamp(d / u.style.w, 0.0, 1.0);
-        // Gaussian-like penumbra, smoothly tapered to zero at finite support.
-        let falloff = exp(-3.0 * t * t) * (1.0 - smoothstep(0.65, 1.0, t));
+        // Two-scale Gaussian penumbra: dense near edge, long faint tail.
+        // Zero derivative at the edge and at the finite support boundary.
+        let near = exp(-18.0 * t * t);
+        let tail = exp(-3.0 * t * t);
+        let falloff = (0.76 * near + 0.24 * tail) * (1.0 - smoothstep(0.68, 1.0, t));
         let alpha = falloff * clamp(u.fill.a * u.style.y, 0.0, 1.0);
         return vec4<f32>(u.fill.rgb * alpha, alpha);
     }
