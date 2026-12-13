@@ -35,28 +35,31 @@ fn parse_devices(text:&str,input:bool)->Vec<Device>{
 // Stream names are numeric Pulse sink-input IDs, not device names.
 fn parse_streams(text:&str)->Vec<Device>{
     let mut list=Vec::new();let mut d=Device::default();
-    let mut app=String::new();let mut media=String::new();
-    fn finish(list:&mut Vec<Device>,d:&mut Device,app:&mut String,media:&mut String){
-        if !d.name.is_empty(){
+    let mut app=String::new();let mut media=String::new();let mut role=String::new();
+    fn finish(list:&mut Vec<Device>,d:&mut Device,app:&mut String,media:&mut String,role:&mut String){
+        // Notification sounds have their own volume control, not an app mixer row.
+        let notification=role.eq_ignore_ascii_case("event")||role.eq_ignore_ascii_case("notification")||media=="hks-shell.alert-preview";
+        if !d.name.is_empty()&&!notification{
             d.description=if !app.is_empty(){std::mem::take(app)}else if !media.is_empty(){media.clone()}else{format!("Audio stream {}",d.name)};
             d.media_name=media.clone();
             list.push(std::mem::take(d));
-        }
-        app.clear();media.clear();
+        }else{*d=Device::default();}
+        app.clear();media.clear();role.clear();
     }
     for line in text.lines(){
         let t=line.trim();
-        if let Some(id)=t.strip_prefix("Sink Input #"){finish(&mut list,&mut d,&mut app,&mut media);if id.parse::<u32>().is_ok(){d.name=id.into();}}
+        if let Some(id)=t.strip_prefix("Sink Input #"){finish(&mut list,&mut d,&mut app,&mut media,&mut role);if id.parse::<u32>().is_ok(){d.name=id.into();}}
         else if let Some(v)=t.strip_prefix("Mute: "){d.muted=v=="yes";}
         else if let Some(v)=t.strip_prefix("Volume: "){d.channels=v.split(',').filter_map(|s|{let (name,value)=s.trim().split_once(':')?;Some((name.into(),value.split_whitespace().next()?.parse().ok()?))}).collect();}
         else if let Some(v)=t.strip_prefix("application.name = "){app=v.trim_matches('"').into();}
         else if let Some(v)=t.strip_prefix("media.name = "){media=v.trim_matches('"').into();}
+        else if let Some(v)=t.strip_prefix("media.role = "){role=v.trim_matches('"').into();}
         else if let Some(v)=t.strip_prefix("application.id = "){d.app_id=v.trim_matches('"').into();}
         else if let Some(v)=t.strip_prefix("application.process.binary = "){d.app_binary=v.trim_matches('"').into();}
         else if let Some(v)=t.strip_prefix("application.process.id = "){d.app_pid=v.trim_matches('"').into();}
         else if let Some(v)=t.strip_prefix("application.icon_name = "){d.app_icon=v.trim_matches('"').into();}
     }
-    finish(&mut list,&mut d,&mut app,&mut media);
+    finish(&mut list,&mut d,&mut app,&mut media,&mut role);
     list.sort_by_key(|d|d.name.parse::<u32>().unwrap_or(0));list
 }
 #[derive(Clone,Debug)]
@@ -384,7 +387,7 @@ pub fn play(prefs:&crate::config::Sound){
     let frequency=match prefs.alert_sound.as_str(){"glass"=>880.0,"pop"=>420.0,_=>660.0};
     let volume=prefs.alert_volume.min(100)*65536/100;
     std::thread::spawn(move||{
-        let Ok(mut child)=Command::new("timeout").args(["2s","pacat","--playback","--raw","--format=s16le","--rate=22050","--channels=1",&format!("--volume={volume}")]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()else{return;};
+        let Ok(mut child)=Command::new("timeout").args(["2s","pacat","--playback","--raw","--format=s16le","--rate=22050","--channels=1","--stream-name=hks-shell.alert-preview",&format!("--volume={volume}")]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()else{return;};
         if let Some(mut stdin)=child.stdin.take(){let mut data=Vec::with_capacity(4000);for i in 0..2205{let t=i as f32/22050.0;let env=(1.0-t/0.1).max(0.0).powi(2);let sample=((t*frequency*std::f32::consts::TAU).sin()*env*5000.0) as i16;data.extend(sample.to_le_bytes());}let _=stdin.write_all(&data);}
         let _=child.wait();
     });
@@ -441,4 +444,24 @@ mod mute_tests{
  let streams=vec![Device{name:"1".into(),description:"Zen".into(),app_id:"app.zen_browser.zen".into(),app_binary:"zen".into(),..Default::default()},Device{name:"2".into(),description:"Zen".into(),app_binary:"zen".into(),..Default::default()},Device{name:"3".into(),description:"WEBRTC VoiceEngine".into(),..Default::default()}];
  let g=group_streams(&streams);assert_eq!(g.len(),2);assert_eq!(g.iter().find(|g|g.title=="Zen Browser").unwrap().members,vec![1,2]);
 }
+}
+
+#[cfg(test)]
+mod notification_mixer_tests{
+    use super::*;
+    #[test]
+    fn excludes_notifications_and_preview_without_hiding_app_playback(){
+        let streams=parse_streams(concat!(
+            "Sink Input #1\n application.name = \"Firefox\"\n media.role = \"event\"\n media.name = \"Message received\"\n",
+            "Sink Input #2\n application.name = \"Firefox\"\n media.name = \"Music\"\n media.role = \"music\"\n",
+            "Sink Input #3\n media.role = \"Notification\"\n application.name = \"System Sounds\"\n",
+            "Sink Input #4\n application.name = \"pacat\"\n media.name = \"hks-shell.alert-preview\"\n",
+            "Sink Input #5\n application.name = \"pacat\"\n media.name = \"Other playback\"\n",
+            "Sink Input #6\n media.role = \"event\"\n"
+        ));
+        assert_eq!(streams.iter().map(|d|d.name.as_str()).collect::<Vec<_>>(),vec!["2","5"]);
+        let groups=group_streams(&streams);
+        assert_eq!(groups.len(),2);
+        assert_eq!(groups.iter().find(|g|g.title=="Firefox").unwrap().members,vec![2]);
+    }
 }
