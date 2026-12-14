@@ -56,12 +56,15 @@ pub fn record(result: &SearchResult) {
 }
 
 /// Recently launched apps, most recent first.
-pub fn recent_apps() -> Vec<SearchResult> {
+pub fn recent_apps_capped(n: usize) -> Vec<SearchResult> {
+    if n == 0 {
+        return Vec::new();
+    }
     let Some(path) = apps_history_path() else {
-        return none("No recent apps");
+        return Vec::new();
     };
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return none("No recent apps");
+        return Vec::new();
     };
 
     let mut out = Vec::new();
@@ -85,21 +88,24 @@ pub fn recent_apps() -> Vec<SearchResult> {
                 args,
             },
         });
-    }
-    if out.is_empty() {
-        return none("No recent apps");
+        if out.len() >= n {
+            break;
+        }
     }
     out
 }
 
 /// Recently opened files from `recently-used.xbel`, most recent first, skipping
 /// entries whose file no longer exists.
-pub fn recent_files() -> Vec<SearchResult> {
+pub fn recent_files_capped(n: usize) -> Vec<SearchResult> {
+    if n == 0 {
+        return Vec::new();
+    }
     let Some(path) = xbel_path() else {
-        return none("No recent files");
+        return Vec::new();
     };
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return none("No recent files");
+        return Vec::new();
     };
 
     // Each <bookmark href="file://…" visited="ISO" …>. ISO timestamps sort
@@ -129,37 +135,11 @@ pub fn recent_files() -> Vec<SearchResult> {
             score: 0,
             action: Action::Open { path },
         });
-        if out.len() >= MAX_RECENT {
+        if out.len() >= n.min(MAX_RECENT) {
             break;
         }
     }
-    if out.is_empty() {
-        return none("No recent files");
-    }
     out
-}
-
-/// Recently launched apps, capped to `n` (for the All browse mix). Empty (no
-/// informational row) when there's nothing, so the mix stays clean.
-pub fn recent_apps_capped(n: usize) -> Vec<SearchResult> {
-    let mut v = recent_apps();
-    v.retain(|r| !matches!(r.action, Action::None));
-    v.truncate(n);
-    v
-}
-
-/// Recently opened files, capped to `n` (for the All browse mix). Empty when
-/// there's nothing.
-pub fn recent_files_capped(n: usize) -> Vec<SearchResult> {
-    let mut v = recent_files();
-    v.retain(|r| !matches!(r.action, Action::None));
-    v.truncate(n);
-    v
-}
-
-/// A single informational row when there's nothing to show.
-fn none(message: &str) -> Vec<SearchResult> {
-    vec![SearchResult::info(message, Some("filetype:document"))]
 }
 
 fn apps_history_path() -> Option<PathBuf> {

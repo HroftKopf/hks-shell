@@ -304,7 +304,7 @@ impl Search {
         if matches!(mode, Mode::All) {
             results.extend(clipboard::matches(clipboard, "", 20));
         }
-        results.sort_by_key(|a| a.title.to_lowercase());
+        results.sort_by_cached_key(|a| a.title.to_lowercase());
         results.truncate(150);
         results
     }

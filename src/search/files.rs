@@ -11,7 +11,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::query;
 use super::{
@@ -27,6 +27,7 @@ const MAX_FILES: usize = 100_000;
 /// Most results the provider returns before the aggregator merges/truncates.
 /// Keeping this small avoids cloning thousands of paths on every keystroke.
 const MAX_RESULTS: usize = 25;
+const BROWSE_LIMIT: usize = 80;
 
 /// Hard cap on files collected by an on-demand `in:<dir>` walk (protects against
 /// scoping into something huge like a browser cache under `~/.config`).
@@ -38,23 +39,105 @@ const SCOPE_WALK_MAX: usize = 20_000;
 const SCOPE_WALK_DEPTH: usize = 8;
 
 struct FileEntry {
-    /// Original file name (shown in the result row).
-    name: String,
-    /// Lowercase file name, for cheap case-insensitive matching.
-    name_lower: String,
-    /// Lowercase extension without the dot (`""` when the file has none).
-    ext: String,
-    path: PathBuf,
+    // A bit per byte modulo 64. Collisions cost a full match, never a missed result.
+    mask: u64,
+    name_lower: Box<str>,
+    ext: Box<str>,
+    // Keep the original file name only in the path. Only the winning rows need it.
+    path: Box<Path>,
 }
 
-/// Shared, background-filled index.
-#[derive(Default)]
+fn byte_mask(text: &str) -> u64 {
+    text.bytes().fold(0, |mask, b| mask | (1u64 << (b & 63)))
+}
+
+impl FileEntry {
+    fn new(path: PathBuf) -> Self {
+        let name_lower = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+            .into_boxed_str();
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase().into_boxed_str())
+            .unwrap_or_default();
+        Self {
+            mask: byte_mask(&name_lower),
+            name_lower,
+            ext,
+            path: path.into_boxed_path(),
+        }
+    }
+
+    fn row(&self, score: i64) -> SearchResult {
+        let path = &self.path;
+        SearchResult {
+            id: Some(format!("file:{}", path.display())),
+            source: ResultSource::FileName,
+            title: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            subtitle: Some(file_details(path, &self.ext)),
+            icon: Some(icon_for_ext(&self.ext).to_string()),
+            score,
+            action: Action::Open {
+                path: path.to_path_buf(),
+            },
+        }
+    }
+}
+
+/// Retain the smallest keys. The heap root is the worst retained key.
+fn keep_best<T: Ord>(heap: &mut BinaryHeap<T>, item: T, limit: usize) {
+    if heap.len() < limit {
+        heap.push(item);
+    } else if let Some(mut worst) = heap.peek_mut()
+        && item < *worst
+    {
+        *worst = item;
+    }
+}
+
+/// Published once, after the background walk has prepared the browse order.
 struct Index {
-    ready: bool,
-    entries: Vec<FileEntry>,
-    /// Exact paths of indexed (non-hidden) directories, so a committed `in:`
-    /// scope can take the fast index path when the directory was already walked.
+    entries: Box<[FileEntry]>,
+    browse: Box<[usize]>,
     dir_set: HashSet<PathBuf>,
+}
+
+impl Index {
+    fn new(entries: Vec<FileEntry>, dir_set: HashSet<PathBuf>) -> Self {
+        // Preserve the stable name sort (including duplicate basenames) without
+        // sorting the full index or changing the traversal order used by ranking.
+        let mut first = BinaryHeap::with_capacity(BROWSE_LIMIT);
+        for (i, entry) in entries.iter().enumerate() {
+            keep_best(&mut first, (entry.name_lower.as_ref(), i), BROWSE_LIMIT);
+        }
+        let browse = first
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, i)| i)
+            .collect();
+        Self {
+            entries: entries.into_boxed_slice(),
+            browse,
+            dir_set,
+        }
+    }
+
+    fn entry_bytes(&self) -> (usize, usize) {
+        let payload = self
+            .entries
+            .iter()
+            .map(|e| e.name_lower.len() + e.ext.len() + e.path.as_os_str().len())
+            .sum();
+        let storage = std::mem::size_of_val(&*self.entries) + std::mem::size_of_val(&*self.browse);
+        (payload, storage)
+    }
 }
 
 /// Last on-demand `in:<dir>` scope walk, cached so re-typing a term filters the
@@ -66,7 +149,7 @@ struct ScopeCache {
 }
 
 pub struct FileProvider {
-    index: Arc<Mutex<Index>>,
+    index: Arc<OnceLock<Index>>,
     /// Single-entry cache for the most recent hidden/out-of-index scope walk.
     scope_cache: Mutex<ScopeCache>,
 }
@@ -75,9 +158,11 @@ impl FileProvider {
     /// Spawn the background walk and return immediately; queries before it
     /// finishes get a single "Indexing…" placeholder row.
     pub fn new() -> Self {
-        let index = Arc::new(Mutex::new(Index::default()));
+        let index = Arc::new(OnceLock::new());
         let build_into = Arc::clone(&index);
-        std::thread::spawn(move || build_index(&build_into));
+        std::thread::spawn(move || {
+            build_into.get_or_init(build_index);
+        });
         Self {
             index,
             scope_cache: Mutex::new(ScopeCache::default()),
@@ -192,21 +277,6 @@ mod detail_tests {
     }
 }
 
-/// Build a file result row from its parts with the given match score.
-fn file_row(name: &str, ext: &str, path: &Path, score: i64) -> SearchResult {
-    SearchResult {
-        id: Some(format!("file:{}", path.display())),
-        source: ResultSource::FileName,
-        title: name.to_string(),
-        subtitle: Some(file_details(path, ext)),
-        icon: Some(icon_for_ext(ext).to_string()),
-        score,
-        action: Action::Open {
-            path: path.to_path_buf(),
-        },
-    }
-}
-
 impl SearchProvider for FileProvider {
     fn id(&self) -> ProviderId {
         ProviderId::Files
@@ -217,16 +287,14 @@ impl SearchProvider for FileProvider {
     }
 
     fn all(&self) -> Vec<SearchResult> {
-        let index = self.index.lock().unwrap();
-        if !index.ready {
+        let Some(index) = self.index.get() else {
             return vec![indexing_row()];
-        }
-        // Name-sorted, capped: the whole $HOME index is far too much to render.
-        let mut refs: Vec<&FileEntry> = index.entries.iter().collect();
-        refs.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
-        refs.truncate(80);
-        refs.into_iter()
-            .map(|e| file_row(&e.name, &e.ext, &e.path, 0))
+        };
+        // Refresh size and mtime when browsing, never cache the result rows.
+        index
+            .browse
+            .iter()
+            .map(|&i| index.entries[i].row(0))
             .collect()
     }
 
@@ -239,20 +307,11 @@ impl SearchProvider for FileProvider {
             // handles completion; no directory rows in the list.
             Scope::Suggest(_) => Vec::new(),
             Scope::In(dir) => {
-                {
-                    let index = self.index.lock().unwrap();
-                    if !index.ready {
-                        return vec![indexing_row()];
-                    }
-                    if index.dir_set.contains(dir) {
-                        // Fast path: the directory was indexed → filter in memory.
-                        return score_entries(
-                            &index.entries,
-                            Some(dir.as_path()),
-                            &needle,
-                            extension,
-                        );
-                    }
+                let Some(index) = self.index.get() else {
+                    return vec![indexing_row()];
+                };
+                if let Some(indexed_dir) = index.dir_set.get(dir) {
+                    return score_entries(&index.entries, Some(indexed_dir), &needle, extension);
                 }
                 if !dir.is_dir() {
                     return vec![dir_not_found_row()];
@@ -268,10 +327,9 @@ impl SearchProvider for FileProvider {
                 score_entries(&cache.files, None, &needle, extension)
             }
             Scope::None => {
-                let index = self.index.lock().unwrap();
-                if !index.ready {
+                let Some(index) = self.index.get() else {
                     return vec![indexing_row()];
-                }
+                };
                 score_entries(&index.entries, None, &needle, extension)
             }
         }
@@ -290,17 +348,28 @@ fn score_entries(
     extension: Option<&str>,
 ) -> Vec<SearchResult> {
     // `Reverse` makes this a min-heap, so its top is the current worst match;
-    // once full, each new candidate evicts that worst one.
-    let mut heap: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::with_capacity(MAX_RESULTS + 1);
+    // preserve the original (score, traversal index) tie break at the cutoff.
+    let mut heap: BinaryHeap<Reverse<(i64, usize)>> = BinaryHeap::with_capacity(MAX_RESULTS);
+    let required = byte_mask(needle);
+    // The scope is the stored directory from this walk. Append a separator
+    // once to distinguish e.g. "src/" from "src-old/" in the inner loop.
+    let directory = scope.map(|dir| dir.join(""));
+    let prefix = directory.as_ref().map(|d| d.as_os_str().as_encoded_bytes());
     for (i, entry) in entries.iter().enumerate() {
-        // `starts_with` is component-wise and purely in-memory (no fs).
-        if let Some(dir) = scope
-            && !entry.path.starts_with(dir)
-        {
+        if entry.mask & required != required {
             continue;
         }
         if let Some(ext) = extension
-            && entry.ext != ext
+            && entry.ext.as_ref() != ext
+        {
+            continue;
+        }
+        if let Some(prefix) = prefix
+            && !entry
+                .path
+                .as_os_str()
+                .as_encoded_bytes()
+                .starts_with(prefix)
         {
             continue;
         }
@@ -312,10 +381,7 @@ fn score_entries(
                 None => continue,
             }
         };
-        heap.push(Reverse((score, i)));
-        if heap.len() > MAX_RESULTS {
-            heap.pop(); // drop the lowest-scoring candidate seen so far
-        }
+        keep_best(&mut heap, Reverse((score, i)), MAX_RESULTS);
     }
 
     let mut scored: Vec<(i64, usize)> = heap.into_iter().map(|Reverse(pair)| pair).collect();
@@ -323,10 +389,7 @@ fn score_entries(
     scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored
         .into_iter()
-        .map(|(score, i)| {
-            let e = &entries[i];
-            file_row(&e.name, &e.ext, &e.path, score)
-        })
+        .map(|(score, i)| entries[i].row(score))
         .collect()
 }
 
@@ -349,24 +412,15 @@ fn walk_scope_files(root: &Path) -> Vec<FileEntry> {
             let Ok(file_type) = dir_entry.file_type() else {
                 continue;
             };
-            let name = dir_entry.file_name().to_string_lossy().into_owned();
             let path = dir_entry.path();
             if file_type.is_dir() {
-                if depth < SCOPE_WALK_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
+                if depth < SCOPE_WALK_DEPTH
+                    && !SKIP_DIRS.contains(&dir_entry.file_name().to_string_lossy().as_ref())
+                {
                     queue.push_back((path, depth + 1));
                 }
             } else if file_type.is_file() {
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_lowercase())
-                    .unwrap_or_default();
-                let name_lower = name.to_lowercase();
-                files.push(FileEntry {
-                    name,
-                    name_lower,
-                    ext,
-                    path,
-                });
+                files.push(FileEntry::new(path));
                 if files.len() >= SCOPE_WALK_MAX {
                     return files;
                 }
@@ -462,7 +516,7 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
 /// when the [`MAX_FILES`] cap truncates the walk, the shallow files people
 /// actually search (documents, sources) are already in — not whatever deep
 /// subtree a depth-first walk happened to descend into first.
-fn build_index(index: &Arc<Mutex<Index>>) {
+fn build_index() -> Index {
     let mut entries = Vec::new();
     let mut dir_set = HashSet::new();
 
@@ -475,8 +529,8 @@ fn build_index(index: &Arc<Mutex<Index>>) {
                 continue;
             };
             for dir_entry in read_dir.flatten() {
-                let name = dir_entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') {
+                let os_name = dir_entry.file_name();
+                if os_name.as_encoded_bytes().starts_with(b".") {
                     continue; // hidden files and dirs
                 }
                 // file_type() does not follow symlinks, so symlinked dirs are
@@ -486,22 +540,12 @@ fn build_index(index: &Arc<Mutex<Index>>) {
                 };
                 let path = dir_entry.path();
                 if file_type.is_dir() {
-                    if !SKIP_DIRS.contains(&name.as_str()) {
+                    if !SKIP_DIRS.contains(&os_name.to_string_lossy().as_ref()) {
                         dir_set.insert(path.clone());
                         queue.push_back(path);
                     }
                 } else if file_type.is_file() {
-                    let ext = path
-                        .extension()
-                        .map(|e| e.to_string_lossy().to_lowercase())
-                        .unwrap_or_default();
-                    let name_lower = name.to_lowercase();
-                    entries.push(FileEntry {
-                        name,
-                        name_lower,
-                        ext,
-                        path,
-                    });
+                    entries.push(FileEntry::new(path));
                     if entries.len() >= MAX_FILES {
                         break 'walk;
                     }
@@ -512,30 +556,22 @@ fn build_index(index: &Arc<Mutex<Index>>) {
         dir_set.insert(home);
     }
 
+    let index = Index::new(entries, dir_set);
     if std::env::var_os("HKS_MEMORY_PROFILE").is_some() {
-        let entry_payload: usize = entries
-            .iter()
-            .map(|e| {
-                e.name.capacity() + e.name_lower.capacity() + e.ext.capacity() + e.path.capacity()
-            })
-            .sum();
-        let directory_payload: usize = dir_set.iter().map(|p| p.capacity()).sum();
-        let entry_storage = entries.capacity() * std::mem::size_of::<FileEntry>();
-        let directory_storage = dir_set.capacity() * std::mem::size_of::<PathBuf>();
+        let (entry_payload, entry_storage) = index.entry_bytes();
+        let directory_payload: usize = index.dir_set.iter().map(|p| p.capacity()).sum();
+        let directory_storage = index.dir_set.capacity() * std::mem::size_of::<PathBuf>();
         eprintln!(
             "[memory] file-index files={} dirs={} entry_payload_bytes={} entry_storage_bytes={} dir_payload_bytes={} dir_storage_est_bytes={}",
-            entries.len(),
-            dir_set.len(),
+            index.entries.len(),
+            index.dir_set.len(),
             entry_payload,
             entry_storage,
             directory_payload,
             directory_storage
         );
     }
-    let mut guard = index.lock().unwrap();
-    guard.entries = entries;
-    guard.dir_set = dir_set;
-    guard.ready = true;
+    index
 }
 
 /// Map a lowercase extension to a bundled file-type icon key (see
@@ -600,11 +636,93 @@ mod tests {
     }
 
     fn mk_entry(name: &str) -> FileEntry {
-        FileEntry {
-            name: name.to_string(),
-            name_lower: name.to_lowercase(),
-            ext: String::new(),
-            path: PathBuf::from(format!("/tmp/{name}")),
+        FileEntry::new(PathBuf::from("/tmp").join(name))
+    }
+
+    #[test]
+    fn result_keeps_raw_path_even_for_lossy_display_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/Foo\xff.TXT"));
+        let entry = FileEntry::new(path.clone());
+        let row = entry.row(1);
+        assert_eq!(row.title, "Foo�.TXT");
+        assert_eq!(entry.ext.as_ref(), "txt");
+        assert!(matches!(row.action, Action::Open { path: p } if p == path));
+    }
+
+    #[test]
+    fn cached_browse_matches_stable_sort_across_the_cutoff() {
+        let entries = (0..210)
+            .map(|i| mk_entry(["Report", "report", "z", "café", "A"][i % 5]))
+            .collect();
+        let index = Index::new(entries, HashSet::new());
+        let mut order: Vec<_> = (0..index.entries.len()).collect();
+        order.sort_by_key(|&i| &index.entries[i].name_lower);
+        assert_eq!(&*index.browse, &order[..BROWSE_LIMIT]);
+        assert!(Index::new(vec![], HashSet::new()).browse.is_empty());
+    }
+
+    #[test]
+    fn indexed_scope_matches_only_descendants_and_keeps_original_spelling() {
+        let files = [
+            "src/Март.TXT",
+            "src/nested/март.txt",
+            "src-old/март.txt",
+            "src/Март.png",
+        ]
+        .map(mk_entry);
+        for scope in ["/", "/tmp", "/tmp/src", "/tmp/src/", "/tmp/src/nested"] {
+            let actual = score_entries(&files, Some(Path::new(scope)), "мрт", Some("txt"));
+            let expected: Vec<_> = files
+                .iter()
+                .filter(|f| f.path.starts_with(scope) && &*f.ext == "txt")
+                .map(|f| f.row(0).id)
+                .collect();
+            assert_eq!(
+                actual.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(actual.last().unwrap().title, "март.txt");
+        }
+        let first = score_entries(&files, Some(Path::new("/tmp/src")), "мрт", Some("txt"));
+        assert_eq!(first[0].title, "Март.TXT");
+    }
+
+    #[test]
+    fn prefilter_and_heap_match_an_exhaustive_search() {
+        let files: Vec<_> = (0..180)
+            .map(|i| {
+                let base = [
+                    "A", "A@", "café", "дом", "дома", "file", "Дом", "東京", "ABC",
+                ][i % 9];
+                mk_entry(&format!("{i}/{base}.RS"))
+            })
+            .collect();
+        for query in ["a", "дм", "東", "é", "r", "ss", "fa", "xyz", ""] {
+            let mut reference: Vec<_> = files
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| {
+                    let score = if query.is_empty() {
+                        -(f.name_lower.len() as i64)
+                    } else {
+                        subsequence_score(&f.name_lower, query)?
+                    };
+                    Some((score, i))
+                })
+                .collect();
+            reference.sort_unstable_by(|a, b| b.cmp(a));
+            reference.truncate(MAX_RESULTS);
+            reference.sort_unstable_by_key(|&(score, i)| (Reverse(score), i));
+            let expected: Vec<_> = reference
+                .iter()
+                .map(|&(s, i)| (s, files[i].row(s).id))
+                .collect();
+            let actual: Vec<_> = score_entries(&files, None, query, None)
+                .into_iter()
+                .map(|r| (r.score, r.id))
+                .collect();
+            assert_eq!(actual, expected, "{query}");
         }
     }
 
@@ -633,3 +751,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod bench;
