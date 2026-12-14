@@ -189,3 +189,9 @@ The launcher is actively developed and tested on Arch Linux with Niri.
 Cross-compositor compatibility and full automated test-suite verification
 remain follow-up work.
 
+## License
+
+hks-shell is available under the [MIT License](LICENSE).
+The embedded [Inter Bold](https://github.com/rsms/inter) font is distributed
+under the [SIL Open Font License 1.1](assets/fonts/OFL.txt).
+

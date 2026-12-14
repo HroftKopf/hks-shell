@@ -95,6 +95,8 @@ if [[ $platform == nix ]]; then
 else
     put 755 target/release/hks-shell "$bin/hks-shell"
 fi
+put 644 LICENSE "$data/LICENSE"
+put 644 assets/fonts/OFL.txt "$data/Inter-OFL.txt"
 if [[ $profile == launcher ]]; then
     put 644 config/niri/launcher.kdl "$data/niri.kdl"
     # Remove only the previously installed helper, not user state/history.
