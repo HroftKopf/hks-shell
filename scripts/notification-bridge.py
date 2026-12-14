@@ -556,6 +556,11 @@ class Server:
         GLib.timeout_add(100, self.tick)
         try:
             self.loop.run()
+        except KeyboardInterrupt:
+            # Ctrl+C reaches the foreground process group, including this
+            # bridge. It is an expected shutdown, not a notification error.
+            # Keep the existing renderer cleanup in finally.
+            pass
         finally:
             if self.view is not None:
                 self.view.terminate()
@@ -580,4 +585,8 @@ def main():
     return 0
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        # Also handle Ctrl+C during startup, before the GLib loop exists.
+        sys.exit(0)
