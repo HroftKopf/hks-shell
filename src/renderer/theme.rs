@@ -42,6 +42,16 @@ impl Palette {
     pub fn inline_plate_color(primary:bool)->Color{
         Self::color(if primary {Self::LIGHT.foreground}else{Self::LIGHT.secondary},if primary {255}else{230})
     }
+    /// A text-heavy results panel needs a denser material than the compact
+    /// control. Keep the chosen opacity in compact mode and higher opacity
+    /// choices in expanded mode. This is size-adaptive, not backdrop sampling.
+    pub fn launcher_material_alpha(self, base:f32, height:f32)->f32{
+        let base=base.clamp(0.0,1.0);
+        let floor=if self.foreground[0]>128 {0.88}else{0.78};
+        let t=((height-super::BAR_H)/60.0).clamp(0.0,1.0);
+        let phase=t*t*(3.0-2.0*t);
+        base+(floor-base).max(0.0)*phase
+    }
     pub fn color(rgb:[u8;3],alpha:u8)->Color{Color::rgba(rgb[0],rgb[1],rgb[2],alpha)}
     pub fn uniforms(self)->[[f32;4];5]{
         let pack=|v:[u8;3],a:f32|[v[0] as f32/255.0,v[1] as f32/255.0,v[2] as f32/255.0,a];
@@ -258,5 +268,23 @@ mod inline_plate_tests {
         assert_eq!(primary, Palette::color(Palette::LIGHT.foreground, 255));
         assert_eq!(secondary, Palette::color(Palette::LIGHT.secondary, 230));
         assert!(primary.r() < 64 && secondary.r() < 100);
+    }
+}
+
+#[cfg(test)]
+mod launcher_material_tests {
+    use super::*;
+    #[test]
+    fn expanded_material_has_a_readability_floor(){
+        let bar=super::super::BAR_H;
+        for (palette,floor) in [(Palette::LIGHT,0.78_f32),(Palette::DARK,0.88_f32)]{
+            assert_eq!(palette.launcher_material_alpha(0.42,bar),0.42);
+            let middle=palette.launcher_material_alpha(0.42,bar+30.0);
+            assert!(middle>0.42 && middle<floor);
+            assert!((palette.launcher_material_alpha(0.42,bar+60.0)-floor).abs()<0.00001);
+            assert!((palette.launcher_material_alpha(0.42,bar+500.0)-floor).abs()<0.00001);
+            assert_eq!(palette.launcher_material_alpha(0.94,bar+500.0),0.94);
+            assert_eq!(palette.launcher_material_alpha(1.0,bar+500.0),1.0);
+        }
     }
 }
