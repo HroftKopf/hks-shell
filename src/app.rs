@@ -2575,7 +2575,7 @@ impl App {
                 ui.frame_callback = Some(ui.layer_surface.wl_surface().frame(qh, ()));
                 ui.frame_gate.release();
             }
-            match r.render() {
+            match r.render(ui.first_present_start.is_some()) {
                 crate::renderer::RenderOutcome::Retry => {
                     // The callback was not committed; let the next frame retry.
                     ui.frame_gate.release();

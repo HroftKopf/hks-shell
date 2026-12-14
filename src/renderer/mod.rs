@@ -469,6 +469,61 @@ pub(crate) enum RenderOutcome {
     SurfaceInvalid,
 }
 
+/// A successful reconfiguration can supply this same frame. Give it one
+/// immediate attempt before yielding to the event loop. Occlusion, timeouts
+/// and a second Outdated must yield, even if the driver keeps reporting them.
+fn acquire_with_retry(
+    mut acquire: impl FnMut() -> Option<wgpu::CurrentSurfaceTexture>,
+    reconfigure: impl FnOnce() -> bool,
+) -> Option<wgpu::CurrentSurfaceTexture> {
+    use wgpu::CurrentSurfaceTexture::*;
+    match acquire()? {
+        Outdated => {
+            if !reconfigure() {
+                return None;
+            }
+            let frame = acquire()?;
+            if matches!(frame, Success(_) | Suboptimal(_)) {
+                crate::perf::surface_event("outdated_recovered");
+            }
+            Some(frame)
+        }
+        frame => Some(frame),
+    }
+}
+
+#[test]
+fn outdated_retries_once_only_after_successful_reconfigure() {
+    use wgpu::CurrentSurfaceTexture::*;
+    let mut attempts = [Outdated, Outdated].into_iter();
+    let mut configured = false;
+    let result = acquire_with_retry(
+        || attempts.next(),
+        || {
+            configured = true;
+            true
+        },
+    );
+    assert!(configured && matches!(result, Some(Outdated)));
+    assert_eq!(attempts.len(), 0);
+
+    let mut attempts = [Outdated, Timeout].into_iter();
+    assert!(acquire_with_retry(|| attempts.next(), || false).is_none());
+    assert_eq!(attempts.len(), 1);
+}
+
+#[test]
+fn non_outdated_acquisitions_do_not_reconfigure() {
+    use wgpu::CurrentSurfaceTexture::*;
+    for frame in [Timeout, Occluded, Validation, Lost] {
+        let mut frames = [frame].into_iter();
+        assert!(
+            acquire_with_retry(|| frames.next(), || panic!("unexpected reconfigure")).is_some()
+        );
+    }
+    assert!(acquire_with_retry(|| None, || panic!("invalid surface")).is_none());
+}
+
 pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
     instance: wgpu::Instance,
@@ -2453,12 +2508,8 @@ impl Renderer {
         }
     }
 
-    pub(crate) fn render(&mut self) -> RenderOutcome {
-        self.collect_gpu_profile();
-        let acquire = crate::perf::span(crate::perf::Stage::Acquire);
-        let Some(surface) = self.surface.as_ref() else {
-            return RenderOutcome::SurfaceInvalid;
-        };
+    fn acquire(&self, surface: &wgpu::Surface<'_>) -> Option<wgpu::CurrentSurfaceTexture> {
+        let _acquire = crate::perf::span(crate::perf::Stage::Acquire);
         // wgpu 30 may report validation via an error scope, or panic before
         // locating a configured device. Recover only the observed acquisition
         // panic; unrelated panics retain their original diagnostics.
@@ -2481,26 +2532,46 @@ impl Renderer {
                 }
                 crate::perf::surface_event("unconfigured");
                 eprintln!("[gpu-lifetime] unconfigured surface during acquisition");
-                return RenderOutcome::SurfaceInvalid;
+                return None;
             }
         };
         if let Some(error) = error {
             crate::perf::surface_event("acquire_validation");
             eprintln!("[gpu-lifetime] surface acquisition validation: {error}");
-            return RenderOutcome::SurfaceInvalid;
+            return None;
         }
-        let frame = match frame {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated => {
+        Some(frame)
+    }
+
+    pub(crate) fn render(&mut self, before_first_present: bool) -> RenderOutcome {
+        self.collect_gpu_profile();
+        let Some(surface) = self.surface.as_ref() else {
+            return RenderOutcome::SurfaceInvalid;
+        };
+        let Some(frame) = acquire_with_retry(
+            || self.acquire(surface),
+            || {
                 crate::perf::surface_event("configure_outdated");
+                if before_first_present {
+                    crate::perf::surface_event("outdated_before_first_present");
+                }
                 let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
                 let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
                 surface.configure(&self.device, &self.config);
                 if let Some(error) = pollster::block_on(scope.pop()) {
                     eprintln!("[gpu-lifetime] surface reconfigure validation: {error}");
-                    return RenderOutcome::SurfaceInvalid;
+                    return false;
                 }
+                true
+            },
+        ) else {
+            return RenderOutcome::SurfaceInvalid;
+        };
+        let frame = match frame {
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                crate::perf::surface_event("outdated_deferred");
                 return RenderOutcome::Retry;
             }
             wgpu::CurrentSurfaceTexture::Lost => {
@@ -2521,7 +2592,6 @@ impl Renderer {
             }
         };
 
-        drop(acquire);
         {
             let _prepare = crate::perf::span(crate::perf::Stage::Prepare);
             self.draw_to(frame.texture.create_view(&Default::default()));
