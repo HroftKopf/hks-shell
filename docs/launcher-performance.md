@@ -1,5 +1,82 @@
 # Launcher performance
 
+## Desktop profile
+
+Run this from the checkout in a Linux Wayland session with Python 3, Cargo and
+the usual build dependencies. The default run builds the full edition in
+release mode, opens and closes the panel **100 times on screen**, then
+measures idle CPU for 20 seconds. The command prints a summary and writes
+a local JSON report to a unique file under `/tmp`.
+
+```sh
+python3 scripts/profile_launcher.py
+```
+
+For a quick check, try a short run first. For a comparison with GPU retention
+disabled, use the same display, driver, scale and build for both runs.
+
+```sh
+python3 scripts/profile_launcher.py --cycles 5 --idle-seconds 5
+HKS_PERSIST_GPU=0 python3 scripts/profile_launcher.py --cycles 5 --idle-seconds 5
+```
+
+Use `--launcher-only` for the launcher edition, `--binary PATH` for an existing
+build of this revision, or `--output PATH` for a new report filename.
+The test process connects to the current Wayland display using a private
+runtime directory. It uses the real home index, icon theme, clipboard monitor
+and launcher config. It skips keyboard focus, pointer input, sounds and the
+notification bridge. The script waits for indexing and the actual visible
+and hidden events, then terminates only its child, including on interruption.
+The report contains numeric timings and counters plus the edition and selected
+render settings. Filenames, queries and clipboard contents stay out of it.
+
+### Reading a report
+
+- `first_open_ms` measures the first call to `show()` through the first successful
+  client present. `Reopen` covers subsequent openings. The daemon normally
+  prewarms the GPU. The first buffer can still be transparent. Key delivery,
+  physical display time and the rest of the animation fall outside this interval.
+- `Frame` includes acquisition, rendering and submission on the client thread.
+  `PresentInterval` covers consecutive animated submissions, with intervals over
+  100 ms recorded under `PresentGap`. The corresponding callback metrics require
+  `HKS_FRAME_CALLBACKS=1`. GPU timings require adapter timestamp support.
+  The script pools individual samples across cycles before calculating percentiles.
+- `cpu_percent` uses the daemon's user and system ticks, where 100% is one CPU
+  core. `tick_percent` shows the resolution of this sample. Use longer idle
+  periods when the result is below one tick.
+- `pss_mib` apportions shared pages, while `rss_mib` counts them in full.
+  `gpu_mib` comes from the launcher's PID in NVIDIA's process list. It stays
+  null when unavailable. Compare hidden values after warmup and at the end,
+  including the open file descriptor count. A change alone cannot establish
+  a leak. The report covers the launcher process only.
+- CPU/GPU profiling adds work. Headless CI checks both editions under Sway
+  with software Vulkan, using 100 cycles on pushes to `perf/*` branches and
+  two elsewhere. It checks the lifecycle without enforcing timing targets.
+  Hardware measurements belong on the desktop.
+
+## Launcher icon memory
+
+The daemon warms the 32 px row bitmap for each application one at a time.
+For large PNGs (at least 64 × 64 pixels worth of decoded RGBA and less than
+half that size encoded), it keeps the original PNG bytes for other scales.
+The warm path checks for a ready atlas bitmap before rebuilding any source.
+
+A focused comparison against `b03ef7f` used 327 installed PNG files from
+the hicolor and Adwaita application directories on one CPU core in release
+mode. The table shows medians across three runs. All four pixel-buffer
+checksums matched for 27, 32, 41 and 54 px.
+
+| Operation | Baseline | Optimized |
+| --- | ---: | ---: |
+| Retained raster sources plus warm 32 px buffers | 12.86 MiB | 3.36 MiB |
+| Read all 327 warm 32 px buffers and hash pixels | 0.482 ms | 0.482 ms |
+| Return 40 cached color glyphs | 11.61 µs | 4.44 µs |
+| First resize of all 327 to 27 px | 46.95 ms | 59.94 ms |
+
+The extra decode affects previously unseen sizes and cache eviction. These
+figures describe the fixture's image payload and CPU work. Desktop PSS also
+includes the index, fonts, driver allocations and the rest of the daemon.
+
 ## Repeating the file search benchmark
 
 Run this opt-in benchmark on an idle machine with the release profile.

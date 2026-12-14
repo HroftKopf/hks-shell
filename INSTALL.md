@@ -155,9 +155,9 @@ subsequent toggle command.
 | `HKS_GPU_PROFILE=1` | GPU timestamps where supported |
 | `HKS_MEMORY_PROFILE=1` | Memory/cache/index diagnostic counters |
 
-`HKS_LOW_MEMORY` and `HKS_FIXED_CANVAS` recognize the value `0`. The other
-HKS feature flags above are presence-based: unset them to disable; setting
-them to `0` does not disable them.
+`HKS_LOW_MEMORY`, `HKS_FIXED_CANVAS`, `HKS_PERSIST_GPU` and `HKS_GPU_PREWARM`
+recognize the value `0`. Unset the other HKS flags to disable them. They
+are enabled by their presence, including a value of `0`.
 
 Example of the measured Stage 5 development configuration:
 
@@ -167,7 +167,8 @@ HKS_FRAME_CALLBACKS=1 HKS_GPU_PREWARM=1 \
 ```
 
 GPU prewarming and renderer retention are enabled by default. Frame callbacks remain opt-in. After updating, restart the hidden daemon rather than waiting for the first hotkey to start it cold.
-For profiling, also set the diagnostic variables above. See
+The [desktop profiler](docs/launcher-performance.md) builds a separate test instance
+and sets the diagnostic flags automatically. See
 [scene architecture](docs/scene-architecture.md) for measurement limitations.
 
 ## Update

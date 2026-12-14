@@ -129,7 +129,7 @@ fragment and runtime options.
 
 ## Rendering and performance
 
-See [launcher performance](docs/launcher-performance.md) for the file index benchmark, result icon measurements and hidden daemon behavior.
+From a Wayland terminal, run `python3 scripts/profile_launcher.py` for a release build, 100 visible open/close cycles and a 20-second idle sample. The test instance has its own socket and leaves the installed daemon running. See [launcher performance](docs/launcher-performance.md) for a shorter run, metrics and cache benchmarks.
 
 The launcher uses wgpu with Vulkan by default, Glyphon for text and icons,
 a specialized analytic glass material, and reusable GPU composition resources.
@@ -152,7 +152,7 @@ These are local workload measurements, not guaranteed FPS or memory limits.
 The longest recorded submission interval was 32.482 ms; physical presentation
 timing and compatibility across compositors have not been independently verified.
 Fixed canvas is enabled by default when client-defined blur is supported.
-Frame callbacks and GPU prewarming remain opt-in. The latest surface-lifecycle
+Frame callbacks remain opt-in. The daemon prewarms the GPU by default. The latest surface-lifecycle
 fix passed a local stress test of roughly 100 rapid open/close actions.
 
 See [scene architecture and performance notes](docs/scene-architecture.md)

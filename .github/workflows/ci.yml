@@ -65,9 +65,11 @@ jobs:
       - name: Unit and edition tests
         # Skip the expensive local dev optimization of dependencies on fresh runners.
         run: cargo test --locked --config 'profile.dev.package."*".opt-level=0' ${{ matrix.args }}
-      - name: Smoke test launcher lifecycle on headless Wayland
-        timeout-minutes: 3
+      - name: Check launcher lifecycle on headless Wayland
+        timeout-minutes: 5
         env:
+          # Use a longer lifecycle test on performance branches only.
+          CYCLES: ${{ startsWith(github.ref, 'refs/heads/perf/') && 100 || 2 }}
           WLR_BACKENDS: headless
           WLR_RENDERER: pixman
           WLR_LIBINPUT_NO_DEVICES: "1"
@@ -100,4 +102,4 @@ jobs:
             exit 1
           fi
           WAYLAND_DISPLAY="$display" python3 -B scripts/profile_launcher.py \
-            --binary target/debug/hks-shell --cycles 2 --idle-seconds 1 --output "$runtime/report.json"
+            --binary target/debug/hks-shell --cycles "$CYCLES" --idle-seconds 2 --output "$runtime/report.json"
