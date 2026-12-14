@@ -43,7 +43,7 @@ use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, Sel
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub use icons::{IconCache, RESULT_ICON_SIZES};
+pub use icons::IconCache;
 
 pub(crate) fn gpu_instance() -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
@@ -481,6 +481,7 @@ pub struct Renderer {
     root_effect: composition::RootEffect,
     result_effect: composition::RootEffect,
     gpu_profile: Option<gpu_profile::GpuProfile>,
+    cleanup_pending: bool,
     transition_pose: [f32; 4],
     uniform_buffer: wgpu::Buffer,
     uniforms_dirty: std::cell::Cell<bool>,
@@ -997,6 +998,7 @@ impl Renderer {
             root_effect,
             result_effect,
             gpu_profile,
+            cleanup_pending: false,
             transition_pose: [1.0, 1.0, 1.0, 0.0],
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(canvas_height.is_some()),
@@ -2268,18 +2270,9 @@ impl Renderer {
     /// Must run before the owner destroys the raw wl_surface.
     pub fn detach_surface(&mut self) {
         self.surface.take();
-        self.root_effect.prepare(
-            &self.device,
-            self.config.format,
-            (self.config.width, self.config.height),
-            [1.0, 1.0, 1.0, 0.0],
-        );
-        self.result_effect.prepare(
-            &self.device,
-            self.config.format,
-            (self.config.width, self.config.height),
-            [1.0, 1.0, 1.0, 0.0],
-        );
+        self.root_effect.release();
+        self.result_effect.release();
+        self.cleanup_pending = true;
         self.destination = None;
     }
 
@@ -2389,7 +2382,20 @@ impl Renderer {
             }
         }
         self.surface = Some(surface);
+        self.cleanup_pending = false;
         true
+    }
+
+    /// Once the last submission completes, wgpu can retire its resources
+    /// even if the launcher stays hidden. Never wait for the GPU on the UI thread.
+    pub fn poll_parked(&mut self) {
+        if self.cleanup_pending {
+            self.cleanup_pending = self
+                .device
+                .poll(wgpu::PollType::Poll)
+                .is_ok_and(|status| !status.is_queue_empty());
+        }
+        self.collect_gpu_profile();
     }
 
     pub fn collect_gpu_profile(&mut self) {

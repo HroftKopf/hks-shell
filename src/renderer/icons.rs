@@ -42,7 +42,7 @@ use glyphon::{ContentType, RasterizeCustomGlyphRequest, RasterizedCustomGlyph};
 /// NOTE: still fixed to the 1.2 scale — making these track the runtime
 /// `Renderer::render_scale` is a separate follow-up (icon re-rasterization).
 /// Kept here so the cache can be pre-rasterized at startup.
-pub const RESULT_ICON_SIZES: [u32; 1] = [32];
+const RESULT_ICON_SIZES: [u32; 1] = [32];
 
 /// A decoded icon source, rasterized on demand at the requested size.
 // The variants differ a lot in size (a parsed SVG tree vs an RGBA bitmap), but
@@ -51,6 +51,9 @@ pub const RESULT_ICON_SIZES: [u32; 1] = [32];
 pub enum IconSource {
     Svg(resvg::usvg::Tree),
     Raster(image::RgbaImage),
+    /// Original file bytes after warming a large launcher icon. Decode only
+    /// on a size miss, without depending on the theme file still existing.
+    Png(Box<[u8]>),
     /// Cached padded Gaussian variant of a mode icon (no duplicate SVG tree).
     ModeBlur {
         base: u16,
@@ -72,7 +75,7 @@ pub const ALPHA_BUCKETS: u16 = 12;
 pub struct IconCache {
     /// name → resolved base id (or `None` for a cached miss).
     ids: HashMap<String, Option<u16>>,
-    /// decoded sources, indexed by the base ids above.
+    /// Icon sources, indexed by the base ids above.
     sources: Vec<IconSource>,
     /// Full-alpha rasterized premultiplied-RGBA bitmaps keyed by (base, w, h).
     /// `RefCell` so `rasterize` can fill it behind a shared borrow (glyphon's
@@ -84,7 +87,7 @@ pub struct IconCache {
 }
 
 impl IconCache {
-    /// Payload accounting only; excludes SVG trees, allocator overhead and GPU atlas.
+    /// Payload accounting only. Excludes SVG trees, allocator overhead and GPU atlas.
     pub fn report_memory(&self, phase: &str) {
         if std::env::var_os("HKS_MEMORY_PROFILE").is_none() {
             return;
@@ -96,7 +99,15 @@ impl IconCache {
             .iter()
             .map(|s| match s {
                 IconSource::Raster(img) => img.as_raw().len(),
-                IconSource::Svg(_) | IconSource::ModeBlur { .. } => 0,
+                _ => 0,
+            })
+            .sum();
+        let png_bytes: usize = self
+            .sources
+            .iter()
+            .map(|s| match s {
+                IconSource::Png(data) => data.len(),
+                _ => 0,
             })
             .sum();
         let svg_count = self
@@ -105,7 +116,7 @@ impl IconCache {
             .filter(|s| matches!(s, IconSource::Svg(_)))
             .count();
         eprintln!(
-            "[memory] {phase} icons names={} sources={} svg={} decoded_raster_bytes={} full_entries={} full_bytes={} faded_entries={} faded_bytes={}",
+            "[memory] {phase} icons names={} sources={} svg={} decoded_raster_bytes={} png_bytes={png_bytes} full_entries={} full_bytes={} faded_entries={} faded_bytes={}",
             self.ids.len(),
             self.sources.len(),
             svg_count,
@@ -129,16 +140,34 @@ impl IconCache {
     /// Stable base id for an icon name; resolves+decodes+caches on first use.
     /// Compose with an opacity (see [`IconCache::compose`]) to get a glyph id.
     pub fn id(&mut self, name: &str) -> Option<u16> {
+        self.load(name, &[])
+    }
+
+    fn load(&mut self, name: &str, sizes: &[u32]) -> Option<u16> {
         if let Some(&cached) = self.ids.get(name) {
-            return cached; // hit or cached miss
+            return cached;
         }
-        let resolved = resolve_icon(name).map(|source| {
+        let mut png = Vec::new();
+        let resolved = if sizes.is_empty() {
+            resolve_icon(name)
+        } else {
+            decode_icon(name, Some(&mut png))
+        }
+        .map(|source| {
             let id = self.sources.len() as u16;
             self.sources.push(source);
             id
         });
         self.ids.insert(name.to_string(), resolved);
-        resolved
+        let id = resolved?;
+        // Warm one at a time, so decoded originals never accumulate at startup.
+        for &size in sizes {
+            let _ = self.full_bitmap(id, size, size);
+        }
+        if !png.is_empty() {
+            self.sources[id as usize] = IconSource::Png(png.into_boxed_slice());
+        }
+        Some(id)
     }
 
     /// Reuse a base SVG and allocate only a small derived cache identity.
@@ -239,6 +268,15 @@ impl IconCache {
         let raw = req.id;
         let base = raw / ALPHA_BUCKETS;
         let bucket = raw % ALPHA_BUCKETS;
+        // A color-atlas hit already contains the converted RGBA pixels.
+        // Check before copying (or reconstructing) the original bitmap.
+        let fkey = (raw, w, h);
+        if let Some(data) = self.faded.borrow().get(&fkey) {
+            return Some(RasterizedCustomGlyph {
+                data: data.clone(),
+                content_type: ContentType::Color,
+            });
+        }
         let full = self.full_bitmap(base, w, h)?;
         if self.is_ui_symbol(base) {
             let opacity = bucket as f32 / (ALPHA_BUCKETS - 1) as f32;
@@ -253,13 +291,6 @@ impl IconCache {
         // resvg and our resize cache use premultiplied RGBA. Glyphon's
         // color shader samples straight RGBA and uses ALPHA_BLENDING.
         // Convert once at the atlas boundary, including the opaque bucket.
-        let fkey = (raw, w, h);
-        if let Some(data) = self.faded.borrow().get(&fkey) {
-            return Some(RasterizedCustomGlyph {
-                data: data.clone(),
-                content_type: ContentType::Color,
-            });
-        }
         let alpha = bucket as f32 / (ALPHA_BUCKETS as f32 - 1.0);
         let data = straight_atlas_rgba(full, alpha);
         self.faded.borrow_mut().insert(fkey, &data, FADED_BUDGET);
@@ -269,22 +300,10 @@ impl IconCache {
         })
     }
 
-    /// Resolve+decode a batch of names up front (at startup) so the first query
-    /// doesn't stall decoding many icons at once.
-    pub fn prewarm<I: IntoIterator<Item = String>>(&mut self, names: I) {
+    /// Avoid decoding and rasterizing every visible application at first input.
+    pub fn prewarm(&mut self, names: impl IntoIterator<Item = String>) {
         for name in names {
-            let _ = self.id(&name);
-        }
-    }
-
-    /// Pre-rasterize every decoded source at the given sizes and cache the
-    /// full-alpha bitmaps, so the (very slow) first render doesn't do it on the
-    /// UI thread. Faded variants derive from these on demand (cheap).
-    pub fn prewarm_raster(&self, sizes: &[u32]) {
-        for base in 0..self.sources.len() as u16 {
-            for &s in sizes {
-                let _ = self.full_bitmap(base, s, s);
-            }
+            let _ = self.load(&name, &RESULT_ICON_SIZES);
         }
     }
 }
@@ -530,7 +549,12 @@ fn mixer_icon_aliases(app: &str) -> &'static [&'static str] {
 }
 /// Resolve an icon name (or absolute path) from the `.desktop` `Icon=` key to a
 /// decoded source. Returns `None` if it can't be found or decoded.
-pub fn resolve_icon(name: &str) -> Option<IconSource> {
+fn resolve_icon(name: &str) -> Option<IconSource> {
+    decode_icon(name, None)
+}
+
+/// During launcher prewarm, keep the smaller PNG for future scale changes.
+fn decode_icon(name: &str, backup: Option<&mut Vec<u8>>) -> Option<IconSource> {
     let dark = name.starts_with("dark-ui:");
     let name = name.strip_prefix("dark-ui:").unwrap_or(name);
     let (phase, name) = if let Some((step, base)) = name
@@ -625,18 +649,25 @@ pub fn resolve_icon(name: &str) -> Option<IconSource> {
             .find()?
     };
 
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "svg" | "svgz" => {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match (ext.as_str(), backup) {
+        ("svg" | "svgz", _) => {
             let data = std::fs::read(&path).ok()?;
             let tree =
                 resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
             Some(IconSource::Svg(tree))
         }
-        _ => {
-            // PNG (and any other raster format enabled on the `image` crate).
-            let img = image::open(&path).ok()?.to_rgba8();
+        ("png", Some(backup)) if path.metadata().ok()?.len() <= 4 * 1024 * 1024 => {
+            let bytes = std::fs::read(path).ok()?;
+            let img = decode_png(&bytes)?;
+            // Keep small icons decoded. A scale change should only cost an
+            // extra decode when retaining the PNG saves substantial space.
+            if img.as_raw().len() >= 64 * 64 * 4 && bytes.len() < img.as_raw().len() / 2 {
+                *backup = bytes;
+            }
             Some(IconSource::Raster(img))
         }
+        _ => Some(IconSource::Raster(image::open(path).ok()?.into_rgba8())),
     }
 }
 
@@ -769,6 +800,14 @@ fn wallpaper_fill(img: &image::RgbaImage, w: u32, h: u32) -> Vec<u8> {
     }
     out
 }
+fn decode_png(data: &[u8]) -> Option<image::RgbaImage> {
+    Some(
+        image::load_from_memory_with_format(data, image::ImageFormat::Png)
+            .ok()?
+            .into_rgba8(),
+    )
+}
+
 fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
     let data = match source {
         IconSource::Svg(tree) => {
@@ -783,49 +822,88 @@ fn rasterize_source(source: &IconSource, w: u32, h: u32) -> Option<Vec<u8>> {
             pixmap.data().to_vec()
         }
         IconSource::ModeBlur { .. } => return None, // resolved through IconCache
-        IconSource::Raster(img) => {
-            // Filter in premultiplied space, avoiding colored fringes
-            // from transparent source texels during fractional resizing.
-            let mut source = img.clone();
-            for px in source.pixels_mut() {
-                let a = px.0[3] as u16;
-                for c in &mut px.0[..3] {
-                    *c = ((*c as u16 * a + 127) / 255) as u8;
-                }
-            }
-            let scale = (w as f32 / source.width().max(1) as f32)
-                .min(h as f32 / source.height().max(1) as f32);
-            let iw = ((source.width() as f32 * scale).round() as u32).clamp(1, w);
-            let ih = ((source.height() as f32 * scale).round() as u32).clamp(1, h);
-            let resized =
-                image::imageops::resize(&source, iw, ih, image::imageops::FilterType::Lanczos3);
-            let mut padded = image::RgbaImage::new(w, h);
-            image::imageops::replace(
-                &mut padded,
-                &resized,
-                ((w - iw) / 2) as i64,
-                ((h - ih) / 2) as i64,
-            );
-            let mut data = padded.into_raw();
-            // Lanczos may overshoot at high contrast edges. Keep RGB<=A.
-            for px in data.chunks_exact_mut(4) {
-                let a = px[3];
-                for c in &mut px[..3] {
-                    *c = (*c).min(a);
-                }
-            }
-            data
-        }
+        IconSource::Raster(img) => rasterize_rgba(img.clone(), w, h),
+        IconSource::Png(data) => rasterize_rgba(decode_png(data)?, w, h),
     };
-
-    // Keep application icons in their original colors for the light preset.
-
     Some(data)
+}
+
+// Filter in premultiplied space to preserve transparent edges.
+fn rasterize_rgba(mut source: image::RgbaImage, w: u32, h: u32) -> Vec<u8> {
+    for px in source.pixels_mut() {
+        let a = px.0[3] as u16;
+        for c in &mut px.0[..3] {
+            *c = ((*c as u16 * a + 127) / 255) as u8;
+        }
+    }
+    let scale =
+        (w as f32 / source.width().max(1) as f32).min(h as f32 / source.height().max(1) as f32);
+    let iw = ((source.width() as f32 * scale).round() as u32).clamp(1, w);
+    let ih = ((source.height() as f32 * scale).round() as u32).clamp(1, h);
+    let resized = image::imageops::resize(&source, iw, ih, image::imageops::FilterType::Lanczos3);
+    let mut padded = image::RgbaImage::new(w, h);
+    image::imageops::replace(
+        &mut padded,
+        &resized,
+        ((w - iw) / 2) as i64,
+        ((h - ih) / 2) as i64,
+    );
+    let mut data = padded.into_raw();
+    // Lanczos may overshoot at high contrast edges. Keep RGB<=A.
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3];
+        for c in &mut px[..3] {
+            *c = (*c).min(a);
+        }
+    }
+    data
 }
 
 #[cfg(test)]
 mod bitmap_budget_tests {
     use super::*;
+    #[test]
+    fn large_png_survives_eviction_and_rescaling_without_the_source_file() {
+        let path = std::env::temp_dir().join(format!("hks-icon-{}.png", std::process::id()));
+        let pixels =
+            image::RgbaImage::from_fn(160, 128, |x, y| image::Rgba([245, y as u8, 100, x as u8]));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        pixels.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        drop(file);
+        let mut cache = IconCache::default();
+        let name = path.to_str().unwrap();
+        cache.prewarm([name.to_owned(), name.to_owned()]);
+        std::fs::remove_file(path.as_path()).unwrap();
+        let id = cache.id(name).unwrap();
+        assert!(matches!(cache.sources.as_slice(), [IconSource::Png(_)]));
+        assert_eq!(cache.full.borrow().bytes, 32 * 32 * 4);
+        *cache.full.borrow_mut() = BitmapCache::default();
+        for size in [27, 32, 41, 54] {
+            assert_eq!(
+                cache.full_bitmap(id, size, size).unwrap(),
+                rasterize_rgba(pixels.clone(), size, size)
+            );
+        }
+    }
+
+    #[test]
+    fn atlas_hit_survives_full_cache_eviction() {
+        let mut cache = IconCache::default();
+        let id = cache.id("filetype:document").unwrap();
+        let req = RasterizeCustomGlyphRequest {
+            id: IconCache::compose(id, 0.6),
+            width: 32,
+            height: 32,
+            x_bin: glyphon::cosmic_text::SubpixelBin::Zero,
+            y_bin: glyphon::cosmic_text::SubpixelBin::Zero,
+            scale: 1.2,
+        };
+        let data = cache.rasterize(req).unwrap().data;
+        *cache.full.borrow_mut() = BitmapCache::default();
+        assert_eq!(cache.rasterize(req).unwrap().data, data);
+        assert!(cache.full.borrow().entries.is_empty());
+    }
+
     #[test]
     fn budget_and_replacement() {
         let mut c = BitmapCache::default();

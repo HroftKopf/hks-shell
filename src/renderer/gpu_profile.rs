@@ -70,6 +70,9 @@ impl GpuProfile {
         })
     }
     pub fn collect(&mut self, device: &wgpu::Device) {
+        if self.slots.iter().all(|slot| slot.pending.is_none()) {
+            return;
+        }
         let _ = device.poll(wgpu::PollType::Poll);
         for slot in &mut self.slots {
             let Some(rx) = slot.pending.as_ref() else {

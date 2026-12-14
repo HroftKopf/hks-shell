@@ -460,9 +460,6 @@ impl App {
         // first query — some SVGs take 70-450 ms each to render.
         let icon_cache = Rc::new(RefCell::new(IconCache::default()));
         icon_cache.borrow_mut().prewarm(search.icon_names());
-        icon_cache
-            .borrow()
-            .prewarm_raster(&crate::renderer::RESULT_ICON_SIZES);
         Self {
             registry_state,
             seat_state,
@@ -819,6 +816,9 @@ impl App {
             // Dropping `ui` destroys the renderer (wgpu surface) before the
             // layer surface (which destroys the wl_surface) — see Ui field order.
         }
+        // Release row strings and actions now, including any clipboard copies.
+        self.results.clear();
+        self.render_rows.clear();
         self.window_phase = WindowPhase::Hidden;
         self.icon_cache.borrow().report_memory("hidden");
     }
@@ -2016,7 +2016,7 @@ impl App {
             r.collect_gpu_profile();
         } else {
             if let Some(r) = self.parked_renderer.as_mut() {
-                r.collect_gpu_profile();
+                r.poll_parked();
             }
             return;
         }

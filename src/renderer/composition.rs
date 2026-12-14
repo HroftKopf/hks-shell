@@ -376,6 +376,12 @@ impl RootEffect {
             key: None,
         }
     }
+    pub fn release(&mut self) {
+        self.binding = None;
+        self.target = None;
+        self.key = None;
+    }
+
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -384,9 +390,7 @@ impl RootEffect {
         pose: [f32; 4],
     ) -> Option<wgpu::TextureView> {
         if !RootComposition::from_pose(pose).isolated() {
-            self.binding = None;
-            self.target = None;
-            self.key = None;
+            self.release();
             return None;
         }
         if self.key != Some((format, size)) {
@@ -413,9 +417,9 @@ impl RootEffect {
             self.binding = Some(binding);
             self.key = Some((format, size));
         }
-        self.target
-            .as_ref()
-            .map(|t| t.texture.create_view(&Default::default()))
+        // The binding already holds this exact default view. Clone its handle
+        // instead of creating another driver object on every animated frame.
+        self.target.as_ref().map(|t| t.view.clone())
     }
     /// Composite only the isolated result glyphs over existing glass. The
     /// disjoint clip bands prevent blurred pixels spilling into the header
