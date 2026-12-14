@@ -127,6 +127,10 @@ def idle_mappings(proc):
                         group = "heap"
                     elif not path or path.startswith("[anon:"):
                         group = "anonymous"
+                    elif path.startswith(("/dev/nvidia", "/dev/dri/")):
+                        group = "graphics_device"
+                    elif path.startswith("/memfd:"):
+                        group = "memfd"
                     elif name.endswith((".ttf", ".ttc", ".otf")):
                         group = "fonts"
                     elif ".so" in name:
@@ -157,12 +161,89 @@ def distribution(values):
             "max": round(ordered[-1], 4)}
 
 
+class Presentation:
+    """Join asynchronous Wayland feedback to the exact client submission."""
+    def __init__(self):
+        self.status = "unavailable"
+        self.cycle = 1
+        self.labels = []
+        self.feedback = {}
+        self.complete = True
+
+    def phases(self, start, phases):
+        if start != len(self.labels):
+            self.complete = False
+        self.labels.extend((self.cycle, phase) for phase in phases)
+
+    def report(self, samples):
+        present = samples.get("Present", [])
+        prepare = samples.get("Prepare", [])
+        result = {"status": self.status, "submitted": len(present),
+                  "present_over_16ms": sum(t > 16 for t in present),
+                  "present_over_33ms": sum(t > 33 for t in present)}
+        if not present or not self.labels:
+            return result
+        if not self.complete or len(self.labels) != len(present) or len(prepare) != len(present):
+            # A capped trace must never silently shift frame associations.
+            result["incomplete_trace"] = True
+            return result
+
+        intervals = {}
+        following = {}
+        previous = None
+        shown = discarded = 0
+        refresh_ms = []
+        for i, label in enumerate(self.labels):
+            if i not in self.feedback:
+                previous = None  # No inference across missing notifications.
+                continue
+            stamp, refresh = self.feedback[i]
+            if stamp < 0:
+                discarded += 1
+                continue
+            shown += 1
+            if refresh:
+                refresh_ms.append(refresh / 1e6)
+            # Ignore deliberate pauses between toggles and steady caret updates.
+            if previous is not None and label == self.labels[previous] and label[1] != "steady":
+                delta = stamp - self.feedback[previous][0]
+                if delta > 0:
+                    intervals[i] = delta / 1e6
+                    following[previous] = delta / 1e6
+            previous = i
+
+        def describe(i):
+            cycle, phase = self.labels[i]
+            frame = {"cycle": cycle, "phase": phase, "submission": i + 1,
+                     "prepare_ms": round(prepare[i], 4), "present_ms": round(present[i], 4)}
+            if i in self.feedback:
+                frame["displayed"] = self.feedback[i][0] >= 0
+            if i in intervals:
+                frame["display_interval_before_ms"] = round(intervals[i], 4)
+            if i in following:
+                frame["display_interval_after_ms"] = round(following[i], 4)
+            return frame
+
+        result["longest_present"] = describe(max(range(len(present)), key=present.__getitem__))
+        if self.status == "enabled":
+            result.update(displayed=shown, discarded=discarded, unconfirmed=len(present)-shown-discarded)
+        if refresh_ms:
+            result["reported_refresh_ms"] = round(statistics.median(refresh_ms), 4)
+        if intervals:
+            result["display_intervals_ms"] = distribution(intervals.values())
+            result["display_over_16ms"] = sum(t > 16 for t in intervals.values())
+            result["display_over_33ms"] = sum(t > 33 for t in intervals.values())
+            result["longest_display_interval"] = describe(max(intervals, key=intervals.get))
+        return result
+
+
 class Events:
     """Drain stderr continuously. Retain numeric metrics, never the full log."""
 
     def __init__(self, stream):
         self.lines = queue.Queue()
         self.samples = collections.defaultdict(list)
+        self.presentation = Presentation()
         self.surface_events = collections.Counter()
         self.setup_parts_ms = {}
         self.outdated_before_present = False
@@ -184,6 +265,14 @@ class Events:
         if line.startswith("[profile] samples "):
             _, _, stage, raw = line.split(" ", 3)
             self.samples[stage].extend(json.loads(raw))
+        elif line.startswith("[profile] presentation="):
+            self.presentation.status = line.split("=")[1]
+        elif line.startswith("[profile] phases "):
+            _, _, start, raw = line.split(" ", 3)
+            self.presentation.phases(int(start), json.loads(raw))
+        elif line.startswith("[profile] feedback "):
+            for i, stamp, refresh in json.loads(line.split(" ", 2)[2]):
+                self.presentation.feedback[i] = (stamp, refresh)
         elif line.startswith("[profile] surface "):
             counts = counters(line)
             self.surface_events.update(counts)
@@ -208,6 +297,7 @@ class Events:
             self.scales.add(float(line.split("=")[1]))
             return "visible"
         elif line == "[profile] hidden":
+            self.presentation.cycle += 1
             if self.first_cycle_ms is None:
                 # Take the first instance of each stage, never a later cycle's maximum.
                 stages = ("Configure", "Refresh", "Layout", "Swapchain", "Acquire", "Prepare", "Present")
@@ -292,6 +382,7 @@ def measure(child, path, cycles, idle_seconds, started):
             "setup_ms": round(setup_ms, 3), "setup_parts_ms": events.setup_parts_ms,
             "idle_pss_by_mapping_mib": idle_mappings(proc),
             "first_open_ms": round(first[0], 4), "renderer_reuses": events.reused,
+            "presentation": events.presentation.report(events.samples),
             "first_cycle_ms": events.first_cycle_ms, "surface_events": dict(events.surface_events),
             "timings_ms": {k: distribution(v) for k, v in events.samples.items() if v},
             "index": events.index, "icons": events.icons}
@@ -322,7 +413,8 @@ def run(binary, display, cycles, idle_seconds):
     result["checkout_revision"] = checkout_revision()
     result["settings"] = {key: env.get(key) for key in
                           ("HKS_FIXED_CANVAS", "HKS_FRAME_CALLBACKS", "HKS_PERSIST_GPU",
-                           "HKS_GPU_PREWARM", "HKS_LOW_MEMORY", "WGPU_BACKEND")}
+                           "HKS_GPU_PREWARM", "HKS_LOW_MEMORY", "WGPU_BACKEND",
+                           "HKS_PRESENTATION_FEEDBACK")}
     return result
 
 
@@ -346,6 +438,11 @@ def summarize(report):
     print(f"First open to client present {report['first_open_ms']:.3f} ms")
     print("First cycle (ms)", report["first_cycle_ms"])
     print("Surface events", report["surface_events"])
+    trace = report["presentation"]
+    print("Wayland feedback", {k: v for k, v in trace.items() if not isinstance(v, dict)})
+    for key in ("longest_present", "display_intervals_ms", "longest_display_interval"):
+        if key in trace:
+            print(key, trace[key])
     print("Client timings (ms)          n     median        p95        p99        max")
     for name in ("Reopen", "ReopenWithOutdated", "ReopenNoOutdated", "Configure", "Swapchain",
                  "Refresh", "Layout", "Frame", "Acquire", "Prepare",

@@ -2543,7 +2543,11 @@ impl Renderer {
         Some(frame)
     }
 
-    pub(crate) fn render(&mut self, before_first_present: bool) -> RenderOutcome {
+    pub(crate) fn render(
+        &mut self,
+        before_first_present: bool,
+        before_present: impl FnOnce(),
+    ) -> RenderOutcome {
         self.collect_gpu_profile();
         let Some(surface) = self.surface.as_ref() else {
             return RenderOutcome::SurfaceInvalid;
@@ -2597,6 +2601,7 @@ impl Renderer {
             self.draw_to(frame.texture.create_view(&Default::default()));
         }
         {
+            before_present();
             let _present = crate::perf::span(crate::perf::Stage::Present);
             self.queue.present(frame);
         }

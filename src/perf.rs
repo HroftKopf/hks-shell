@@ -1,4 +1,6 @@
 //! Opt-in CPU wall-clock profiling. No per-frame terminal I/O.
+pub(crate) mod presentation;
+
 use std::{
     cell::RefCell,
     sync::OnceLock,
@@ -62,12 +64,18 @@ const STAGES: [Stage; 25] = [
 ];
 struct Samples {
     values: [Vec<f64>; STAGES.len()],
+    phase_start: u64,
+    phases: Vec<&'static str>,
+    feedback: Vec<[i128; 3]>,
     surface_events: std::collections::BTreeMap<&'static str, usize>,
     last: Instant,
 }
 thread_local! {
     static SAMPLES: RefCell<Samples> = RefCell::new(Samples {
         values: std::array::from_fn(|_| Vec::new()),
+        phase_start: 0,
+        phases: Vec::new(),
+        feedback: Vec::new(),
         surface_events: Default::default(),
         last: Instant::now(),
     });
@@ -165,6 +173,14 @@ pub fn report() {
     GPU_SAMPLES.with(|s| gpu_report(&mut s.borrow_mut()));
 }
 fn report_samples(s: &mut Samples) {
+    if !s.phases.is_empty() {
+        eprintln!("[profile] phases {} {:?}", s.phase_start, s.phases);
+        s.phases.clear();
+    }
+    if !s.feedback.is_empty() {
+        eprintln!("[profile] feedback {:?}", s.feedback);
+        s.feedback.clear();
+    }
     for (reason, count) in std::mem::take(&mut s.surface_events) {
         eprintln!("[profile] surface {reason}={count}");
     }

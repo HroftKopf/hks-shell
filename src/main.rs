@@ -166,6 +166,8 @@ fn main() {
         config::Config::load(),
     );
 
+    app.presentation_trace = perf::presentation::Trace::bind(&globals, &queue_handle);
+
     // Drain the initial output events (incl. xdg-output logical size) so the
     // panel is centred against the real screen size on the very first show, not
     // the fallback default.

@@ -270,6 +270,7 @@ mod window_phase_tests {
 }
 
 pub struct App {
+    pub(crate) presentation_trace: Option<crate::perf::presentation::Trace>,
     pub registry_state: RegistryState,
     pub seat_state: SeatState,
     pub output_state: OutputState,
@@ -462,6 +463,7 @@ impl App {
         let icon_cache = Rc::new(RefCell::new(IconCache::default()));
         icon_cache.borrow_mut().prewarm(search.icon_names());
         Self {
+            presentation_trace: None,
             registry_state,
             seat_state,
             output_state,
@@ -2575,7 +2577,16 @@ impl App {
                 ui.frame_callback = Some(ui.layer_surface.wl_surface().frame(qh, ()));
                 ui.frame_gate.release();
             }
-            match r.render(ui.first_present_start.is_some()) {
+            match r.render(ui.first_present_start.is_some(), || {
+                if let Some(trace) = &mut self.presentation_trace {
+                    let phase = match self.window_phase {
+                        WindowPhase::Opening => "opening",
+                        WindowPhase::Closing => "closing",
+                        _ => "steady",
+                    };
+                    trace.request(ui.layer_surface.wl_surface(), qh, phase);
+                }
+            }) {
                 crate::renderer::RenderOutcome::Retry => {
                     // The callback was not committed; let the next frame retry.
                     ui.frame_gate.release();

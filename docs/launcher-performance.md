@@ -80,7 +80,8 @@ It cannot verify an externally supplied binary or detect uncommitted changes. Fi
   `pss_shmem_mib` describe anonymous, file-backed and shared memory pages.
   `idle_pss_by_mapping_mib` groups per-mapping PSS from a separate idle
   read of Linux smaps if available. The labels use paths locally and expose
-  only fixed categories. A library mapping may include copy-on-write pages.
+  only fixed categories. GPU device nodes and memfd mappings have their own
+  groups. A library mapping may include copy-on-write pages.
   Rounding per mapping can underestimate the total. The groups overlap the
   previous breakdown and do not measure graphics memory.
   `gpu_mib` comes from the launcher's PID in NVIDIA's process list. It stays
@@ -92,6 +93,32 @@ It cannot verify an externally supplied binary or detect uncommitted changes. Fi
   two elsewhere. Performance branches also run two cycles with GPU prewarming
   disabled and a separate Mesa shader cache. These checks enforce lifecycle
   correctness. Measure hardware performance on the desktop.
+
+### Comparing queue waits with displayed frames
+
+The isolated profiler requests Wayland `wp_presentation` feedback immediately
+before each successful submission when the compositor supports it. A regular
+launcher never binds this protocol. Set `HKS_PRESENTATION_FEEDBACK=0` for a
+control run without the extra Wayland traffic. Keep scale, refresh rate, GPU
+settings and workload fixed for comparisons.
+
+- `presentation.longest_present` identifies the slowest client call by cycle,
+  phase and one-based submission number. It includes preparation time for
+  that same submission. The client counters above 16 and 33 ms include all
+  submissions. These thresholds describe elapsed time only.
+- With feedback enabled, `displayed` and `discarded` reflect terminal events
+  from the compositor. `unconfirmed` counts submissions still lacking an answer
+  at the end of the run. A discarded update can occur during unmapping.
+- `display_intervals_ms` uses differences between compositor timestamps
+  within each opening or closing animation. Confirmed discards can extend an
+  interval. Missing reports, steady frames and transitions between phases or
+  cycles break the sequence. A compositor may estimate the presentation time.
+  The reported refresh period, if nonzero, is a prediction.
+- Compare `longest_display_interval` with `longest_present` and the preceding
+  and following intervals. A blocked client can have queued frames still
+  reaching the display. This trace cannot attribute a stall to a specific
+  driver or process. Missing protocol support preserves client measurements.
+  No absolute timestamps or paths are saved in the JSON report.
 
 ## Launcher icon memory
 

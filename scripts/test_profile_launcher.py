@@ -117,13 +117,74 @@ class ProfileTests(unittest.TestCase):
             (proc / "exe").symlink_to("/tmp/private/hks-shell")
             names = ["/tmp/private/hks-shell", "[heap]", "", "/path/My Font.ttf",
                      "/usr/lib/libnvidia-glcore.so.123", "/usr/lib/libvulkan.so",
-                     "/usr/lib/libc.so.6", "/home/user/private"]
+                     "/usr/lib/libc.so.6", "/home/user/private", "/dev/nvidia0",
+                     "/dev/dri/renderD128", "/memfd:private (deleted)"]
             (proc / "smaps").write_text("".join(
                 f"0001-0010 r--p 00000000 00:00 0   {name}\n"
                 "Pss: 512 kB\nSwapPss: 2048 kB\nPss_Dirty: 12 kB\n" for name in names))
             self.assertEqual(profile.idle_mappings(proc), {
                 "executable": 0.5, "heap": 0.5, "anonymous": 0.5, "fonts": 0.5,
-                "graphics_libs": 1.0, "other_libs": 0.5, "other": 0.5})
+                "graphics_libs": 1.0, "other_libs": 0.5, "other": 0.5,
+                "graphics_device": 1.0, "memfd": 0.5})
+
+    def test_presentation_pairs_late_feedback_with_the_submitted_frame(self):
+        events = profile.Events(io.StringIO(
+            '[profile] presentation=enabled\n'
+            '[profile] phases 0 ["opening", "opening", "opening", "closing"]\n'
+            '[profile] samples Present [2, 1, 48.2883, 5]\n'
+            '[profile] samples Prepare [1.0, 0.1, 0.2, 0.3]\n'
+            '[profile] feedback [[0, 1000000000, 5555556], [1, -1, 0]]\n'
+            '[profile] hidden\n'
+            '[profile] phases 4 ["opening", "opening", "opening"]\n'
+            '[profile] samples Present [3, 4, 5]\n'
+            '[profile] samples Prepare [0.2, 0.3, 0.4]\n'
+            '[profile] feedback [[3, 2500000000, 0], [2, 1048000000, 5555556], '
+            '[4, 3000000000, 0], [5, 3005600000, 5555556], [6, 3011200000, 5555556]]\n'
+            '[profile] hidden\n'
+        ))
+        events.wait("hidden")
+        events.wait("hidden")
+        summary = events.presentation.report(events.samples)
+        self.assertEqual(summary["submitted"], 7)
+        self.assertEqual(summary["displayed"], 6)
+        self.assertEqual(summary["discarded"], 1)
+        self.assertEqual(summary["unconfirmed"], 0)
+        self.assertEqual(summary["reported_refresh_ms"], 5.5556)
+        self.assertEqual(summary["present_over_33ms"], 1)
+        self.assertEqual(summary["display_over_33ms"], 1)
+        self.assertEqual(summary["display_intervals_ms"]["n"], 3)
+        self.assertEqual(summary["display_intervals_ms"]["median"], 5.6)
+        self.assertEqual(summary["longest_display_interval"], summary["longest_present"])
+        self.assertEqual(summary["longest_present"], dict(
+            phase="opening", cycle=1, submission=3, present_ms=48.2883,
+            prepare_ms=0.2, displayed=True, display_interval_before_ms=48.0))
+
+    def test_feedback_never_bridges_cycles_steady_frames_or_missing_events(self):
+        trace = profile.Presentation()
+        trace.status = "enabled"
+        trace.phases(0, ["opening"])
+        trace.cycle = 2
+        trace.phases(1, ["opening", "opening", "opening", "steady", "steady"])
+        trace.feedback = {i: (i * 50000000, 0) for i in [0, 1, 3, 4, 5]}
+        summary = trace.report({"Present": [2, 25, 1, 2, 3, 4], "Prepare": [1] * 6})
+        self.assertEqual(summary["unconfirmed"], 1)
+        self.assertEqual(summary["longest_present"]["cycle"], 2)
+        self.assertNotIn("display_intervals_ms", summary)
+        self.assertNotIn("reported_refresh_ms", summary)
+
+    def test_client_only_measurements_and_truncated_batches(self):
+        trace = profile.Presentation()
+        trace.phases(0, ["closing"])
+        samples = {"Present": [18], "Prepare": [0.25]}
+        summary = trace.report(samples)
+        self.assertEqual(summary["status"], "unavailable")
+        self.assertEqual(summary["longest_present"]["phase"], "closing")
+        self.assertNotIn("displayed", summary["longest_present"])
+        self.assertNotIn("discarded", summary)
+        trace.phases(3, ["opening"])
+        incomplete = trace.report({"Present": [18, 19], "Prepare": [0.25, 0.5]})
+        self.assertTrue(incomplete["incomplete_trace"])
+        self.assertNotIn("longest_present", incomplete)
 
     def test_abort_on_early_exit_or_out_of_order_event(self):
         for log in ["[profile] ready\n", "[profile] hidden\n", "failed\n"]:
