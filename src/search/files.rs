@@ -106,70 +106,87 @@ fn dir_not_found_row() -> SearchResult {
 
 /// Human-readable metadata for ranked files only; never stat every indexed
 /// candidate. Missing metadata is omitted rather than invented.
-pub(super) fn file_details(path:&Path,ext:&str)->String{
-    let kind=match ext {
-        "pdf"=>"PDF document".into(),
-        "doc"|"docx"=>"Word document".into(),
-        "odt"=>"OpenDocument text".into(),
-        "pages"=>"Pages document".into(),
-        "xls"|"xlsx"=>"Excel spreadsheet".into(),
-        "ppt"|"pptx"=>"PowerPoint presentation".into(),
-        "png"|"jpg"|"jpeg"|"webp"|"gif"|"svg"=>format!("{} image",ext.to_uppercase()),
-        "mp4"|"mkv"|"webm"|"mov"=>format!("{} video",ext.to_uppercase()),
-        "mp3"|"flac"|"wav"|"ogg"=>format!("{} audio",ext.to_uppercase()),
-        "txt"=>"Text document".into(),
-        "rs"=>"Rust source".into(),
-        "py"=>"Python source".into(),
-        ""=>"File".into(),
-        _=>format!("{} file",ext.to_uppercase()),
+pub(super) fn file_details(path: &Path, ext: &str) -> String {
+    let kind = match ext {
+        "pdf" => "PDF document".into(),
+        "doc" | "docx" => "Word document".into(),
+        "odt" => "OpenDocument text".into(),
+        "pages" => "Pages document".into(),
+        "xls" | "xlsx" => "Excel spreadsheet".into(),
+        "ppt" | "pptx" => "PowerPoint presentation".into(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" => format!("{} image", ext.to_uppercase()),
+        "mp4" | "mkv" | "webm" | "mov" => format!("{} video", ext.to_uppercase()),
+        "mp3" | "flac" | "wav" | "ogg" => format!("{} audio", ext.to_uppercase()),
+        "txt" => "Text document".into(),
+        "rs" => "Rust source".into(),
+        "py" => "Python source".into(),
+        "" => "File".into(),
+        _ => format!("{} file", ext.to_uppercase()),
     };
-    let mut parts=vec![kind];
-    if let Ok(meta)=std::fs::metadata(path){
-        let size=meta.len();
-        let size_label=if size<1024{format!("{size} B")}else if size<1024*1024{
-            format!("{:.1} KiB",size as f64/1024.0)
-        }else if size<1024*1024*1024{
-            format!("{:.1} MiB",size as f64/1048576.0)
-        }else{format!("{:.1} GiB",size as f64/1073741824.0)};
+    let mut parts = vec![kind];
+    if let Ok(meta) = std::fs::metadata(path) {
+        let size = meta.len();
+        let size_label = if size < 1024 {
+            format!("{size} B")
+        } else if size < 1024 * 1024 {
+            format!("{:.1} KiB", size as f64 / 1024.0)
+        } else if size < 1024 * 1024 * 1024 {
+            format!("{:.1} MiB", size as f64 / 1048576.0)
+        } else {
+            format!("{:.1} GiB", size as f64 / 1073741824.0)
+        };
         parts.push(size_label);
-        if let Ok(time)=meta.modified(){
-            if let Ok(elapsed)=time.duration_since(std::time::UNIX_EPOCH){
-                let secs=elapsed.as_secs();
-                let (y,m,d)=civil_date((secs/86400) as i64);
-                parts.push(format!("{d:02}.{m:02}.{y:04} {:02}:{:02} UTC",(secs/3600)%24,(secs/60)%60));
+        if let Ok(time) = meta.modified() {
+            if let Ok(elapsed) = time.duration_since(std::time::UNIX_EPOCH) {
+                let secs = elapsed.as_secs();
+                let (y, m, d) = civil_date((secs / 86400) as i64);
+                parts.push(format!(
+                    "{d:02}.{m:02}.{y:04} {:02}:{:02} UTC",
+                    (secs / 3600) % 24,
+                    (secs / 60) % 60
+                ));
             }
         }
     }
-    if let Some(parent)=path.parent(){
-        let home=std::env::var_os("HOME").map(PathBuf::from);
-        let location=home.as_ref().and_then(|h|parent.strip_prefix(h).ok())
-            .map(|p|if p.as_os_str().is_empty(){"~".to_owned()}else{format!("~/{}",p.display())})
-            .unwrap_or_else(||parent.display().to_string());
+    if let Some(parent) = path.parent() {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let location = home
+            .as_ref()
+            .and_then(|h| parent.strip_prefix(h).ok())
+            .map(|p| {
+                if p.as_os_str().is_empty() {
+                    "~".to_owned()
+                } else {
+                    format!("~/{}", p.display())
+                }
+            })
+            .unwrap_or_else(|| parent.display().to_string());
         parts.push(location);
     }
     parts.join(" · ")
 }
 // Gregorian date from Unix days, avoiding a date-time dependency.
-fn civil_date(days:i64)->(i64,i64,i64){
-    let z=days+719468;
-    let era=z.div_euclid(146097);
-    let doe=z-era*146097;
-    let yoe=(doe-doe/1460+doe/36524-doe/146096)/365;
-    let y=yoe+era*400;
-    let doy=doe-(365*yoe+yoe/4-yoe/100);
-    let mp=(5*doy+2)/153;
-    let d=doy-(153*mp+2)/5+1;
-    let m=mp+if mp<10{3}else{-9};
-    (y+if m<=2{1}else{0},m,d)
+fn civil_date(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
 }
 
 #[cfg(test)]
-mod detail_tests{
+mod detail_tests {
     use super::*;
-    #[test] fn dates_and_missing_file(){
-        assert_eq!(civil_date(0),(1970,1,1));
-        assert_eq!(civil_date(19782),(2024,2,29));
-        let s=file_details(Path::new("/nonexistent-hks-test/example.pdf"),"pdf");
+    #[test]
+    fn dates_and_missing_file() {
+        assert_eq!(civil_date(0), (1970, 1, 1));
+        assert_eq!(civil_date(19782), (2024, 2, 29));
+        let s = file_details(Path::new("/nonexistent-hks-test/example.pdf"), "pdf");
         assert!(s.starts_with("PDF document · "));
         assert!(!s.contains("UTC"));
     }
@@ -181,7 +198,7 @@ fn file_row(name: &str, ext: &str, path: &Path, score: i64) -> SearchResult {
         id: Some(format!("file:{}", path.display())),
         source: ResultSource::FileName,
         title: name.to_string(),
-        subtitle: Some(file_details(path,ext)),
+        subtitle: Some(file_details(path, ext)),
         icon: Some(icon_for_ext(ext).to_string()),
         score,
         action: Action::Open {
@@ -495,12 +512,25 @@ fn build_index(index: &Arc<Mutex<Index>>) {
         dir_set.insert(home);
     }
 
-    if std::env::var_os("HKS_MEMORY_PROFILE").is_some(){
-        let entry_payload:usize=entries.iter().map(|e|e.name.capacity()+e.name_lower.capacity()+e.ext.capacity()+e.path.capacity()).sum();
-        let directory_payload:usize=dir_set.iter().map(|p|p.capacity()).sum();
-        let entry_storage=entries.capacity()*std::mem::size_of::<FileEntry>();
-        let directory_storage=dir_set.capacity()*std::mem::size_of::<PathBuf>();
-        eprintln!("[memory] file-index files={} dirs={} entry_payload_bytes={} entry_storage_bytes={} dir_payload_bytes={} dir_storage_est_bytes={}",entries.len(),dir_set.len(),entry_payload,entry_storage,directory_payload,directory_storage);
+    if std::env::var_os("HKS_MEMORY_PROFILE").is_some() {
+        let entry_payload: usize = entries
+            .iter()
+            .map(|e| {
+                e.name.capacity() + e.name_lower.capacity() + e.ext.capacity() + e.path.capacity()
+            })
+            .sum();
+        let directory_payload: usize = dir_set.iter().map(|p| p.capacity()).sum();
+        let entry_storage = entries.capacity() * std::mem::size_of::<FileEntry>();
+        let directory_storage = dir_set.capacity() * std::mem::size_of::<PathBuf>();
+        eprintln!(
+            "[memory] file-index files={} dirs={} entry_payload_bytes={} entry_storage_bytes={} dir_payload_bytes={} dir_storage_est_bytes={}",
+            entries.len(),
+            dir_set.len(),
+            entry_payload,
+            entry_storage,
+            directory_payload,
+            directory_storage
+        );
     }
     let mut guard = index.lock().unwrap();
     guard.entries = entries;

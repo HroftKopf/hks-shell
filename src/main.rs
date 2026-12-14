@@ -1,23 +1,23 @@
-mod app;
 mod animation;
-mod perf;
-mod frame;
-mod window;
-#[cfg(hks_liquid_rust_lab)]
-mod liquid_lab;
-mod settings;
+mod app;
 mod audio;
-mod wallpaper;
-mod displays;
-mod notifications;
 mod clipboard;
 mod config;
-mod system_glass;
+mod displays;
+mod frame;
 mod geometry;
 mod ipc;
+#[cfg(hks_liquid_rust_lab)]
+mod liquid_lab;
+mod notifications;
+mod perf;
 mod reap;
 mod renderer;
 mod search;
+mod settings;
+mod system_glass;
+mod wallpaper;
+mod window;
 
 use smithay_client_toolkit::{
     output::OutputState, registry::RegistryState, seat::SeatState, shell::wlr_layer::LayerShell,
@@ -37,11 +37,11 @@ use app::App;
 
 // Fast reopening is the normal daemon behavior. The explicit zero
 // overrides preserve a low-memory/cold-renderer profiling path.
-pub(crate) fn gpu_persistence_enabled()->bool {
-    std::env::var("HKS_PERSIST_GPU").as_deref()!=Ok("0")
+pub(crate) fn gpu_persistence_enabled() -> bool {
+    std::env::var("HKS_PERSIST_GPU").as_deref() != Ok("0")
 }
-fn gpu_prewarm_enabled()->bool {
-    gpu_persistence_enabled() && std::env::var("HKS_GPU_PREWARM").as_deref()!=Ok("0")
+fn gpu_prewarm_enabled() -> bool {
+    gpu_persistence_enabled() && std::env::var("HKS_GPU_PREWARM").as_deref() != Ok("0")
 }
 
 pub(crate) const fn full_shell_enabled() -> bool {
@@ -50,19 +50,44 @@ pub(crate) const fn full_shell_enabled() -> bool {
 
 fn main() {
     if std::env::args().any(|arg| arg == "--edition") {
-        println!("{}", if full_shell_enabled() { "full" } else { "launcher" });
+        println!(
+            "{}",
+            if full_shell_enabled() {
+                "full"
+            } else {
+                "launcher"
+            }
+        );
         return;
     }
     // Guard entry points before opening Wayland or modifying system settings.
-    if !full_shell_enabled() && std::env::args().any(|arg| matches!(arg.as_str(),
-        "--settings" | "--notification-center" | "--notification-view" |
-        "--glass-lab" | "--glass-lab-flat" | "--glass-lab-scene" | "--scene-preview"))
+    if !full_shell_enabled()
+        && std::env::args().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "--settings"
+                    | "--notification-center"
+                    | "--notification-view"
+                    | "--glass-lab"
+                    | "--glass-lab-flat"
+                    | "--glass-lab-scene"
+                    | "--scene-preview"
+            )
+        })
     {
         eprintln!("hks-shell: this component requires the Full Shell edition");
         std::process::exit(2);
     }
-    if std::env::args().any(|arg| arg == "--glass-lab" || arg == "--glass-lab-flat" || arg == "--glass-lab-scene") {window::run_glass_lab();return;}
-    if std::env::args().any(|arg| arg == "--notification-view") {window::run_notifications();return;}
+    if std::env::args()
+        .any(|arg| arg == "--glass-lab" || arg == "--glass-lab-flat" || arg == "--glass-lab-scene")
+    {
+        window::run_glass_lab();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--notification-view") {
+        window::run_notifications();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--settings" || arg == "--notification-center") {
         window::run_settings();
         return;
@@ -83,8 +108,10 @@ fn main() {
         Ok(None) => {
             if !start_hidden {
                 ipc::send_toggle();
-            }else{
-                eprintln!("hks-shell: daemon already running; new binary was not started. Stop the old daemon after installing an update.");
+            } else {
+                eprintln!(
+                    "hks-shell: daemon already running; new binary was not started. Stop the old daemon after installing an update."
+                );
             }
             return;
         }
@@ -156,7 +183,7 @@ fn main() {
     // Only the autostart daemon prewarms. A direct hotkey launch would simply
     // move the cold cost earlier on the same critical path.
     if start_hidden && gpu_prewarm_enabled() {
-        app.prewarm_gpu(&connection,&queue_handle);
+        app.prewarm_gpu(&connection, &queue_handle);
     }
 
     // A bare launch is the hotkey press that started us: show immediately so the
@@ -173,7 +200,7 @@ fn main() {
     while app.running() {
         let _ = connection.flush();
         {
-            let _span=crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
+            let _span = crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
             event_queue
                 .dispatch_pending(&mut app)
                 .expect("Wayland event dispatch error");
@@ -193,7 +220,7 @@ fn main() {
         if app.needs_animation_frames() {
             remaining = remaining.min(Duration::from_millis(2));
         }
-        remaining=app.frame_poll_budget(remaining);
+        remaining = app.frame_poll_budget(remaining);
         let timeout = Timespec {
             tv_sec: remaining.as_secs() as _,
             tv_nsec: remaining.subsec_nanos() as _,
@@ -214,7 +241,7 @@ fn main() {
             drop(read_guard);
         }
         {
-            let _span=crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
+            let _span = crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
             event_queue
                 .dispatch_pending(&mut app)
                 .expect("Wayland event dispatch error");
@@ -230,7 +257,7 @@ fn main() {
         // timeout bounds any client that connects and holds without writing, so
         // the UI can never be frozen indefinitely (the reason we don't block).
         if sock_ready {
-            let _span=crate::perf::slow_span(crate::perf::Stage::SlowIpc);
+            let _span = crate::perf::slow_span(crate::perf::Stage::SlowIpc);
             while let Ok((mut stream, _)) = listener.accept() {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
                 let mut buf = [0u8; 16];
@@ -244,15 +271,15 @@ fn main() {
             crate::perf::report_if_idle();
             last_frame = Instant::now();
             {
-                let _span=crate::perf::slow_span(crate::perf::Stage::SlowConfig);
+                let _span = crate::perf::slow_span(crate::perf::Stage::SlowConfig);
                 app.reload_config_if_changed();
             }
             {
-                let _span=crate::perf::slow_span(crate::perf::Stage::SlowUsage);
+                let _span = crate::perf::slow_span(crate::perf::Stage::SlowUsage);
                 app.flush_usage();
             }
             {
-                let _span=crate::perf::slow_span(crate::perf::Stage::SlowClipboard);
+                let _span = crate::perf::slow_span(crate::perf::Stage::SlowClipboard);
                 app.tick_clipboard();
             }
             app.update_caret();
@@ -265,6 +292,9 @@ fn main() {
             app.flush_render(&queue_handle);
         }
     }
-    if let Some(mut child)=notification_bridge.take(){drop(child.stdin.take());let _=child.wait();}
+    if let Some(mut child) = notification_bridge.take() {
+        drop(child.stdin.take());
+        let _ = child.wait();
+    }
     crate::perf::report();
 }

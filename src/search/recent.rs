@@ -22,7 +22,9 @@ const MAX_RECENT: usize = 20;
 pub fn record(result: &SearchResult) {
     // Built-in actions are resolved afresh by their provider, not stored as
     // executable paths that could point at an obsolete checkout after install.
-    if result.source==ResultSource::Settings{return;}
+    if result.source == ResultSource::Settings {
+        return;
+    }
     let Action::Launch { program, args } = &result.action else {
         return;
     };
@@ -122,7 +124,7 @@ pub fn recent_files() -> Vec<SearchResult> {
             id: Some(format!("file:{}", path.display())),
             source: ResultSource::FileName,
             title: name,
-            subtitle: Some(super::files::file_details(&path,&ext)),
+            subtitle: Some(super::files::file_details(&path, &ext)),
             icon: Some(icon_for_ext(&ext).to_string()),
             score: 0,
             action: Action::Open { path },

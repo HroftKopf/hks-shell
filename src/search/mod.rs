@@ -8,8 +8,8 @@ mod files;
 mod query;
 mod ranking;
 mod recent;
-mod usage;
 mod settings;
+mod usage;
 
 pub use desktop::DesktopAppProvider;
 pub use files::FileProvider;
@@ -141,9 +141,12 @@ impl SearchResult {
     /// Built-in applications own their complete icon tile, including the
     /// background and any decoration. External applications keep the
     /// standard launcher backing. New built-ins use a stable "builtin:" ID.
-    pub fn uses_own_icon_tile(&self)->bool {
-        self.id.as_deref().is_some_and(|id|id.starts_with("builtin:"))
-            && self.icon.is_some() && matches!(self.action,Action::Launch{..})
+    pub fn uses_own_icon_tile(&self) -> bool {
+        self.id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("builtin:"))
+            && self.icon.is_some()
+            && matches!(self.action, Action::Launch { .. })
     }
 
     /// A non-activatable informational row ("No results", "Indexing…").

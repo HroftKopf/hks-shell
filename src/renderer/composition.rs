@@ -1,8 +1,8 @@
 //! Ordered composition for the existing launcher backend.
 //! Glyph commands preserve insertion order and are lowered into one Glyphon
 //! batch. Analytic glass/shape rendering remains one fullscreen command.
+use super::layers::{IconLayer, TextLayer};
 use glyphon::TextArea;
-use super::layers::{TextLayer, IconLayer};
 
 pub enum GlyphCommand<'a> {
     Text(TextLayer<'a>),
@@ -14,7 +14,9 @@ pub struct GlyphBatch<'a> {
 }
 impl<'a> GlyphBatch<'a> {
     pub fn new() -> Self {
-        Self { areas: Vec::with_capacity(10) }
+        Self {
+            areas: Vec::with_capacity(10),
+        }
     }
     pub fn push(&mut self, command: GlyphCommand<'a>) {
         self.areas.push(match command {
@@ -22,24 +24,42 @@ impl<'a> GlyphBatch<'a> {
             GlyphCommand::Icon(layer) => layer.into_area(),
         });
     }
-    pub fn into_areas(self) -> Vec<TextArea<'a>> { self.areas }
+    pub fn into_areas(self) -> Vec<TextArea<'a>> {
+        self.areas
+    }
 
     /// Clip result glyphs to disjoint rectangles following the lower
     /// continuous contour. Header and calculator layers keep their
     /// own bounds. No offscreen texture, stencil or additional GPU pass.
-    pub fn into_areas_with_result_clip(self,result_top:i32,bands:&[[i32;4]])->Vec<TextArea<'a>>{
-        let mut out=Vec::with_capacity(self.areas.len());
+    pub fn into_areas_with_result_clip(
+        self,
+        result_top: i32,
+        bands: &[[i32; 4]],
+    ) -> Vec<TextArea<'a>> {
+        let mut out = Vec::with_capacity(self.areas.len());
         for area in self.areas {
-            if area.bounds.top<result_top {out.push(area);continue;}
-            for &[l,t,r,b] in bands {
-                let bounds=glyphon::TextBounds{
-                    left:area.bounds.left.max(l),top:area.bounds.top.max(t),
-                    right:area.bounds.right.min(r),bottom:area.bounds.bottom.min(b),
+            if area.bounds.top < result_top {
+                out.push(area);
+                continue;
+            }
+            for &[l, t, r, b] in bands {
+                let bounds = glyphon::TextBounds {
+                    left: area.bounds.left.max(l),
+                    top: area.bounds.top.max(t),
+                    right: area.bounds.right.min(r),
+                    bottom: area.bounds.bottom.min(b),
                 };
-                if bounds.left>=bounds.right || bounds.top>=bounds.bottom{continue;}
-                out.push(TextArea{
-                    buffer:area.buffer,left:area.left,top:area.top,scale:area.scale,
-                    bounds,default_color:area.default_color,custom_glyphs:area.custom_glyphs,
+                if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+                    continue;
+                }
+                out.push(TextArea {
+                    buffer: area.buffer,
+                    left: area.left,
+                    top: area.top,
+                    scale: area.scale,
+                    bounds,
+                    default_color: area.default_color,
+                    custom_glyphs: area.custom_glyphs,
                 });
             }
         }
@@ -48,26 +68,32 @@ impl<'a> GlyphBatch<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PassKind { Analytic, Glyphs }
-pub const LAUNCHER_PASSES: [PassKind;2] = [PassKind::Analytic, PassKind::Glyphs];
+pub enum PassKind {
+    Analytic,
+    Glyphs,
+}
+pub const LAUNCHER_PASSES: [PassKind; 2] = [PassKind::Analytic, PassKind::Glyphs];
 
 /// A raster-space placement within a target. Viewport and scissor use the
 /// same rectangle, as in the approved launcher renderer. A future backend
 /// can place several separately prepared batches in distinct rectangles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RasterPlacement {
-    pub origin: [u32;2],
-    pub size: [u32;2],
+    pub origin: [u32; 2],
+    pub size: [u32; 2],
 }
 impl RasterPlacement {
-    pub fn panel(size:(u32,u32), pad:u32) -> Self {
-        Self { origin:[pad,pad], size:[size.0,size.1] }
+    pub fn panel(size: (u32, u32), pad: u32) -> Self {
+        Self {
+            origin: [pad, pad],
+            size: [size.0, size.1],
+        }
     }
-    pub fn apply(self, pass:&mut wgpu::RenderPass<'_>) {
-        let [x,y]=self.origin;
-        let [w,h]=self.size;
-        pass.set_viewport(x as f32,y as f32,w as f32,h as f32,0.0,1.0);
-        pass.set_scissor_rect(x,y,w,h);
+    pub fn apply(self, pass: &mut wgpu::RenderPass<'_>) {
+        let [x, y] = self.origin;
+        let [w, h] = self.size;
+        pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+        pass.set_scissor_rect(x, y, w, h);
     }
 }
 
@@ -76,14 +102,24 @@ mod tests {
     use super::*;
     #[test]
     fn launcher_order_is_background_then_glyphs() {
-        assert_eq!(LAUNCHER_PASSES,[PassKind::Analytic,PassKind::Glyphs]);
+        assert_eq!(LAUNCHER_PASSES, [PassKind::Analytic, PassKind::Glyphs]);
     }
     #[test]
     fn placement_preserves_legacy_padded_viewport() {
-        assert_eq!(RasterPlacement::panel((696,65),115),
-            RasterPlacement{origin:[115,115],size:[696,65]});
-        assert_eq!(RasterPlacement::panel((580,54),0),
-            RasterPlacement{origin:[0,0],size:[580,54]});
+        assert_eq!(
+            RasterPlacement::panel((696, 65), 115),
+            RasterPlacement {
+                origin: [115, 115],
+                size: [696, 65]
+            }
+        );
+        assert_eq!(
+            RasterPlacement::panel((580, 54), 0),
+            RasterPlacement {
+                origin: [0, 0],
+                size: [580, 54]
+            }
+        );
     }
 }
 
@@ -93,125 +129,299 @@ mod tests {
 
 /// Both scene backends use the same color attachment contract. Specialized
 /// material pipelines are not forced into the generic panel shader.
-pub(super) fn begin_color_pass<'a>(encoder:&'a mut wgpu::CommandEncoder,view:&wgpu::TextureView,load:wgpu::LoadOp<wgpu::Color>,label:&str)->wgpu::RenderPass<'a> {
+pub(super) fn begin_color_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    label: &str,
+) -> wgpu::RenderPass<'a> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label:Some(label),color_attachments:&[Some(wgpu::RenderPassColorAttachment {
-            view,resolve_target:None,depth_slice:None,ops:wgpu::Operations{load,store:wgpu::StoreOp::Store},
-        })],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,multiview_mask:None,
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
     })
 }
 /// A root composition either paints directly or isolates the whole scene for
 /// an effect. The neutral path never needs a temporary texture.
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum RootComposition {Direct,Isolated}
-impl RootComposition {
-    pub fn from_pose(pose:[f32;4])->Self {if pose==[1.0,1.0,1.0,0.0]{Self::Direct}else{Self::Isolated}}
-    pub fn isolated(self)->bool {self==Self::Isolated}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootComposition {
+    Direct,
+    Isolated,
 }
-#[cfg(test)] mod root_tests {use super::*;#[test] fn neutral_path_has_no_group(){assert!(!RootComposition::from_pose([1.0,1.0,1.0,0.0]).isolated());assert!(RootComposition::from_pose([1.0,1.0,0.8,0.0]).isolated());assert!(RootComposition::from_pose([1.0,1.0,1.0,2.0]).isolated());}}
+impl RootComposition {
+    pub fn from_pose(pose: [f32; 4]) -> Self {
+        if pose == [1.0, 1.0, 1.0, 0.0] {
+            Self::Direct
+        } else {
+            Self::Isolated
+        }
+    }
+    pub fn isolated(self) -> bool {
+        self == Self::Isolated
+    }
+}
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+    #[test]
+    fn neutral_path_has_no_group() {
+        assert!(!RootComposition::from_pose([1.0, 1.0, 1.0, 0.0]).isolated());
+        assert!(RootComposition::from_pose([1.0, 1.0, 0.8, 0.0]).isolated());
+        assert!(RootComposition::from_pose([1.0, 1.0, 1.0, 2.0]).isolated());
+    }
+}
 
 /// Shared isolated render target, used by both root effects and nested groups.
 /// Color format and dimensions are fixed for the lifetime of a target.
 pub(super) struct ColorTarget {
-    pub texture:wgpu::Texture,
-    pub view:wgpu::TextureView,
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
 }
 impl ColorTarget {
-    pub fn new(device:&wgpu::Device,format:wgpu::TextureFormat,size:(u32,u32),label:&str)->Self {
-        let texture=device.create_texture(&wgpu::TextureDescriptor {
-            label:Some(label),size:wgpu::Extent3d{width:size.0,height:size.1,depth_or_array_layers:1},
-            mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,
-            usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::COPY_SRC,view_formats:&[],
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        label: &str,
+    ) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
         });
-        let view=texture.create_view(&Default::default());
-        Self{texture,view}
+        let view = texture.create_view(&Default::default());
+        Self { texture, view }
     }
 }
 /// Whole-scene transform and blur. Owns the root target and its binding;
 /// material renderers remain responsible only for painting their content.
 pub(super) struct RootEffect {
-    pipeline:wgpu::RenderPipeline,
-    uniform:wgpu::Buffer,
-    sampler:wgpu::Sampler,
-    target:Option<ColorTarget>,
-    binding:Option<wgpu::BindGroup>,
-    key:Option<(wgpu::TextureFormat,(u32,u32))>,
+    pipeline: wgpu::RenderPipeline,
+    uniform: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    target: Option<ColorTarget>,
+    binding: Option<wgpu::BindGroup>,
+    key: Option<(wgpu::TextureFormat, (u32, u32))>,
 }
 impl RootEffect {
-    pub fn new(device:&wgpu::Device,format:wgpu::TextureFormat)->Self {
-        Self::with_blend(device,format,None)
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self::with_blend(device, format, None)
     }
-    pub fn new_overlay(device:&wgpu::Device,format:wgpu::TextureFormat)->Self {
-        Self::with_blend(device,format,Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))
+    pub fn new_overlay(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self::with_blend(
+            device,
+            format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        )
     }
-    fn with_blend(device:&wgpu::Device,format:wgpu::TextureFormat,blend:Option<wgpu::BlendState>)->Self {
+    fn with_blend(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        blend: Option<wgpu::BlendState>,
+    ) -> Self {
         let transition_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("launcher transition"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../../assets/shaders/transition.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../assets/shaders/transition.wgsl").into(),
+            ),
         });
         let transition_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("launcher transition"),
             layout: None,
-            vertex: wgpu::VertexState { module: &transition_shader, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &transition_shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
-            primitive: Default::default(), depth_stencil: None, multisample: Default::default(), multiview_mask: None, cache: None,
+            vertex: wgpu::VertexState {
+                module: &transition_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &transition_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
         });
         let transition_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("transition pose"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+            label: Some("transition pose"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let transition_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
-        Self{pipeline:transition_pipeline,uniform:transition_uniform,sampler:transition_sampler,target:None,binding:None,key:None}
-    }
-    pub fn prepare(&mut self,device:&wgpu::Device,format:wgpu::TextureFormat,size:(u32,u32),pose:[f32;4])->Option<wgpu::TextureView> {
-        if !RootComposition::from_pose(pose).isolated() {
-            self.binding=None;self.target=None;self.key=None;return None;
+        Self {
+            pipeline: transition_pipeline,
+            uniform: transition_uniform,
+            sampler: transition_sampler,
+            target: None,
+            binding: None,
+            key: None,
         }
-        if self.key!=Some((format,size)) {
-            let target=ColorTarget::new(device,format,size,"transition scene");
-            let binding=device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label:Some("transition bindings"),layout:&self.pipeline.get_bind_group_layout(0),
-                entries:&[
-                    wgpu::BindGroupEntry{binding:0,resource:wgpu::BindingResource::TextureView(&target.view)},
-                    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::Sampler(&self.sampler)},
-                    wgpu::BindGroupEntry{binding:2,resource:self.uniform.as_entire_binding()},
+    }
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        pose: [f32; 4],
+    ) -> Option<wgpu::TextureView> {
+        if !RootComposition::from_pose(pose).isolated() {
+            self.binding = None;
+            self.target = None;
+            self.key = None;
+            return None;
+        }
+        if self.key != Some((format, size)) {
+            let target = ColorTarget::new(device, format, size, "transition scene");
+            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("transition bindings"),
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&target.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.uniform.as_entire_binding(),
+                    },
                 ],
             });
-            self.target=Some(target);self.binding=Some(binding);self.key=Some((format,size));
+            self.target = Some(target);
+            self.binding = Some(binding);
+            self.key = Some((format, size));
         }
-        self.target.as_ref().map(|t|t.texture.create_view(&Default::default()))
+        self.target
+            .as_ref()
+            .map(|t| t.texture.create_view(&Default::default()))
     }
     /// Composite only the isolated result glyphs over existing glass. The
     /// disjoint clip bands prevent blurred pixels spilling into the header
     /// or beyond the rounded result outline.
-    pub fn encode_overlay(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,destination:&wgpu::TextureView,blur:f32,scale:f32,size:(u32,u32),pad:u32,bands:&[[i32;4]]) {
-        let Some(binding)=self.binding.as_ref() else {return;};
-        if bands.is_empty(){return;}
-        let uniform=[1.0,1.0,1.0,blur*scale,0.0,0.0,size.0 as f32,size.1 as f32];
-        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&uniform));
-        let mut pass=begin_color_pass(encoder,destination,wgpu::LoadOp::Load,"result glyph blur composite");
-        pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,binding,&[]);
-        for &[l,t,r,b] in bands {
-            let x=(pad+l.max(0) as u32).min(size.0);
-            let y=(pad+t.max(0) as u32).min(size.1);
-            let right=(pad+r.max(0) as u32).min(size.0);
-            let bottom=(pad+b.max(0) as u32).min(size.1);
-            if right>x && bottom>y {
-                pass.set_scissor_rect(x,y,right-x,bottom-y);pass.draw(0..3,0..1);
+    pub fn encode_overlay(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        destination: &wgpu::TextureView,
+        blur: f32,
+        scale: f32,
+        size: (u32, u32),
+        pad: u32,
+        bands: &[[i32; 4]],
+    ) {
+        let Some(binding) = self.binding.as_ref() else {
+            return;
+        };
+        if bands.is_empty() {
+            return;
+        }
+        let uniform = [
+            1.0,
+            1.0,
+            1.0,
+            blur * scale,
+            0.0,
+            0.0,
+            size.0 as f32,
+            size.1 as f32,
+        ];
+        queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&uniform));
+        let mut pass = begin_color_pass(
+            encoder,
+            destination,
+            wgpu::LoadOp::Load,
+            "result glyph blur composite",
+        );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, binding, &[]);
+        for &[l, t, r, b] in bands {
+            let x = (pad + l.max(0) as u32).min(size.0);
+            let y = (pad + t.max(0) as u32).min(size.1);
+            let right = (pad + r.max(0) as u32).min(size.0);
+            let bottom = (pad + b.max(0) as u32).min(size.1);
+            if right > x && bottom > y {
+                pass.set_scissor_rect(x, y, right - x, bottom - y);
+                pass.draw(0..3, 0..1);
             }
         }
     }
-    pub fn encode(&self,queue:&wgpu::Queue,encoder:&mut wgpu::CommandEncoder,destination:&wgpu::TextureView,pose:[f32;4],scale:f32,center:[f32;2],size:(u32,u32),paint_bottom:Option<u32>) {
-        let Some(binding)=self.binding.as_ref() else {return;};
-        let [sx,sy,alpha,blur]=pose;
-        let uniform=[sx,sy,alpha,blur*scale,center[0],center[1],size.0 as f32,size.1 as f32];
-        queue.write_buffer(&self.uniform,0,bytemuck::cast_slice(&uniform));
-        let mut pass=begin_color_pass(encoder,destination,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"transition composite");
-        if let Some(bottom)=paint_bottom {
-            let bottom=super::scale::effect_paint_height(bottom,center[1],sy,blur*scale,size.1);
-            pass.set_scissor_rect(0,0,size.0,bottom);
+    pub fn encode(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        destination: &wgpu::TextureView,
+        pose: [f32; 4],
+        scale: f32,
+        center: [f32; 2],
+        size: (u32, u32),
+        paint_bottom: Option<u32>,
+    ) {
+        let Some(binding) = self.binding.as_ref() else {
+            return;
+        };
+        let [sx, sy, alpha, blur] = pose;
+        let uniform = [
+            sx,
+            sy,
+            alpha,
+            blur * scale,
+            center[0],
+            center[1],
+            size.0 as f32,
+            size.1 as f32,
+        ];
+        queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&uniform));
+        let mut pass = begin_color_pass(
+            encoder,
+            destination,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            "transition composite",
+        );
+        if let Some(bottom) = paint_bottom {
+            let bottom =
+                super::scale::effect_paint_height(bottom, center[1], sy, blur * scale, size.1);
+            pass.set_scissor_rect(0, 0, size.0, bottom);
         }
-        pass.set_pipeline(&self.pipeline);pass.set_bind_group(0,binding,&[]);pass.draw(0..3,0..1);
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, binding, &[]);
+        pass.draw(0..3, 0..1);
     }
 }

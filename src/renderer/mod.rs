@@ -14,44 +14,50 @@ use raw_window_handle::{
 
 use glyphon::{
     Attrs, Buffer, Cache as GlyphonCache, Color as TextColor, CustomGlyph, Family, FontSystem,
-    Metrics, Resolution, Shaping, SwashCache, TextAtlas, TextBounds, TextRenderer,
-    Viewport,
+    Metrics, Resolution, Shaping, SwashCache, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
 
 mod icons;
 pub(crate) mod theme;
 use theme::Palette;
-pub(crate) mod scale;
-mod scene;
-mod layers;
 mod composition;
-pub(crate) mod panels;
 pub(crate) mod groups;
-mod scene_text;
 pub(crate) mod hierarchy;
-mod resources;
+mod layers;
 pub(crate) mod layout;
 pub(crate) mod mode_selector;
+pub(crate) mod panels;
+mod resources;
+pub(crate) mod scale;
+mod scene;
+mod scene_text;
 use resources::CurveCache;
 mod gpu_profile;
 mod mode_symbols;
-use composition::{GlyphBatch, GlyphCommand, RasterPlacement, PassKind, LAUNCHER_PASSES, begin_color_pass};
+use composition::{
+    GlyphBatch, GlyphCommand, LAUNCHER_PASSES, PassKind, RasterPlacement, begin_color_pass,
+};
 use layers::{GlassLayer, IconLayer, ShapeLayer, TextLayer};
-use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
 use scale::{LogicalPx, RenderContext};
+use scene::{CalculatorPaint, Presentation, ResultsPaint, Scene, SearchPaint, SelectionPaint};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 pub use icons::{IconCache, RESULT_ICON_SIZES};
 
-pub(crate) fn gpu_instance()->wgpu::Instance {
-    let mut desc=wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    if std::env::var_os("WGPU_BACKEND").is_none(){desc.backends=wgpu::Backends::VULKAN;}
+pub(crate) fn gpu_instance() -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        desc.backends = wgpu::Backends::VULKAN;
+    }
     wgpu::Instance::new(desc)
 }
-pub(crate) fn memory_hints()->wgpu::MemoryHints {
-    if std::env::var_os("HKS_LOW_MEMORY").is_some_and(|v|v=="0"){wgpu::MemoryHints::default()}
-    else {wgpu::MemoryHints::MemoryUsage}
+pub(crate) fn memory_hints() -> wgpu::MemoryHints {
+    if std::env::var_os("HKS_LOW_MEMORY").is_some_and(|v| v == "0") {
+        wgpu::MemoryHints::default()
+    } else {
+        wgpu::MemoryHints::MemoryUsage
+    }
 }
 
 // Search-row text layout (logical px). Row is BAR_H=54 tall (native, no downscale).
@@ -65,8 +71,12 @@ const CHIP_FONT: f32 = 12.0;
 const CHIP_TOP: f32 = 17.5; // baseline nudge to center in the row
 const HINT_FONT: f32 = 12.0; // right-aligned row hint
 // Detached mode buttons: All is the implicit default, not a button.
-const MODE_ICON:f32=27.6; // +15%; SVG strokes compensated to preserve logical thickness
-const MODE_ICONS:[&str;3]=["filetype:mode-apps","filetype:mode-files",icons::COPY_ICON];
+const MODE_ICON: f32 = 27.6; // +15%; SVG strokes compensated to preserve logical thickness
+const MODE_ICONS: [&str; 3] = [
+    "filetype:mode-apps",
+    "filetype:mode-files",
+    icons::COPY_ICON,
+];
 
 /// Logical px -> physical (buffer) px at the given output scale. The buffer is
 /// rendered at `scale`× the logical size (physical resolution) and a wp_viewport
@@ -81,22 +91,32 @@ fn physical(logical: u32, scale: f32) -> u32 {
 /// panel to fit the result count using the same layout numbers.
 pub const BAR_H: f32 = crate::geometry::COMPACT_HEIGHT; // search-row height
 pub const ROW_H: f32 = 53.0; // result-row height
-pub(crate) const SECTION_GAP:f32=8.0;
-pub(crate) fn row_gap_before(index:usize,separator:Option<usize>)->f32{
-    if separator.is_some_and(|s|index>=s){SECTION_GAP}else{0.0}
-}
-pub(crate) fn row_offset(index:usize,separator:Option<usize>)->f32{
-    index as f32*ROW_H+row_gap_before(index,separator)
-}
-pub(crate) fn row_at(offset:f32,separator:Option<usize>)->Option<usize>{
-    if offset<0.0{return None;}
-    let mut y=offset;
-    if let Some(s)=separator{
-        let start=s as f32*ROW_H;
-        if y>=start && y<start+SECTION_GAP{return None;}
-        if y>=start+SECTION_GAP{y-=SECTION_GAP;}
+pub(crate) const SECTION_GAP: f32 = 8.0;
+pub(crate) fn row_gap_before(index: usize, separator: Option<usize>) -> f32 {
+    if separator.is_some_and(|s| index >= s) {
+        SECTION_GAP
+    } else {
+        0.0
     }
-    Some((y/ROW_H).floor() as usize)
+}
+pub(crate) fn row_offset(index: usize, separator: Option<usize>) -> f32 {
+    index as f32 * ROW_H + row_gap_before(index, separator)
+}
+pub(crate) fn row_at(offset: f32, separator: Option<usize>) -> Option<usize> {
+    if offset < 0.0 {
+        return None;
+    }
+    let mut y = offset;
+    if let Some(s) = separator {
+        let start = s as f32 * ROW_H;
+        if y >= start && y < start + SECTION_GAP {
+            return None;
+        }
+        if y >= start + SECTION_GAP {
+            y -= SECTION_GAP;
+        }
+    }
+    Some((y / ROW_H).floor() as usize)
 }
 const RESULT_FONT: f32 = 14.0; // app name
 const COMPACT_FONT: f32 = 12.0; // clipboard rows (entries can be long)
@@ -107,9 +127,9 @@ const CALC_LEFT: f32 = 34.0; // calc field text left pad (no row icon)
 const RESULT_LEFT: f32 = 69.6; // name start (tile-left + tile + gap), +3px right
 pub const RESULTS_TOP: f32 = BAR_H + 7.0; // results top padding
 // Visual endpoint is independent of the last row's content clearance.
-pub const SCROLLBAR_BOTTOM_PAD:f32=21.0;
-pub(crate) fn scrollbar_track_bottom(height:f32)->f32{
-    (height-SCROLLBAR_BOTTOM_PAD).max(0.0)
+pub const SCROLLBAR_BOTTOM_PAD: f32 = 21.0;
+pub(crate) fn scrollbar_track_bottom(height: f32) -> f32 {
+    (height - SCROLLBAR_BOTTOM_PAD).max(0.0)
 }
 // cosmic-text centers the line within ROW_H; small nudge for font-metric bias.
 const NAME_DY: f32 = 13.0;
@@ -119,26 +139,34 @@ const ICON_INNER: f32 = 27.0; // app icon inside the tile
 
 // Two vec4<u32> words in WGSL: 256 row flags, beyond the current 150-row
 // catalogue cap. Aligned to 16 bytes for the uniform address space.
-type OwnIconTiles = [[u32;4];2];
-fn pack_own_icon_tiles(flags:&[bool])->OwnIconTiles {
-    let mut mask=[[0u32;4];2];
-    for (row,&own) in flags.iter().take(256).enumerate(){
-        if own{mask[row/128][(row/32)%4]|=1u32<<(row%32);}
+type OwnIconTiles = [[u32; 4]; 2];
+fn pack_own_icon_tiles(flags: &[bool]) -> OwnIconTiles {
+    let mut mask = [[0u32; 4]; 2];
+    for (row, &own) in flags.iter().take(256).enumerate() {
+        if own {
+            mask[row / 128][(row / 32) % 4] |= 1u32 << (row % 32);
+        }
     }
     mask
 }
-fn own_icon_tile(mask:&OwnIconTiles,row:usize)->bool {
-    row<256 && (mask[row/128][(row/32)%4] & (1u32<<(row%32)))!=0
+fn own_icon_tile(mask: &OwnIconTiles, row: usize) -> bool {
+    row < 256 && (mask[row / 128][(row / 32) % 4] & (1u32 << (row % 32))) != 0
 }
 #[cfg(test)]
 #[test]
-fn own_icon_tile_flags_follow_rows(){
-    let mut flags=vec![false;257];
-    for row in [0,31,32,127,128,255,256]{flags[row]=true;}
-    let mask=pack_own_icon_tiles(&flags);
-    for row in [0,31,32,127,128,255]{assert!(own_icon_tile(&mask,row));}
-    for row in [1,30,33,126,129,254,256]{assert!(!own_icon_tile(&mask,row));}
-    assert_eq!(pack_own_icon_tiles(&[]),[[0;4];2]);
+fn own_icon_tile_flags_follow_rows() {
+    let mut flags = vec![false; 257];
+    for row in [0, 31, 32, 127, 128, 255, 256] {
+        flags[row] = true;
+    }
+    let mask = pack_own_icon_tiles(&flags);
+    for row in [0, 31, 32, 127, 128, 255] {
+        assert!(own_icon_tile(&mask, row));
+    }
+    for row in [1, 30, 33, 126, 129, 254, 256] {
+        assert!(!own_icon_tile(&mask, row));
+    }
+    assert_eq!(pack_own_icon_tiles(&[]), [[0; 4]; 2]);
 }
 
 // Result content fades together with the growing panel; clipping reveals
@@ -173,7 +201,7 @@ pub struct GlassParams {
     pub corner_transition: f32,
     pub outline_width: f32,
     pub outline_opacity: f32,
-    pub outline_rgb: [f32;3],
+    pub outline_rgb: [f32; 3],
     pub shadow_opacity: f32,
     pub shadow_softness: f32,
     pub shadow_offset_y: f32,
@@ -201,7 +229,7 @@ impl Default for GlassParams {
             corner_transition: crate::config::CORNER_TRANSITION,
             outline_width: 0.9,
             outline_opacity: 0.35,
-            outline_rgb: [1.0;3],
+            outline_rgb: [1.0; 3],
             shadow_opacity: 0.16,
             shadow_softness: 14.0,
             shadow_offset_y: 4.0,
@@ -248,23 +276,23 @@ struct Uniforms {
     extra: [f32; 4],
     // half width, half height, radius, span ratio (zero = legacy path).
     panel: [f32; 4],
-    outline: [f32;4], // RGB and opacity
-    effects: [f32;4], // outline width, shadow opacity, softness, y offset
-    margin: [f32;4], // physical margin in x/y, logical scrollbar bottom in z
+    outline: [f32; 4], // RGB and opacity
+    effects: [f32; 4], // outline width, shadow opacity, softness, y offset
+    margin: [f32; 4],  // physical margin in x/y, logical scrollbar bottom in z
     planes: [[f32; 4]; crate::geometry::PLANES],
     mode_profile: mode_selector::PackedProfile,
-    mode_centers: [f32;4],
-    shape_rects: [[f32;4];8],
-    shape_planes: [[[f32;4];32];8],
-    palette: [[f32;4];5],
-    inline_hint: [f32;4],
-    merge: [f32;4],
-    interaction: [f32;4], // x = scrollbar hover/drag, y = magnifier blend weight
+    mode_centers: [f32; 4],
+    shape_rects: [[f32; 4]; 8],
+    shape_planes: [[[f32; 4]; 32]; 8],
+    palette: [[f32; 4]; 5],
+    inline_hint: [f32; 4],
+    merge: [f32; 4],
+    interaction: [f32; 4], // x = scrollbar hover/drag, y = magnifier blend weight
     own_icon_tiles: OwnIconTiles,
 }
 
 // Portable minimum uniform binding limit (16 KiB).
-const _: () = assert!(std::mem::size_of::<Uniforms>()<=16*1024);
+const _: () = assert!(std::mem::size_of::<Uniforms>() <= 16 * 1024);
 impl Uniforms {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -274,54 +302,102 @@ impl Uniforms {
         curve: &crate::geometry::Curve,
         continuous: bool,
         pad_px: u32,
-        destination: Option<(i32,i32)>,
+        destination: Option<(i32, i32)>,
         inner_curves: &mut CurveCache,
         visual_height: Option<f32>,
     ) -> Self {
-        let SelectionPaint { sel_top, sel_height, row_count, sel_grow, hover_top } = scene.selection;
-        let SearchPaint { caret_x, caret_alpha, mode_pos, mode_stretch, chip_width } = scene.search;
-        let ResultsPaint { scrollbar_top, scrollbar_height, scroll_offset, reveal_t, separator_top, hide_bar_divider, sb_track_top } = scene.results;
-        let CalculatorPaint { copy_hover, calc_grow } = scene.calculator;
+        let SelectionPaint {
+            sel_top,
+            sel_height,
+            row_count,
+            sel_grow,
+            hover_top,
+        } = scene.selection;
+        let SearchPaint {
+            caret_x,
+            caret_alpha,
+            mode_pos,
+            mode_stretch,
+            chip_width,
+        } = scene.search;
+        let ResultsPaint {
+            scrollbar_top,
+            scrollbar_height,
+            scroll_offset,
+            reveal_t,
+            separator_top,
+            hide_bar_divider,
+            sb_track_top,
+        } = scene.results;
+        let CalculatorPaint {
+            copy_hover,
+            calc_grow,
+        } = scene.calculator;
         let [content_scale_x, content_scale_y] = scene.presentation.scale;
         let content_fade = scene.presentation.opacity;
-        let layer = GlassLayer::resolve(params, context, curve, continuous, pad_px,
-            destination, scene.presentation);
-        let [lw,lh] = layer.logical_size;
-        let [sx,sy] = context.raster_scale();
-        let h=visual_height.unwrap_or(lh);
-        let row_w=(lw-24.0).max(0.002);
-        let small=params.corner_smoothing_small;
+        let layer = GlassLayer::resolve(
+            params,
+            context,
+            curve,
+            continuous,
+            pad_px,
+            destination,
+            scene.presentation,
+        );
+        let [lw, lh] = layer.logical_size;
+        let [sx, sy] = context.raster_scale();
+        let h = visual_height.unwrap_or(lh);
+        let row_w = (lw - 24.0).max(0.002);
+        let small = params.corner_smoothing_small;
         // Indices are shared with the analytic shader. The actual flat
         // lengths, not launcher height, determine each control's ramps.
         let specs: [(f32, f32, f32, f32); 8] = [
-            (1.8,22.6,0.9,small),
-            (row_w,48.0,17.0,params.corner_smoothing_row),
-            (row_w,(sel_height-5.0).max(0.002),17.0,params.corner_smoothing_row),
-            (row_w,54.0+calc_grow.max(0.0),18.0,params.corner_smoothing_card),
-            (34.0,34.0,12.0,small),
-            (34.0,34.0,12.0,small),
-            (3.0,(scrollbar_track_bottom(h)-sb_track_top).max(0.002),1.5,small),
-            (5.0,scrollbar_height.max(0.002),2.5,small),
+            (1.8, 22.6, 0.9, small),
+            (row_w, 48.0, 17.0, params.corner_smoothing_row),
+            (
+                row_w,
+                (sel_height - 5.0).max(0.002),
+                17.0,
+                params.corner_smoothing_row,
+            ),
+            (
+                row_w,
+                54.0 + calc_grow.max(0.0),
+                18.0,
+                params.corner_smoothing_card,
+            ),
+            (34.0, 34.0, 12.0, small),
+            (34.0, 34.0, 12.0, small),
+            (
+                3.0,
+                (scrollbar_track_bottom(h) - sb_track_top).max(0.002),
+                1.5,
+                small,
+            ),
+            (5.0, scrollbar_height.max(0.002), 2.5, small),
         ];
-        let mut shape_rects=[[0.0;4];8];
-        let mut shape_planes=[[[0.0;4];32];8];
-        for (i,(width,height,radius,strength)) in specs.into_iter().enumerate(){
-            let radius=radius.min(width*0.5).min(height*0.5).max(0.001);
+        let mut shape_rects = [[0.0; 4]; 8];
+        let mut shape_planes = [[[0.0; 4]; 32]; 8];
+        for (i, (width, height, radius, strength)) in specs.into_iter().enumerate() {
+            let radius = radius.min(width * 0.5).min(height * 0.5).max(0.001);
             // Exact circles and explicitly disabled smoothing use analytic
             // circular distance. Otherwise sample the common 128-plane
             // geometry at 32 points for these small controls.
-            if strength<=0.0 || ((width*0.5-radius).abs()<0.0001 &&
-                                  (height*0.5-radius).abs()<0.0001){
-                shape_rects[i]=[width*0.5,height*0.5,radius,0.0];
+            if strength <= 0.0
+                || ((width * 0.5 - radius).abs() < 0.0001 && (height * 0.5 - radius).abs() < 0.0001)
+            {
+                shape_rects[i] = [width * 0.5, height * 0.5, radius, 0.0];
                 continue;
             }
-            let c=inner_curves.get_rect(strength,radius,width,height);
-            let (hw,hh,e)=c.rect_panel(width,height);
-            shape_rects[i]=[hw,hh,e,c.span];
-            for j in 0..32 {shape_planes[i][j]=c.planes[j*4+1];}
+            let c = inner_curves.get_rect(strength, radius, width, height);
+            let (hw, hh, e) = c.rect_panel(width, height);
+            shape_rects[i] = [hw, hh, e, c.span];
+            for j in 0..32 {
+                shape_planes[i][j] = c.planes[j * 4 + 1];
+            }
         }
         Self {
-            resolution: [lw,lh],
+            resolution: [lw, lh],
             radius: params.radius,
             edge_feather: params.edge_feather,
             material_fade_width: params.material_fade_width,
@@ -350,24 +426,48 @@ impl Uniforms {
             panel: layer.panel,
             outline: layer.outline,
             effects: layer.effects,
-            margin: [layer.margin[0],layer.margin[1],scrollbar_track_bottom(h),if separator_top>0.0 && hide_bar_divider<0.5 {SECTION_GAP}else{0.0}],
+            margin: [
+                layer.margin[0],
+                layer.margin[1],
+                scrollbar_track_bottom(h),
+                if separator_top > 0.0 && hide_bar_divider < 0.5 {
+                    SECTION_GAP
+                } else {
+                    0.0
+                },
+            ],
             planes: curve.planes,
-            mode_profile: if h<=BAR_H+0.01 && mode_selector::compact_render_weight(mode_stretch)>0.0 {mode_selector::profile(curve,lw,mode_stretch)} else {[[0.0;4];mode_selector::PROFILE_VECS]},
-            mode_centers: [mode_selector::center(lw,mode_stretch,0),mode_selector::center(lw,mode_stretch,1),mode_selector::center(lw,mode_stretch,2),mode_selector::radius_x(lw,1.0,0)],
+            mode_profile: if h <= BAR_H + 0.01
+                && mode_selector::compact_render_weight(mode_stretch) > 0.0
+            {
+                mode_selector::profile(curve, lw, mode_stretch)
+            } else {
+                [[0.0; 4]; mode_selector::PROFILE_VECS]
+            },
+            mode_centers: [
+                mode_selector::center(lw, mode_stretch, 0),
+                mode_selector::center(lw, mode_stretch, 1),
+                mode_selector::center(lw, mode_stretch, 2),
+                mode_selector::radius_x(lw, 1.0, 0),
+            ],
             shape_rects,
             shape_planes,
             palette: params.palette.uniforms(),
-            inline_hint:[0.0;4],
-            merge:[0.0;4],
-            interaction:[0.0,1.0,1.0,0.0],
-            own_icon_tiles:[[0;4];2],
+            inline_hint: [0.0; 4],
+            merge: [0.0; 4],
+            interaction: [0.0, 1.0, 1.0, 0.0],
+            own_icon_tiles: [[0; 4]; 2],
         }
     }
 }
 
 /// Presentation errors are distinct from a normal skipped frame.
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub(crate) enum RenderOutcome { Presented, Retry, SurfaceInvalid }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenderOutcome {
+    Presented,
+    Retry,
+    SurfaceInvalid,
+}
 
 pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
@@ -384,28 +484,28 @@ pub struct Renderer {
     transition_pose: [f32; 4],
     uniform_buffer: wgpu::Buffer,
     uniforms_dirty: std::cell::Cell<bool>,
-    row_shape_key: Option<(u32,bool,bool,Vec<String>,Vec<String>)>,
-    hint_shape_key: Option<(u32,Vec<String>,Vec<String>)>,
+    row_shape_key: Option<(u32, bool, bool, Vec<String>, Vec<String>)>,
+    hint_shape_key: Option<(u32, Vec<String>, Vec<String>)>,
     input_shape_key: Option<String>,
     chip_shape_key: Option<String>,
     ghost_shape_key: Option<String>,
-    answer_shape_key: Option<(u32,Option<String>)>,
-    expr_shape_key: Option<(u32,Option<String>)>,
+    answer_shape_key: Option<(u32, Option<String>)>,
+    expr_shape_key: Option<(u32, Option<String>)>,
     glyphs_dirty: bool,
-    icon_names_key: Option<(bool,Vec<Option<String>>)>,
+    icon_names_key: Option<(bool, Vec<Option<String>>)>,
     bind_group: wgpu::BindGroup,
     params: GlassParams,
     curve: crate::geometry::Curve,
     curve_cache: CurveCache,
     inner_curves: RefCell<CurveCache>,
     continuous: bool,
-    panel_px: (u32,u32),
+    panel_px: (u32, u32),
     canvas_height: Option<u32>,
     visual_height: Option<f32>,
     context: RenderContext,
     pad_px: u32,
-    destination: Option<(i32,i32)>,
-    geometry_tween: Option<(std::time::Instant,[f32;2],[f32;2])>,
+    destination: Option<(i32, i32)>,
+    geometry_tween: Option<(std::time::Instant, [f32; 2], [f32; 2])>,
     /// Logical→physical scale this renderer draws at (buffer size, glyphon text
     /// scale, and the WGSL physical→logical conversion all share this one value).
     /// Seeded from the compositor's preferred output scale (fallback 1.0).
@@ -494,14 +594,14 @@ pub struct Renderer {
     /// stretch (px) for the liquid move between segments.
     mode_pos: f32,
     mode_stretch: f32,
-    mode_merging:bool,
-    mode_hover:Option<usize>,
-    scope_icon_blend:mode_selector::ScopeIconBlend,
+    mode_merging: bool,
+    mode_hover: Option<usize>,
+    scope_icon_blend: mode_selector::ScopeIconBlend,
     /// Big calculator answer drawn over the first result row (empty = none).
     answer_buffer: Buffer,
     inline_hint_buffer: Buffer,
     inline_hint_key: Option<String>,
-    inline_hint_calculator:bool,
+    inline_hint_calculator: bool,
     has_answer: bool,
     /// Small "expr =" line drawn above the big answer (empty = none).
     calc_expr_buffer: Buffer,
@@ -531,7 +631,11 @@ impl Renderer {
     /// # Safety
     /// `display_ptr` / `surface_ptr` must be valid pointers to the live
     /// `wl_display` / `wl_surface` and outlive this renderer.
-    fn create_surface(instance:&wgpu::Instance,display_ptr:*mut c_void,surface_ptr:*mut c_void)->Result<wgpu::Surface<'static>,wgpu::CreateSurfaceError> {
+    fn create_surface(
+        instance: &wgpu::Instance,
+        display_ptr: *mut c_void,
+        surface_ptr: *mut c_void,
+    ) -> Result<wgpu::Surface<'static>, wgpu::CreateSurfaceError> {
         let raw_display = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
             NonNull::new(display_ptr).expect("null wl_display pointer"),
         ));
@@ -540,14 +644,11 @@ impl Renderer {
         ));
 
         unsafe {
-            instance
-                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                    raw_display_handle: Some(raw_display),
-                    raw_window_handle: raw_window,
-                })
-
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(raw_display),
+                raw_window_handle: raw_window,
+            })
         }
-
     }
 
     pub fn new(
@@ -561,18 +662,59 @@ impl Renderer {
         continuous: bool,
         canvas_height: Option<u32>,
     ) -> Self {
-        Self::initialize(display_ptr,surface_ptr,width,height,render_scale,params,icon_cache,continuous,true,canvas_height)
+        Self::initialize(
+            display_ptr,
+            surface_ptr,
+            width,
+            height,
+            render_scale,
+            params,
+            icon_cache,
+            continuous,
+            true,
+            canvas_height,
+        )
     }
 
-    pub fn prewarm(display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,params:GlassParams,icon_cache:Rc<RefCell<IconCache>>,continuous:bool)->Self {
-        Self::initialize(display_ptr,surface_ptr,width,height,1.0,params,icon_cache,continuous,false,None)
+    pub fn prewarm(
+        display_ptr: *mut c_void,
+        surface_ptr: *mut c_void,
+        width: u32,
+        height: u32,
+        params: GlassParams,
+        icon_cache: Rc<RefCell<IconCache>>,
+        continuous: bool,
+    ) -> Self {
+        Self::initialize(
+            display_ptr,
+            surface_ptr,
+            width,
+            height,
+            1.0,
+            params,
+            icon_cache,
+            continuous,
+            false,
+            None,
+        )
     }
 
-    fn initialize(display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,render_scale:f32,params:GlassParams,icon_cache:Rc<RefCell<IconCache>>,continuous:bool,attach:bool,canvas_height:Option<u32>)->Self {
-        let instance =
-            gpu_instance();
+    fn initialize(
+        display_ptr: *mut c_void,
+        surface_ptr: *mut c_void,
+        width: u32,
+        height: u32,
+        render_scale: f32,
+        params: GlassParams,
+        icon_cache: Rc<RefCell<IconCache>>,
+        continuous: bool,
+        attach: bool,
+        canvas_height: Option<u32>,
+    ) -> Self {
+        let instance = gpu_instance();
 
-        let surface=Self::create_surface(&instance,display_ptr,surface_ptr).expect("failed to create wgpu surface");
+        let surface = Self::create_surface(&instance, display_ptr, surface_ptr)
+            .expect("failed to create wgpu surface");
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
@@ -585,7 +727,10 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hks-shell device"),
             required_features: gpu_profile::GpuProfile::features(&adapter),
-            required_limits: wgpu::Limits {max_texture_dimension_2d:adapter.limits().max_texture_dimension_2d,..wgpu::Limits::downlevel_defaults()},
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+                ..wgpu::Limits::downlevel_defaults()
+            },
             experimental_features: wgpu::ExperimentalFeatures::default(),
             memory_hints: memory_hints(),
             trace: wgpu::Trace::Off,
@@ -613,23 +758,31 @@ impl Renderer {
             .find(|m| *m == wgpu::CompositeAlphaMode::PreMultiplied)
             .unwrap_or(caps.alpha_modes[0]);
 
-        let context=RenderContext::new(width,height,render_scale,render_scale);
-        let panel_px=context.buffer;
-        let pad_px = physical(crate::geometry::SHADOW_PAD as u32,render_scale);
-        let canvas_height=canvas_height.map(|h|h.max(height));
-        let backing=RenderContext::new(width,canvas_height.unwrap_or(height),render_scale,render_scale);
+        let context = RenderContext::new(width, height, render_scale, render_scale);
+        let panel_px = context.buffer;
+        let pad_px = physical(crate::geometry::SHADOW_PAD as u32, render_scale);
+        let canvas_height = canvas_height.map(|h| h.max(height));
+        let backing = RenderContext::new(
+            width,
+            canvas_height.unwrap_or(height),
+            render_scale,
+            render_scale,
+        );
         let mut config = surface
             .get_default_config(
                 &adapter,
-                backing.buffer.0 + 2*pad_px,
-                backing.buffer.1 + 2*pad_px,
+                backing.buffer.0 + 2 * pad_px,
+                backing.buffer.1 + 2 * pad_px,
             )
             .expect("surface not supported by adapter");
         config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         config.format = format;
         config.alpha_mode = alpha_mode;
         config.present_mode = wgpu::PresentMode::Fifo;
-        if attach {let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&device, &config);}
+        if attach {
+            let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
+            surface.configure(&device, &config);
+        }
 
         // Text rendering setup (glyphon). Bundle Inter so the shell looks the
         // same regardless of what fonts the system has installed.
@@ -643,15 +796,25 @@ impl Renderer {
         // The glass shader writes display-encoded RGB into a plain UNORM
         // target. Match that convention instead of converting glyph colors
         // to linear RGB a second time. An sRGB fallback target needs Accurate.
-        let color_mode=if format.is_srgb(){glyphon::ColorMode::Accurate}else{glyphon::ColorMode::Web};
-        let mut text_atlas = TextAtlas::with_color_mode(&device, &queue, &glyphon_cache, format,color_mode);
+        let color_mode = if format.is_srgb() {
+            glyphon::ColorMode::Accurate
+        } else {
+            glyphon::ColorMode::Web
+        };
+        let mut text_atlas =
+            TextAtlas::with_color_mode(&device, &queue, &glyphon_cache, format, color_mode);
         let text_renderer = TextRenderer::new(
             &mut text_atlas,
             &device,
             wgpu::MultisampleState::default(),
             None,
         );
-        let result_renderer = TextRenderer::new(&mut text_atlas,&device,wgpu::MultisampleState::default(),None);
+        let result_renderer = TextRenderer::new(
+            &mut text_atlas,
+            &device,
+            wgpu::MultisampleState::default(),
+            None,
+        );
         let mut text_buffer = Buffer::new(&mut font_system, Metrics::new(FONT_SIZE, LINE_HEIGHT));
         text_buffer.set_size(Some(width as f32), Some(height as f32));
         // The search input stays on a single line — long queries scroll
@@ -677,10 +840,10 @@ impl Renderer {
             Metrics::new(ANSWER_FONT, ANSWER_FONT + 4.0),
         );
         answer_buffer.set_size(Some(width as f32), Some(height as f32));
-        let mut inline_hint_buffer=Buffer::new(&mut font_system,Metrics::new(14.0,LINE_HEIGHT));
-        inline_hint_buffer.set_size(Some(width as f32),Some(BAR_H));
+        let mut inline_hint_buffer = Buffer::new(&mut font_system, Metrics::new(14.0, LINE_HEIGHT));
+        inline_hint_buffer.set_size(Some(width as f32), Some(BAR_H));
         inline_hint_buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
-        inline_hint_buffer.shape_until_scroll(&mut font_system,false);
+        inline_hint_buffer.shape_until_scroll(&mut font_system, false);
         let mut calc_expr_buffer = Buffer::new(
             &mut font_system,
             Metrics::new(CALC_EXPR_FONT, CALC_EXPR_FONT + 3.0),
@@ -700,7 +863,7 @@ impl Renderer {
         sel_hint_buffer.set_size(Some(width as f32), Some(height as f32));
         sel_hint_buffer.shape_until_scroll(&mut font_system, false);
         answer_buffer.shape_until_scroll(&mut font_system, false);
-        let text_color = Palette::color(params.palette.symbol,255);
+        let text_color = Palette::color(params.palette.symbol, 255);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glass shader"),
@@ -709,8 +872,12 @@ impl Renderer {
             ),
         });
 
-        let curve = crate::geometry::Curve::for_height(params.corner_transition,params.radius,height as f32);
-        let mut inner_curves=CurveCache::default();
+        let curve = crate::geometry::Curve::for_height(
+            params.corner_transition,
+            params.radius,
+            height as f32,
+        );
+        let mut inner_curves = CurveCache::default();
         let uniforms = Uniforms::new(
             &params,
             context,
@@ -814,23 +981,34 @@ impl Renderer {
             cache: None,
         });
 
-        let mode_symbols=mode_symbols::ModeSymbols::new(&device,&queue,format);
-        let root_effect = composition::RootEffect::new(&device,format);
-        let result_effect = composition::RootEffect::new_overlay(&device,format);
-        let gpu_profile=gpu_profile::GpuProfile::new(&device,&queue);
+        let mode_symbols = mode_symbols::ModeSymbols::new(&device, &queue, format);
+        let root_effect = composition::RootEffect::new(&device, format);
+        let result_effect = composition::RootEffect::new_overlay(&device, format);
+        let gpu_profile = gpu_profile::GpuProfile::new(&device, &queue);
         let mut renderer = Self {
-            surface:if attach {Some(surface)}else{None},
-            instance,adapter,
+            surface: if attach { Some(surface) } else { None },
+            instance,
+            adapter,
             device,
             queue,
             config,
             pipeline,
             mode_symbols,
-            root_effect, result_effect, gpu_profile, transition_pose: [1.0,1.0,1.0,0.0],
+            root_effect,
+            result_effect,
+            gpu_profile,
+            transition_pose: [1.0, 1.0, 1.0, 0.0],
             uniform_buffer,
             uniforms_dirty: std::cell::Cell::new(canvas_height.is_some()),
-            row_shape_key:None,hint_shape_key:None,input_shape_key:None,chip_shape_key:None,
-            ghost_shape_key:None,answer_shape_key:None,expr_shape_key:None,glyphs_dirty:true,icon_names_key:None,
+            row_shape_key: None,
+            hint_shape_key: None,
+            input_shape_key: None,
+            chip_shape_key: None,
+            ghost_shape_key: None,
+            answer_shape_key: None,
+            expr_shape_key: None,
+            glyphs_dirty: true,
+            icon_names_key: None,
             bind_group,
             params,
             curve,
@@ -838,7 +1016,8 @@ impl Renderer {
             inner_curves: RefCell::new(inner_curves),
             continuous,
             panel_px,
-            canvas_height,visual_height:canvas_height.map(|_|height as f32),
+            canvas_height,
+            visual_height: canvas_height.map(|_| height as f32),
             context,
             pad_px,
             destination: None,
@@ -866,7 +1045,7 @@ impl Renderer {
             n_rows: 0,
             icon_bases: Vec::new(),
             icon_rows: Vec::new(),
-            own_icon_tiles:[[0;4];2],
+            own_icon_tiles: [[0; 4]; 2],
             caret_alpha: 1.0,
             scrollbar_top: 0.0,
             scrollbar_height: 0.0,
@@ -889,13 +1068,13 @@ impl Renderer {
             mode_glyphs: Vec::new(),
             mode_pos: 0.0,
             mode_stretch: 0.0,
-            mode_merging:false,
-            mode_hover:None,
-            scope_icon_blend:mode_selector::ScopeIconBlend::default(),
+            mode_merging: false,
+            mode_hover: None,
+            scope_icon_blend: mode_selector::ScopeIconBlend::default(),
             answer_buffer,
             inline_hint_buffer,
-            inline_hint_key:None,
-            inline_hint_calculator:false,
+            inline_hint_key: None,
+            inline_hint_calculator: false,
             has_answer: false,
             calc_expr_buffer,
             has_calc_expr: false,
@@ -918,21 +1097,37 @@ impl Renderer {
         self.mode_glyphs.clear();
         // Header only: draw outgoing/incoming symbols together. The
         // magnifier remains analytic in WGSL, driven by weight zero.
-        for (index,&name) in MODE_ICONS.iter().enumerate(){
-            let weight=self.scope_icon_blend.weights[index+1].clamp(0.0,1.0);
-            let alpha=weight*self.presentation.opacity;
-            if alpha<=0.0{continue;}
-            let Some(base)=self.icon_id(name) else{continue;};
-            let level=((1.0-weight)*mode_selector::BLUR_LEVELS as f32).round() as u8;
-            let blurred=if level>0{self.icon_cache.borrow_mut().mode_blur_id(base,level)}else{None};
+        for (index, &name) in MODE_ICONS.iter().enumerate() {
+            let weight = self.scope_icon_blend.weights[index + 1].clamp(0.0, 1.0);
+            let alpha = weight * self.presentation.opacity;
+            if alpha <= 0.0 {
+                continue;
+            }
+            let Some(base) = self.icon_id(name) else {
+                continue;
+            };
+            let level = ((1.0 - weight) * mode_selector::BLUR_LEVELS as f32).round() as u8;
+            let blurred = if level > 0 {
+                self.icon_cache.borrow_mut().mode_blur_id(base, level)
+            } else {
+                None
+            };
             // Existing blur assets have transparent padding. Keep the
             // inner symbol at 25.3 logical px, with a fixed center.
-            let size=if blurred.is_some(){25.3*4.0/3.0}else{25.3};
-            self.mode_glyphs.push(CustomGlyph{
-                id:IconCache::compose(blurred.unwrap_or(base),alpha),
-                left:28.0-size*0.5,top:26.0-size*0.5,width:size,height:size,
-                color:Some(Palette::color(self.params.palette.symbol,255)),
-                snap_to_physical_pixel:true,metadata:0,
+            let size = if blurred.is_some() {
+                25.3 * 4.0 / 3.0
+            } else {
+                25.3
+            };
+            self.mode_glyphs.push(CustomGlyph {
+                id: IconCache::compose(blurred.unwrap_or(base), alpha),
+                left: 28.0 - size * 0.5,
+                top: 26.0 - size * 0.5,
+                width: size,
+                height: size,
+                color: Some(Palette::color(self.params.palette.symbol, 255)),
+                snap_to_physical_pixel: true,
+                metadata: 0,
             });
         }
         // Detached symbols are drawn by ModeSymbols with fractional GPU quads.
@@ -958,11 +1153,16 @@ impl Renderer {
         // panel would leave `shape_until_scroll` clipping the lower rows' text.
         let lw = self.context.logical.0 as f32;
         let bh = (titles.len() as f32 + 1.0) * ROW_H;
-        let width=self.context.logical.0;
-        let changed=!self.row_shape_key.as_ref().is_some_and(|(w,c,e,t,s)|
-            *w==width && *c==compact && *e==emphasize && t.as_slice()==titles && s.as_slice()==subtitles);
+        let width = self.context.logical.0;
+        let changed = !self.row_shape_key.as_ref().is_some_and(|(w, c, e, t, s)| {
+            *w == width
+                && *c == compact
+                && *e == emphasize
+                && t.as_slice() == titles
+                && s.as_slice() == subtitles
+        });
         if changed {
-            self.glyphs_dirty=true;
+            self.glyphs_dirty = true;
             self.results_buffer.set_size(Some(lw), Some(bh));
             self.subs_buffer.set_size(Some(lw), Some(bh));
             self.results_buffer.set_metrics(Metrics::new(font, ROW_H));
@@ -970,8 +1170,12 @@ impl Renderer {
             // onto a second line (they're clipped at the row's right edge instead).
             self.results_buffer
                 .set_wrap(glyphon::cosmic_text::Wrap::None);
-            self.results_buffer
-                .set_text(&titles.join("\n"), &attrs.clone().weight(glyphon::cosmic_text::Weight::MEDIUM), Shaping::Advanced, None);
+            self.results_buffer.set_text(
+                &titles.join("\n"),
+                &attrs.clone().weight(glyphon::cosmic_text::Weight::MEDIUM),
+                Shaping::Advanced,
+                None,
+            );
             self.results_buffer
                 .shape_until_scroll(&mut self.font_system, false);
             self.subs_buffer.set_wrap(glyphon::cosmic_text::Wrap::None);
@@ -979,55 +1183,96 @@ impl Renderer {
                 .set_text(&subtitles.join("\n"), &attrs, Shaping::Advanced, None);
             self.subs_buffer
                 .shape_until_scroll(&mut self.font_system, false);
-            self.row_shape_key=Some((width,compact,emphasize,titles.to_vec(),subtitles.to_vec()));
+            self.row_shape_key = Some((
+                width,
+                compact,
+                emphasize,
+                titles.to_vec(),
+                subtitles.to_vec(),
+            ));
         }
 
         // Empty-state rows carry no icon tile — just the message at the left pad.
         self.results_left = if emphasize { 26.0 } else { RESULT_LEFT };
         self.row_count = if emphasize { 0.0 } else { titles.len() as f32 };
         self.n_rows = titles.len();
-        let mask=pack_own_icon_tiles(own_icon_tiles);
-        if self.own_icon_tiles!=mask {
-            self.own_icon_tiles=mask;
+        let mask = pack_own_icon_tiles(own_icon_tiles);
+        if self.own_icon_tiles != mask {
+            self.own_icon_tiles = mask;
             self.write_uniforms();
-            self.glyphs_dirty=true;
+            self.glyphs_dirty = true;
         }
-        if self.selected!=selected {self.glyphs_dirty=true;}
+        if self.selected != selected {
+            self.glyphs_dirty = true;
+        }
         self.selected = selected;
-        if !self.icon_names_key.as_ref().is_some_and(|(e,n)|*e==emphasize && n.as_slice()==icons) {
-        self.icon_names_key=Some((emphasize,icons.to_vec()));
-        self.glyphs_dirty=true;
-        self.icon_glyphs.clear();
-        self.icon_bases.clear();
-        self.icon_rows.clear();
-        for (i, icon) in icons.iter().enumerate().filter(|_| !emphasize) {
-            let Some(name) = icon else { continue };
-            let Some(base) = self.icon_id(name) else {
-                continue;
-            };
-            self.icon_bases.push(base);
-            self.icon_rows.push(i);
-            self.icon_glyphs.push(CustomGlyph{id:0,left:0.0,top:0.0,width:0.0,height:0.0,color:None,snap_to_physical_pixel:true,metadata:0});
-        }
+        if !self
+            .icon_names_key
+            .as_ref()
+            .is_some_and(|(e, n)| *e == emphasize && n.as_slice() == icons)
+        {
+            self.icon_names_key = Some((emphasize, icons.to_vec()));
+            self.glyphs_dirty = true;
+            self.icon_glyphs.clear();
+            self.icon_bases.clear();
+            self.icon_rows.clear();
+            for (i, icon) in icons.iter().enumerate().filter(|_| !emphasize) {
+                let Some(name) = icon else { continue };
+                let Some(base) = self.icon_id(name) else {
+                    continue;
+                };
+                self.icon_bases.push(base);
+                self.icon_rows.push(i);
+                self.icon_glyphs.push(CustomGlyph {
+                    id: 0,
+                    left: 0.0,
+                    top: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                    color: None,
+                    snap_to_physical_pixel: true,
+                    metadata: 0,
+                });
+            }
         }
         self.update_row_glyphs();
     }
-    fn merge_content_alpha(&self)->f32{
-        if self.mode_merging{mode_selector::merge_list_alpha(1.0-self.mode_stretch)}else{1.0}
+    fn merge_content_alpha(&self) -> f32 {
+        if self.mode_merging {
+            mode_selector::merge_list_alpha(1.0 - self.mode_stretch)
+        } else {
+            1.0
+        }
     }
-    fn row_alpha(&self,i:usize)->f32{
-        reveal_alpha(self.reveal_t,i)*self.merge_content_alpha()
+    fn row_alpha(&self, i: usize) -> f32 {
+        reveal_alpha(self.reveal_t, i) * self.merge_content_alpha()
     }
     fn update_row_glyphs(&mut self) {
         for k in 0..self.icon_glyphs.len() {
-            let i=self.icon_rows[k];
-            let size=if own_icon_tile(&self.own_icon_tiles,i){ICON_SIZE}else{ICON_INNER};
-            let left=ICON_LEFT+ICON_SIZE*0.5-size*0.5;
-            let top=RESULTS_TOP+row_offset(i,self.browse_separator())+ROW_H*0.5-self.scroll_offset-size*0.5;
-            let id=IconCache::compose(self.icon_bases[k],self.row_alpha(i));
-            let glyph=&mut self.icon_glyphs[k];
-            if glyph.id!=id || glyph.left!=left || glyph.top!=top || glyph.width!=size || glyph.height!=size {
-                glyph.id=id;glyph.left=left;glyph.top=top;glyph.width=size;glyph.height=size;self.glyphs_dirty=true;
+            let i = self.icon_rows[k];
+            let size = if own_icon_tile(&self.own_icon_tiles, i) {
+                ICON_SIZE
+            } else {
+                ICON_INNER
+            };
+            let left = ICON_LEFT + ICON_SIZE * 0.5 - size * 0.5;
+            let top = RESULTS_TOP + row_offset(i, self.browse_separator()) + ROW_H * 0.5
+                - self.scroll_offset
+                - size * 0.5;
+            let id = IconCache::compose(self.icon_bases[k], self.row_alpha(i));
+            let glyph = &mut self.icon_glyphs[k];
+            if glyph.id != id
+                || glyph.left != left
+                || glyph.top != top
+                || glyph.width != size
+                || glyph.height != size
+            {
+                glyph.id = id;
+                glyph.left = left;
+                glyph.top = top;
+                glyph.width = size;
+                glyph.height = size;
+                self.glyphs_dirty = true;
             }
         }
     }
@@ -1037,8 +1282,10 @@ impl Renderer {
     /// faded glyph id and push the reveal time to the shader (tiles + selection).
     /// Text row alphas are applied at render time. Caller renders afterwards.
     pub fn apply_reveal(&mut self, t: f32) {
-        if self.reveal_t==t{return;}
-        self.glyphs_dirty=true;
+        if self.reveal_t == t {
+            return;
+        }
+        self.glyphs_dirty = true;
         self.reveal_t = t;
         for k in 0..self.icon_glyphs.len() {
             let a = self.row_alpha(self.icon_rows[k]);
@@ -1057,20 +1304,33 @@ impl Renderer {
     /// and the caret byte offset (`cursor`) within it.
     pub fn set_text(&mut self, text: &str, placeholder: bool, cursor: usize) {
         // Cursor/placeholder affect placement, even when the shape is unchanged.
-        let previous=(self.text_color,self.input_scroll,self.query_line_w,self.caret_base_x);
+        let previous = (
+            self.text_color,
+            self.input_scroll,
+            self.query_line_w,
+            self.caret_base_x,
+        );
         self.text_color = Palette::color(
-            if placeholder {self.params.palette.symbol} else {self.params.palette.foreground},255);
-        if self.input_shape_key.as_deref()!=Some(text) {
-            self.glyphs_dirty=true;
+            if placeholder {
+                self.params.palette.symbol
+            } else {
+                self.params.palette.foreground
+            },
+            255,
+        );
+        if self.input_shape_key.as_deref() != Some(text) {
+            self.glyphs_dirty = true;
             self.text_buffer.set_text(
                 text,
-                &Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),
+                &Attrs::new()
+                    .family(Family::Name("Inter"))
+                    .weight(glyphon::cosmic_text::Weight::MEDIUM),
                 Shaping::Advanced,
                 None,
             );
             self.text_buffer
                 .shape_until_scroll(&mut self.font_system, false);
-            self.input_shape_key=Some(text.to_owned());
+            self.input_shape_key = Some(text.to_owned());
         }
 
         // glyphon treats TextArea.left as PHYSICAL px (it doesn't scale `left`),
@@ -1108,17 +1368,32 @@ impl Renderer {
         self.caret_base_x = raw_caret - self.input_scroll;
         // Where the inline ghost completion begins (end of the query text).
         self.query_line_w = if placeholder { 0.0 } else { line_w() };
-        if previous!=(self.text_color,self.input_scroll,self.query_line_w,self.caret_base_x){self.glyphs_dirty=true;self.write_uniforms();}
+        if previous
+            != (
+                self.text_color,
+                self.input_scroll,
+                self.query_line_w,
+                self.caret_base_x,
+            )
+        {
+            self.glyphs_dirty = true;
+            self.write_uniforms();
+        }
     }
 
     /// Set the inline `in:<dir>` completion shown dim after the query (empty
     /// string clears it). Positioned in `render` at the end of the query text.
     pub fn set_ghost(&mut self, tail: &str) {
-        if self.ghost_shape_key.as_deref()==Some(tail){return;}
-        self.ghost_shape_key=Some(tail.to_owned());self.glyphs_dirty=true;
+        if self.ghost_shape_key.as_deref() == Some(tail) {
+            return;
+        }
+        self.ghost_shape_key = Some(tail.to_owned());
+        self.glyphs_dirty = true;
         self.ghost_buffer.set_text(
             tail,
-            &Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),
+            &Attrs::new()
+                .family(Family::Name("Inter"))
+                .weight(glyphon::cosmic_text::Weight::MEDIUM),
             Shaping::Advanced,
             None,
         );
@@ -1130,9 +1405,11 @@ impl Renderer {
     /// Set the mode chip: `label` (scope name) + its fixed `width` (logical px).
     /// Derives the centered chip-text position and the input's left edge.
     pub fn set_chip(&mut self, label: &str, width: f32) {
-        if self.chip_width!=width {self.glyphs_dirty=true;}
-        if self.chip_shape_key.as_deref()!=Some(label) {
-            self.glyphs_dirty=true;
+        if self.chip_width != width {
+            self.glyphs_dirty = true;
+        }
+        if self.chip_shape_key.as_deref() != Some(label) {
+            self.glyphs_dirty = true;
             self.chip_buffer.set_text(
                 label,
                 &Attrs::new().family(Family::Name("Inter")),
@@ -1141,7 +1418,7 @@ impl Renderer {
             );
             self.chip_buffer
                 .shape_until_scroll(&mut self.font_system, false);
-            self.chip_shape_key=Some(label.to_owned());
+            self.chip_shape_key = Some(label.to_owned());
         }
         let text_w = self
             .chip_buffer
@@ -1152,7 +1429,8 @@ impl Renderer {
         // glyphon TextArea.left is physical; the shader pill is logical — so
         // positions here are `logical * self.render_scale`.
         self.chip_text_left = (CHIP_LEFT + (width - text_w) * 0.5) * self.render_scale;
-        self.input_left = (CHIP_LEFT + if width>0.0 {width+CHIP_GAP} else {0.0}) * self.render_scale;
+        self.input_left =
+            (CHIP_LEFT + if width > 0.0 { width + CHIP_GAP } else { 0.0 }) * self.render_scale;
         // Keep the caret glued to the (moving) input left edge, minus any scroll.
         self.caret_base_x =
             self.input_left / self.render_scale + self.caret_offset - self.input_scroll;
@@ -1162,8 +1440,10 @@ impl Renderer {
     /// Set the selection-lift factor (0 = flat, 1 = full grow; may slightly
     /// overshoot). Feeds the tile grow (uniform), icon size, and hint slide.
     pub fn set_sel_grow(&mut self, g: f32) {
-        if self.sel_grow==g {return;}
-        self.glyphs_dirty=true;
+        if self.sel_grow == g {
+            return;
+        }
+        self.glyphs_dirty = true;
         self.sel_grow = g;
         self.update_row_glyphs();
         self.write_uniforms();
@@ -1179,9 +1459,13 @@ impl Renderer {
         // hints get clipped by the buffer height while the panel is short.
         let lw = self.context.logical.0 as f32;
         let bh = (hints.len() as f32 + 1.0) * ROW_H;
-        let width=self.context.logical.0;
-        if self.hint_shape_key.as_ref().is_some_and(|(w,h,s)|*w==width && h.as_slice()==hints && s.as_slice()==sel_hints) {return;}
-        self.glyphs_dirty=true;
+        let width = self.context.logical.0;
+        if self.hint_shape_key.as_ref().is_some_and(|(w, h, s)| {
+            *w == width && h.as_slice() == hints && s.as_slice() == sel_hints
+        }) {
+            return;
+        }
+        self.glyphs_dirty = true;
         self.hint_buffer.set_size(Some(lw), Some(bh));
         self.sel_hint_buffer.set_size(Some(lw), Some(bh));
         self.hint_buffer
@@ -1192,54 +1476,100 @@ impl Renderer {
             .set_text(&sel_hints.join("\n"), &attrs, Shaping::Advanced, align);
         self.sel_hint_buffer
             .shape_until_scroll(&mut self.font_system, false);
-        self.hint_shape_key=Some((width,hints.to_vec(),sel_hints.to_vec()));
+        self.hint_shape_key = Some((width, hints.to_vec(), sel_hints.to_vec()));
     }
 
     /// Shared inline assistant: formatted display text only. Acceptance and
     /// activation remain in the app, never in the paint layer.
-    pub fn set_inline_hint(&mut self,hint:Option<&str>,calculator:bool){
-        if self.inline_hint_key.as_deref()==hint && self.inline_hint_calculator==calculator{return;}
-        self.inline_hint_key=hint.map(str::to_owned);
-        self.inline_hint_calculator=calculator;
-        self.inline_hint_buffer.set_text(hint.unwrap_or(""),&Attrs::new().family(Family::Name("Inter")).weight(glyphon::cosmic_text::Weight::MEDIUM),Shaping::Advanced,None);
-        self.inline_hint_buffer.shape_until_scroll(&mut self.font_system,false);
-        self.glyphs_dirty=true;
+    pub fn set_inline_hint(&mut self, hint: Option<&str>, calculator: bool) {
+        if self.inline_hint_key.as_deref() == hint && self.inline_hint_calculator == calculator {
+            return;
+        }
+        self.inline_hint_key = hint.map(str::to_owned);
+        self.inline_hint_calculator = calculator;
+        self.inline_hint_buffer.set_text(
+            hint.unwrap_or(""),
+            &Attrs::new()
+                .family(Family::Name("Inter"))
+                .weight(glyphon::cosmic_text::Weight::MEDIUM),
+            Shaping::Advanced,
+            None,
+        );
+        self.inline_hint_buffer
+            .shape_until_scroll(&mut self.font_system, false);
+        self.glyphs_dirty = true;
         self.write_uniforms();
     }
     // x, width, header calculator icon visible, action text offset.
-    fn inline_hint_layout(&self)->[f32;4]{
-        let has_tail=self.ghost_shape_key.as_deref().is_some_and(|s|!s.is_empty());
-        let has_action=self.inline_hint_key.as_deref().is_some_and(|s|!s.is_empty());
-        if (!has_tail && !has_action) || self.mode_stretch>0.001 || self.query_line_w<=0.0 {
-            return [0.0;4];
+    fn inline_hint_layout(&self) -> [f32; 4] {
+        let has_tail = self
+            .ghost_shape_key
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+        let has_action = self
+            .inline_hint_key
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+        if (!has_tail && !has_action) || self.mode_stretch > 0.001 || self.query_line_w <= 0.0 {
+            return [0.0; 4];
         }
-        let end=self.input_left/self.render_scale-self.input_scroll+self.query_line_w;
-        let width=self.context.logical.0 as f32;
-        let icon=if self.inline_hint_calculator && end<width-58.0 {1.0}else{0.0};
-        let tail_w=if has_tail {
-            self.ghost_buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max)
-        }else{0.0};
-        let action_w=if has_action {
-            self.inline_hint_buffer.layout_runs().map(|run|run.line_w).fold(0.0_f32,f32::max)
-        }else{0.0};
+        let end = self.input_left / self.render_scale - self.input_scroll + self.query_line_w;
+        let width = self.context.logical.0 as f32;
+        let icon = if self.inline_hint_calculator && end < width - 58.0 {
+            1.0
+        } else {
+            0.0
+        };
+        let tail_w = if has_tail {
+            self.ghost_buffer
+                .layout_runs()
+                .map(|run| run.line_w)
+                .fold(0.0_f32, f32::max)
+        } else {
+            0.0
+        };
+        let action_w = if has_action {
+            self.inline_hint_buffer
+                .layout_runs()
+                .map(|run| run.line_w)
+                .fold(0.0_f32, f32::max)
+        } else {
+            0.0
+        };
         // The text joins the typed query with zero gap; the white plate
         // begins 2px before the join, covering only the completion area.
-        let x=if has_tail {end-2.0}else{end+4.0};
-        let action_offset=if has_tail {2.0+tail_w+7.0}else{5.0};
-        let pill_w=if has_action {action_offset+action_w+5.0}else{2.0+tail_w+5.0};
-        let right=if icon>0.0 {width-54.0}else{mode_selector::input_right(width,self.mode_stretch)};
-        if x+pill_w>right || x<self.input_left/self.render_scale || tail_w+action_w<=0.0 {
-            return [0.0,0.0,icon,0.0];
+        let x = if has_tail { end - 2.0 } else { end + 4.0 };
+        let action_offset = if has_tail { 2.0 + tail_w + 7.0 } else { 5.0 };
+        let pill_w = if has_action {
+            action_offset + action_w + 5.0
+        } else {
+            2.0 + tail_w + 5.0
+        };
+        let right = if icon > 0.0 {
+            width - 54.0
+        } else {
+            mode_selector::input_right(width, self.mode_stretch)
+        };
+        if x + pill_w > right || x < self.input_left / self.render_scale || tail_w + action_w <= 0.0
+        {
+            return [0.0, 0.0, icon, 0.0];
         }
-        [x,pill_w,icon,action_offset]
+        [x, pill_w, icon, action_offset]
     }
 
     /// Set the big calculator answer drawn over the first result row (`None`
     /// clears it, restoring the normal row title).
     pub fn set_answer(&mut self, text: Option<&str>) {
-        let width=self.context.logical.0;
-        if self.answer_shape_key.as_ref().is_some_and(|(w,s)|*w==width && s.as_deref()==text){return;}
-        self.answer_shape_key=Some((width,text.map(str::to_owned)));self.glyphs_dirty=true;
+        let width = self.context.logical.0;
+        if self
+            .answer_shape_key
+            .as_ref()
+            .is_some_and(|(w, s)| *w == width && s.as_deref() == text)
+        {
+            return;
+        }
+        self.answer_shape_key = Some((width, text.map(str::to_owned)));
+        self.glyphs_dirty = true;
         self.has_answer = text.is_some();
         // Wrap a very long number so the card grows downward instead of clipping
         // it. Wrap width = the answer area (left pad → before the copy button),
@@ -1279,9 +1609,16 @@ impl Renderer {
     /// Set the small "expr =" line drawn above the big calculator answer
     /// (`None` clears it).
     pub fn set_calc_expr(&mut self, text: Option<&str>) {
-        let width=self.context.logical.0;
-        if self.expr_shape_key.as_ref().is_some_and(|(w,s)|*w==width && s.as_deref()==text){return;}
-        self.expr_shape_key=Some((width,text.map(str::to_owned)));self.glyphs_dirty=true;
+        let width = self.context.logical.0;
+        if self
+            .expr_shape_key
+            .as_ref()
+            .is_some_and(|(w, s)| *w == width && s.as_deref() == text)
+        {
+            return;
+        }
+        self.expr_shape_key = Some((width, text.map(str::to_owned)));
+        self.glyphs_dirty = true;
         self.has_calc_expr = text.is_some();
         // Wrap at the same width as the answer (left pad → before the copy
         // button) so a long expression flows onto more lines instead of clipping.
@@ -1301,110 +1638,156 @@ impl Renderer {
 
     /// Set the mode highlight: `pos` is the fractional segment index (animated),
     /// `stretch` is the horizontal stretch in px (0 = circle).
-    fn mode_input_right(&self,w:f32)->f32{
-        if self.mode_merging {mode_selector::merge_shape(w,1.0-self.mode_stretch)[0]-10.0}
-        else{mode_selector::input_right(w,self.mode_stretch)}
+    fn mode_input_right(&self, w: f32) -> f32 {
+        if self.mode_merging {
+            mode_selector::merge_shape(w, 1.0 - self.mode_stretch)[0] - 10.0
+        } else {
+            mode_selector::input_right(w, self.mode_stretch)
+        }
     }
     // Hover only changes the tint of the detached mode symbol. Reuse
     // the same atlas entry; no rasterization or extra GPU pass.
-    pub fn set_mode_hover(&mut self,hover:Option<usize>)->bool {
-        let hover=hover.filter(|&i|i<MODE_ICONS.len() && self.mode_stretch>=1.0 && !self.mode_merging);
-        if self.mode_hover==hover{return false;}
-        self.mode_hover=hover;
+    pub fn set_mode_hover(&mut self, hover: Option<usize>) -> bool {
+        let hover = hover
+            .filter(|&i| i < MODE_ICONS.len() && self.mode_stretch >= 1.0 && !self.mode_merging);
+        if self.mode_hover == hover {
+            return false;
+        }
+        self.mode_hover = hover;
         self.rebuild_mode_glyphs();
-        self.glyphs_dirty=true;
+        self.glyphs_dirty = true;
         true
     }
-    pub fn set_mode_highlight(&mut self, pos:f32, progress:f32,merging:bool) {
-        let p=progress.clamp(0.0,1.0);
-        if self.mode_pos==pos && self.mode_stretch==p && self.mode_merging==merging {return;}
-        if self.mode_pos!=pos{
-            self.scope_icon_blend.retarget(pos.round() as usize,std::time::Instant::now());
+    pub fn set_mode_highlight(&mut self, pos: f32, progress: f32, merging: bool) {
+        let p = progress.clamp(0.0, 1.0);
+        if self.mode_pos == pos && self.mode_stretch == p && self.mode_merging == merging {
+            return;
         }
-        self.mode_pos=pos;
-        let progress_changed=self.mode_stretch!=p || self.mode_merging!=merging;
-        let update_rows=progress_changed && (self.mode_merging || merging);
-        self.mode_stretch=p;
-        self.mode_merging=merging;
-        if p<1.0 || merging{self.mode_hover=None;}
-        self.glyphs_dirty=true;
+        if self.mode_pos != pos {
+            self.scope_icon_blend
+                .retarget(pos.round() as usize, std::time::Instant::now());
+        }
+        self.mode_pos = pos;
+        let progress_changed = self.mode_stretch != p || self.mode_merging != merging;
+        let update_rows = progress_changed && (self.mode_merging || merging);
+        self.mode_stretch = p;
+        self.mode_merging = merging;
+        if p < 1.0 || merging {
+            self.mode_hover = None;
+        }
+        self.glyphs_dirty = true;
         self.rebuild_mode_glyphs();
-        if update_rows{self.update_row_glyphs();}
+        if update_rows {
+            self.update_row_glyphs();
+        }
         if progress_changed {
-            let raw=self.input_left/self.render_scale+self.caret_offset;
-            self.input_scroll=(raw-self.mode_input_right(self.context.logical.0 as f32)).max(0.0);
-            self.caret_base_x=raw-self.input_scroll;
+            let raw = self.input_left / self.render_scale + self.caret_offset;
+            self.input_scroll =
+                (raw - self.mode_input_right(self.context.logical.0 as f32)).max(0.0);
+            self.caret_base_x = raw - self.input_scroll;
         }
         self.write_uniforms();
     }
 
-    pub(crate) fn scope_icon_animating(&self)->bool{self.scope_icon_blend.animating()}
-    pub(crate) fn tick_scope_icon(&mut self)->bool{
-        if !self.scope_icon_blend.tick(std::time::Instant::now()){return false;}
+    pub(crate) fn scope_icon_animating(&self) -> bool {
+        self.scope_icon_blend.animating()
+    }
+    pub(crate) fn tick_scope_icon(&mut self) -> bool {
+        if !self.scope_icon_blend.tick(std::time::Instant::now()) {
+            return false;
+        }
         self.rebuild_mode_glyphs();
-        self.glyphs_dirty=true;
+        self.glyphs_dirty = true;
         self.write_uniforms();
         true
     }
 
     /// Change only raster density; preserve logical layout and animation state.
-    pub fn set_canvas_height(&mut self,height:u32) {
-        self.canvas_height=Some(height.max(self.context.logical.1));
-        if self.visual_height.is_none(){self.visual_height=Some(self.context.logical.1 as f32);}
+    pub fn set_canvas_height(&mut self, height: u32) {
+        self.canvas_height = Some(height.max(self.context.logical.1));
+        if self.visual_height.is_none() {
+            self.visual_height = Some(self.context.logical.1 as f32);
+        }
         self.configure_canvas();
         self.write_uniforms();
     }
     fn configure_canvas(&mut self) {
-        let height=self.canvas_height.unwrap_or(self.context.logical.1);
-        let canvas=RenderContext::new(self.context.logical.0,height,self.render_scale,self.render_scale);
-        let (w,h)=(canvas.buffer.0+2*self.pad_px,canvas.buffer.1+2*self.pad_px);
-        if (self.config.width,self.config.height)!=(w,h) {
-            self.config.width=w;self.config.height=h;
-            if let Some(surface)=self.surface.as_ref(){let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&self.device,&self.config);}
+        let height = self.canvas_height.unwrap_or(self.context.logical.1);
+        let canvas = RenderContext::new(
+            self.context.logical.0,
+            height,
+            self.render_scale,
+            self.render_scale,
+        );
+        let (w, h) = (
+            canvas.buffer.0 + 2 * self.pad_px,
+            canvas.buffer.1 + 2 * self.pad_px,
+        );
+        if (self.config.width, self.config.height) != (w, h) {
+            self.config.width = w;
+            self.config.height = h;
+            if let Some(surface) = self.surface.as_ref() {
+                let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
+                surface.configure(&self.device, &self.config);
+            }
         }
     }
-    pub fn set_visual_height(&mut self,height:f32) {
-        if self.canvas_height.is_none() || !height.is_finite() {return;}
-        let height=height.max(BAR_H).min(self.canvas_height.unwrap() as f32);
-        if self.visual_height==Some(height){return;}
-        self.visual_height=Some(height);
-        self.glyphs_dirty=true; // the rounded content clip follows the visible height
-        self.rebuild_panel_curve();self.write_uniforms();
+    pub fn set_visual_height(&mut self, height: f32) {
+        if self.canvas_height.is_none() || !height.is_finite() {
+            return;
+        }
+        let height = height.max(BAR_H).min(self.canvas_height.unwrap() as f32);
+        if self.visual_height == Some(height) {
+            return;
+        }
+        self.visual_height = Some(height);
+        self.glyphs_dirty = true; // the rounded content clip follows the visible height
+        self.rebuild_panel_curve();
+        self.write_uniforms();
     }
     pub fn set_render_scale(&mut self, scale: f32) -> bool {
         if !scale.is_finite() || scale <= 0.0 || scale == self.render_scale {
             return false;
         }
-        let (w,h)=self.context.logical;
-        let next=RenderContext::new(w,h,scale,scale);
-        let pad=physical(crate::geometry::SHADOW_PAD as u32,scale);
-        let limit=self.device.limits().max_texture_dimension_2d;
-        let Some(width)=next.buffer.0.checked_add(pad.saturating_mul(2)) else {return false;};
-        let canvas=RenderContext::new(w,self.canvas_height.unwrap_or(h),scale,scale);
-        let Some(height)=canvas.buffer.1.checked_add(pad.saturating_mul(2)) else {return false;};
-        if width>limit || height>limit {return false;}
-        let ratio=scale/self.render_scale;
-        self.chip_text_left*=ratio;
-        self.input_left*=ratio;
-        self.glyphs_dirty=true;
-        self.render_scale=scale;
-        self.context=next;
-        self.panel_px=next.buffer;
-        self.pad_px=pad;
-        self.config.width=width;
-        self.config.height=height;
-        if let Some(surface)=self.surface.as_ref(){let _swap=crate::perf::span(crate::perf::Stage::Swapchain);surface.configure(&self.device,&self.config);}
+        let (w, h) = self.context.logical;
+        let next = RenderContext::new(w, h, scale, scale);
+        let pad = physical(crate::geometry::SHADOW_PAD as u32, scale);
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let Some(width) = next.buffer.0.checked_add(pad.saturating_mul(2)) else {
+            return false;
+        };
+        let canvas = RenderContext::new(w, self.canvas_height.unwrap_or(h), scale, scale);
+        let Some(height) = canvas.buffer.1.checked_add(pad.saturating_mul(2)) else {
+            return false;
+        };
+        if width > limit || height > limit {
+            return false;
+        }
+        let ratio = scale / self.render_scale;
+        self.chip_text_left *= ratio;
+        self.input_left *= ratio;
+        self.glyphs_dirty = true;
+        self.render_scale = scale;
+        self.context = next;
+        self.panel_px = next.buffer;
+        self.pad_px = pad;
+        self.config.width = width;
+        self.config.height = height;
+        if let Some(surface) = self.surface.as_ref() {
+            let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
+            surface.configure(&self.device, &self.config);
+        }
         self.write_uniforms();
         true
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        let _resize=crate::perf::span(crate::perf::Stage::Resize);
+        let _resize = crate::perf::span(crate::perf::Stage::Resize);
         if width == 0 || height == 0 {
             return;
         }
-        let next=self.context.resized(width,height);
-        let (pw,ph)=next.buffer;
+        let next = self.context.resized(width, height);
+        let (pw, ph) = next.buffer;
         // Skip the costly swapchain reconfigure + buffer reshape when the
         // design size is unchanged (e.g. every frame of the open stretch, which
         // only breathes the on-screen viewport, not the design-space buffer).
@@ -1413,22 +1796,28 @@ impl Renderer {
         }
         let height_changed = self.context.logical.1 != height;
         let width_changed = self.context.logical.0 != width;
-        self.glyphs_dirty=true;
-        self.context=next;
-        self.panel_px = (pw,ph);
-        if height_changed && self.visual_height.is_none() && self.continuous && self.params.corner_transition > 0.0 {
+        self.glyphs_dirty = true;
+        self.context = next;
+        self.panel_px = (pw, ph);
+        if height_changed
+            && self.visual_height.is_none()
+            && self.continuous
+            && self.params.corner_transition > 0.0
+        {
             self.rebuild_panel_curve();
         }
         self.configure_canvas();
         // Full-row buffers are sized by set_results/set_hints, never by the
         // animated surface height. Re-shape only when their logical width changes.
         if width_changed {
-            self.row_shape_key=None;
-            self.hint_shape_key=None;
-            self.input_shape_key=None;
-            self.chip_shape_key=None;
-            self.text_buffer.set_size(Some(width as f32),Some(BAR_H as f32));
-            self.icon_anchor.set_size(Some(width as f32),Some(height as f32));
+            self.row_shape_key = None;
+            self.hint_shape_key = None;
+            self.input_shape_key = None;
+            self.chip_shape_key = None;
+            self.text_buffer
+                .set_size(Some(width as f32), Some(BAR_H as f32));
+            self.icon_anchor
+                .set_size(Some(width as f32), Some(height as f32));
             self.rebuild_mode_glyphs();
         }
         self.write_uniforms();
@@ -1437,35 +1826,35 @@ impl Renderer {
     /// Sample the current model/presentation without changing the backend.
     fn paint_scene(&self) -> Scene {
         Scene {
-                selection: SelectionPaint {
-                    sel_top: self.sel_top,
-                    sel_height: self.sel_height,
-                    row_count: self.row_count,
-                    sel_grow: self.sel_grow,
-                    hover_top: self.hover_top,
-                },
-                search: SearchPaint {
-                    caret_x: self.caret_base_x,
-                    caret_alpha: self.caret_alpha,
-                    mode_pos: self.mode_pos,
-                    mode_stretch: self.mode_stretch,
-                    chip_width: self.chip_width,
-                },
-                results: ResultsPaint {
-                    scrollbar_top: self.scrollbar_top,
-                    scrollbar_height: self.scrollbar_height,
-                    scroll_offset: self.scroll_offset,
-                    reveal_t: self.reveal_t,
-                    separator_top: self.separator_top,
-                    hide_bar_divider: self.hide_bar_divider,
-                    sb_track_top: self.sb_track_top,
-                },
-                calculator: CalculatorPaint {
-                    copy_hover: self.copy_hover,
-                    calc_grow: self.calc_grow,
-                },
-                presentation: self.presentation,
-            }
+            selection: SelectionPaint {
+                sel_top: self.sel_top,
+                sel_height: self.sel_height,
+                row_count: self.row_count,
+                sel_grow: self.sel_grow,
+                hover_top: self.hover_top,
+            },
+            search: SearchPaint {
+                caret_x: self.caret_base_x,
+                caret_alpha: self.caret_alpha,
+                mode_pos: self.mode_pos,
+                mode_stretch: self.mode_stretch,
+                chip_width: self.chip_width,
+            },
+            results: ResultsPaint {
+                scrollbar_top: self.scrollbar_top,
+                scrollbar_height: self.scrollbar_height,
+                scroll_offset: self.scroll_offset,
+                reveal_t: self.reveal_t,
+                separator_top: self.separator_top,
+                hide_bar_divider: self.hide_bar_divider,
+                sb_track_top: self.sb_track_top,
+            },
+            calculator: CalculatorPaint {
+                copy_hover: self.copy_hover,
+                calc_grow: self.calc_grow,
+            },
+            presentation: self.presentation,
+        }
     }
 
     fn write_uniforms(&self) {
@@ -1473,7 +1862,9 @@ impl Renderer {
     }
 
     fn flush_uniforms(&self) {
-        if !self.uniforms_dirty.replace(false) {return;}
+        if !self.uniforms_dirty.replace(false) {
+            return;
+        }
         let mut uniforms = Uniforms::new(
             &self.params,
             self.context,
@@ -1485,31 +1876,57 @@ impl Renderer {
             &mut self.inner_curves.borrow_mut(),
             self.visual_height,
         );
-        if let Some(height)=self.visual_height {
-            uniforms.resolution[1]=height;
-            let (hw,hh,rr)=self.curve.panel(self.context.logical.0 as f32,height,self.params.radius);
-            uniforms.panel[0]=hw;uniforms.panel[1]=hh;uniforms.panel[2]=rr;
-            uniforms.extra[3]=self.render_scale;
-            let [opacity,sigma,offset]=crate::geometry::shadow_profile(self.context.logical.0 as f32*self.presentation.scale[0],height,
-                self.params.shadow_opacity,self.params.shadow_softness,self.params.shadow_offset_y);
-            uniforms.effects[1]=opacity;uniforms.effects[2]=sigma;uniforms.effects[3]=offset;
+        if let Some(height) = self.visual_height {
+            uniforms.resolution[1] = height;
+            let (hw, hh, rr) =
+                self.curve
+                    .panel(self.context.logical.0 as f32, height, self.params.radius);
+            uniforms.panel[0] = hw;
+            uniforms.panel[1] = hh;
+            uniforms.panel[2] = rr;
+            uniforms.extra[3] = self.render_scale;
+            let [opacity, sigma, offset] = crate::geometry::shadow_profile(
+                self.context.logical.0 as f32 * self.presentation.scale[0],
+                height,
+                self.params.shadow_opacity,
+                self.params.shadow_softness,
+                self.params.shadow_offset_y,
+            );
+            uniforms.effects[1] = opacity;
+            uniforms.effects[2] = sigma;
+            uniforms.effects[3] = offset;
         }
-        let compact=uniforms.resolution[1]<=BAR_H+0.01;
-        let settled_chooser=!self.mode_merging && compact && self.mode_stretch>0.88;
+        let compact = uniforms.resolution[1] <= BAR_H + 0.01;
+        let settled_chooser = !self.mode_merging && compact && self.mode_stretch > 0.88;
         // At the chooser endpoint use the very same analytic body/lobes as
         // the first frame of list expansion, including its edge filter.
         if self.mode_merging || settled_chooser {
-            let w=uniforms.resolution[0];
-            uniforms.merge=mode_selector::merge_shape(w,if self.mode_merging{1.0-self.mode_stretch}else{0.0});
-            uniforms.mode_centers=[mode_selector::center(w,1.0,0),mode_selector::center(w,1.0,1),
-                mode_selector::center(w,1.0,2),mode_selector::radius_x(w,1.0,0)];
+            let w = uniforms.resolution[0];
+            uniforms.merge = mode_selector::merge_shape(
+                w,
+                if self.mode_merging {
+                    1.0 - self.mode_stretch
+                } else {
+                    0.0
+                },
+            );
+            uniforms.mode_centers = [
+                mode_selector::center(w, 1.0, 0),
+                mode_selector::center(w, 1.0, 1),
+                mode_selector::center(w, 1.0, 2),
+                mode_selector::radius_x(w, 1.0, 0),
+            ];
         }
-        uniforms.own_icon_tiles=self.own_icon_tiles;
-        uniforms.inline_hint=self.inline_hint_layout();
-        uniforms.interaction[0]=if self.scrollbar_hover {1.0}else{0.0};
-        uniforms.interaction[1]=self.scope_icon_blend.weights[0];
-        uniforms.interaction[2]=self.merge_content_alpha();
-        uniforms.interaction[3]=if compact && !self.mode_merging{mode_selector::compact_render_weight(self.mode_stretch)}else{0.0};
+        uniforms.own_icon_tiles = self.own_icon_tiles;
+        uniforms.inline_hint = self.inline_hint_layout();
+        uniforms.interaction[0] = if self.scrollbar_hover { 1.0 } else { 0.0 };
+        uniforms.interaction[1] = self.scope_icon_blend.weights[0];
+        uniforms.interaction[2] = self.merge_content_alpha();
+        uniforms.interaction[3] = if compact && !self.mode_merging {
+            mode_selector::compact_render_weight(self.mode_stretch)
+        } else {
+            0.0
+        };
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
     }
@@ -1535,19 +1952,27 @@ impl Renderer {
 
     /// Set the browse-section separator line position (logical px), or `None`
     /// to hide it. Drawn as a thin rule like the search-row divider.
-    fn browse_separator(&self)->Option<usize>{
-        if self.separator_top>0.0 && self.hide_bar_divider<0.5{
-            Some(((self.separator_top-RESULTS_TOP-SECTION_GAP*0.5)/ROW_H).round().max(0.0) as usize)
-        }else{None}
+    fn browse_separator(&self) -> Option<usize> {
+        if self.separator_top > 0.0 && self.hide_bar_divider < 0.5 {
+            Some(
+                ((self.separator_top - RESULTS_TOP - SECTION_GAP * 0.5) / ROW_H)
+                    .round()
+                    .max(0.0) as usize,
+            )
+        } else {
+            None
+        }
     }
     pub fn set_separator(&mut self, top: Option<f32>, hide_bar_divider: bool) {
-        let old=self.browse_separator();
+        let old = self.browse_separator();
         self.separator_top = top.unwrap_or(0.0);
         let next = if hide_bar_divider { 1.0 } else { 0.0 };
-        if self.hide_bar_divider != next { self.glyphs_dirty = true; }
+        if self.hide_bar_divider != next {
+            self.glyphs_dirty = true;
+        }
         self.hide_bar_divider = next;
-        if old!=self.browse_separator(){
-            self.glyphs_dirty=true;
+        if old != self.browse_separator() {
+            self.glyphs_dirty = true;
             self.update_row_glyphs();
         }
         self.write_uniforms();
@@ -1556,26 +1981,30 @@ impl Renderer {
     /// Set the open-flourish uniforms: sub-pixel content scale per axis and the
     /// opacity fade (all 1.0 = neutral). Writing is enough; the next `render()`
     /// picks them up.
-    pub fn set_transition(&mut self, pose: [f32; 4]) { self.transition_pose = pose; }
+    pub fn set_transition(&mut self, pose: [f32; 4]) {
+        self.transition_pose = pose;
+    }
 
     pub fn set_intro(&mut self, scale_x: f32, scale_y: f32, fade: f32) {
         let fade_changed = self.presentation.update(scale_x, scale_y, fade);
         // Colored mode icons bake their alpha into the composed glyph, so refade
         // them when the opacity changes (cheap — composes are cached by bucket).
         if fade_changed {
-            self.glyphs_dirty=true;
+            self.glyphs_dirty = true;
             self.rebuild_mode_glyphs();
         }
         self.write_uniforms();
     }
 
-    pub(crate) fn visible_panel_height(&self)->f32{
+    pub(crate) fn visible_panel_height(&self) -> f32 {
         self.visual_height.unwrap_or(self.context.logical.1 as f32)
     }
     /// Set the smooth-scroll offset (logical px the results are shifted up by).
     pub fn set_scroll_offset(&mut self, px: f32) {
-        if self.scroll_offset==px {return;}
-        self.glyphs_dirty=true;
+        if self.scroll_offset == px {
+            return;
+        }
+        self.glyphs_dirty = true;
         self.scroll_offset = px;
         self.update_row_glyphs();
         self.write_uniforms();
@@ -1591,26 +2020,37 @@ impl Renderer {
 
     /// The viewport may change without a buffer resize (intro animation).
     /// Update the shadow uniforms before presenting the matching frame.
-    pub fn set_surface_destination(&mut self,destination:(i32,i32)) {
+    pub fn set_surface_destination(&mut self, destination: (i32, i32)) {
         if self.destination != Some(destination) {
-            self.destination=Some(destination);
+            self.destination = Some(destination);
             self.write_uniforms();
         }
     }
 
     /// Replace the glass appearance and redraw (used by config live-reload).
     pub fn set_glass_params(&mut self, params: GlassParams) {
-        let from = [self.params.corner_transition,self.params.radius];
-        let target = [params.corner_transition,params.radius];
-        let placeholder=self.text_color==Palette::color(self.params.palette.symbol,255);
+        let from = [self.params.corner_transition, self.params.radius];
+        let target = [params.corner_transition, params.radius];
+        let placeholder = self.text_color == Palette::color(self.params.palette.symbol, 255);
         self.params = params;
-        self.text_color=Palette::color(if placeholder {params.palette.symbol}else{params.palette.foreground},255);
-        self.glyphs_dirty=true;
+        self.text_color = Palette::color(
+            if placeholder {
+                params.palette.symbol
+            } else {
+                params.palette.foreground
+            },
+            255,
+        );
+        self.glyphs_dirty = true;
         self.rebuild_mode_glyphs();
-        if self.continuous && from != target && target.iter().all(|v|v.is_finite()) && from.iter().all(|v|v.is_finite()) {
+        if self.continuous
+            && from != target
+            && target.iter().all(|v| v.is_finite())
+            && from.iter().all(|v| v.is_finite())
+        {
             self.params.corner_transition = from[0];
             self.params.radius = from[1];
-            self.geometry_tween = Some((std::time::Instant::now(),from,target));
+            self.geometry_tween = Some((std::time::Instant::now(), from, target));
         } else {
             self.geometry_tween = None;
             self.rebuild_panel_curve();
@@ -1618,87 +2058,165 @@ impl Renderer {
         self.write_uniforms();
     }
 
-    pub fn geometry_animating(&self) -> bool { self.geometry_tween.is_some() }
+    pub fn geometry_animating(&self) -> bool {
+        self.geometry_tween.is_some()
+    }
 
     /// Advance radius and smoothing together; the same frame's blur region is
     /// derived from these exact uniforms. Both radius and smoothing affect
     /// the length of the vertical-side curvature ramp.
     pub fn tick_geometry(&mut self) -> bool {
-        let Some((start,from,to)) = self.geometry_tween else {return false;};
-        let t=(start.elapsed().as_secs_f32()/0.18).clamp(0.0,1.0);
-        let e=t*t*(3.0-2.0*t);
-        let smooth=if t>=1.0 {to[0]} else {from[0]+(to[0]-from[0])*e};
-        let radius=if t>=1.0 {to[1]} else {from[1]+(to[1]-from[1])*e};
+        let Some((start, from, to)) = self.geometry_tween else {
+            return false;
+        };
+        let t = (start.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+        let e = t * t * (3.0 - 2.0 * t);
+        let smooth = if t >= 1.0 {
+            to[0]
+        } else {
+            from[0] + (to[0] - from[0]) * e
+        };
+        let radius = if t >= 1.0 {
+            to[1]
+        } else {
+            from[1] + (to[1] - from[1]) * e
+        };
         if self.params.corner_transition != smooth || self.params.radius != radius {
-            self.params.corner_transition=smooth;
-            self.params.radius=radius;
+            self.params.corner_transition = smooth;
+            self.params.radius = radius;
             self.rebuild_panel_curve();
         }
-        if t>=1.0 { self.geometry_tween=None; }
+        if t >= 1.0 {
+            self.geometry_tween = None;
+        }
         self.write_uniforms();
         true
     }
 
     /// Map Wayland surface coordinates back into the unpadded panel space.
-    pub fn panel_position(&self, x:f64,y:f64,dest:(i32,i32)) -> (f32,f32) {
+    pub fn panel_position(&self, x: f64, y: f64, dest: (i32, i32)) -> (f32, f32) {
         if self.canvas_height.is_some() {
-            let h=self.visual_height.unwrap_or(self.context.logical.1 as f32);
-            let center=[self.config.width as f32*0.5,self.pad_px as f32+h*self.render_scale*0.5];
-            let [px,py]=scale::inverse_root([x as f32,y as f32],dest,(self.config.width,self.config.height),center,self.transition_pose);
-            let sx=self.context.raster_scale()[0];let cx=self.context.logical.0 as f32*0.5;
-            return (cx+((px-self.pad_px as f32)/sx-cx)/self.presentation.scale[0].max(0.001),(py-self.pad_px as f32)/self.render_scale/self.presentation.scale[1].max(0.001));
+            let h = self.visual_height.unwrap_or(self.context.logical.1 as f32);
+            let center = [
+                self.config.width as f32 * 0.5,
+                self.pad_px as f32 + h * self.render_scale * 0.5,
+            ];
+            let [px, py] = scale::inverse_root(
+                [x as f32, y as f32],
+                dest,
+                (self.config.width, self.config.height),
+                center,
+                self.transition_pose,
+            );
+            let sx = self.context.raster_scale()[0];
+            let cx = self.context.logical.0 as f32 * 0.5;
+            return (
+                cx + ((px - self.pad_px as f32) / sx - cx) / self.presentation.scale[0].max(0.001),
+                (py - self.pad_px as f32)
+                    / self.render_scale
+                    / self.presentation.scale[1].max(0.001),
+            );
         }
-        let [x,y]=self.context.surface_to_logical([x as f32,y as f32],dest,self.pad_px,
-            [self.presentation.scale[0],self.presentation.scale[1]]);
-        (x,y)
+        let [x, y] = self.context.surface_to_logical(
+            [x as f32, y as f32],
+            dest,
+            self.pad_px,
+            [self.presentation.scale[0], self.presentation.scale[1]],
+        );
+        (x, y)
     }
 
     /// Skip rebuilding the region during caret, scrolling and text-only redraws.
-    pub fn blur_geometry_key(&self, destination: (i32,i32)) -> [u32;10] {
-        [self.context.logical.0, self.visual_height.map(f32::to_bits).unwrap_or(self.context.logical.1), destination.0 as u32, destination.1 as u32,
-         self.render_scale.to_bits(), self.transition_pose[0].to_bits(), self.transition_pose[1].to_bits(),
-         self.params.radius.to_bits(), self.params.corner_transition.to_bits(), self.mode_stretch.to_bits() ^ (if self.mode_merging {0x80000000}else{0})]
+    pub fn blur_geometry_key(&self, destination: (i32, i32)) -> [u32; 10] {
+        [
+            self.context.logical.0,
+            self.visual_height
+                .map(f32::to_bits)
+                .unwrap_or(self.context.logical.1),
+            destination.0 as u32,
+            destination.1 as u32,
+            self.render_scale.to_bits(),
+            self.transition_pose[0].to_bits(),
+            self.transition_pose[1].to_bits(),
+            self.params.radius.to_bits(),
+            self.params.corner_transition.to_bits(),
+            self.mode_stretch.to_bits() ^ (if self.mode_merging { 0x80000000 } else { 0 }),
+        ]
     }
 
     /// Region is computed from the actual buffer geometry and viewport, not a
     /// second approximation of the requested design dimensions.
-    pub fn blur_region(&self, destination: (i32,i32)) -> Vec<[i32;4]> {
-        let w=self.context.logical.0 as f32;
-        let h=self.visual_height.unwrap_or(self.context.logical.1 as f32);
-        if self.mode_merging && (self.mode_stretch<0.99999 || h>BAR_H+0.01){
-            let vx=destination.0 as f32/self.config.width as f32;
-            let vy=destination.1 as f32/self.config.height as f32;
-            let sx=self.context.raster_scale()[0]*vx;
-            let sy=if self.visual_height.is_some(){self.render_scale*vy}else{self.context.raster_scale()[1]*vy};
-            return mode_selector::merge_region(&self.curve,w,h,1.0-self.mode_stretch,destination,
-                (sx,sy),self.pad_px as f32*vx,self.pad_px as f32*vy);
-        }
-        if h<=BAR_H+0.01 {
-            let (dw,dh)=destination;
-            if dw<=0||dh<=0 {return Vec::new();}
-            let (sx,sy,cy)=if self.visual_height.is_some() {
-                let vx=dw as f32/self.config.width as f32;
-                let vy=dh as f32/self.config.height as f32;
-                (self.context.raster_scale()[0]*vx*self.transition_pose[0],
-                 self.render_scale*vy*self.transition_pose[1],
-                 self.pad_px as f32*vy+h*self.render_scale*vy*0.5)
+    pub fn blur_region(&self, destination: (i32, i32)) -> Vec<[i32; 4]> {
+        let w = self.context.logical.0 as f32;
+        let h = self.visual_height.unwrap_or(self.context.logical.1 as f32);
+        if self.mode_merging && (self.mode_stretch < 0.99999 || h > BAR_H + 0.01) {
+            let vx = destination.0 as f32 / self.config.width as f32;
+            let vy = destination.1 as f32 / self.config.height as f32;
+            let sx = self.context.raster_scale()[0] * vx;
+            let sy = if self.visual_height.is_some() {
+                self.render_scale * vy
             } else {
-                let pad=self.context.logical_padding(self.pad_px);
-                let vx=dw as f32/(w+2.0*pad[0]);let vy=dh as f32/(h+2.0*pad[1]);
-                (vx*self.transition_pose[0],vy*self.transition_pose[1],
-                 pad[1]*vy+h*0.5*vy*self.transition_pose[1])
+                self.context.raster_scale()[1] * vy
             };
-            return mode_selector::region(&self.curve,w,self.mode_stretch,destination,(sx,sy),[dw as f32*0.5,cy]);
+            return mode_selector::merge_region(
+                &self.curve,
+                w,
+                h,
+                1.0 - self.mode_stretch,
+                destination,
+                (sx, sy),
+                self.pad_px as f32 * vx,
+                self.pad_px as f32 * vy,
+            );
         }
-        if let Some(h)=self.visual_height {
-            let w=self.context.logical.0 as f32;
-            let vx=destination.0 as f32/self.config.width as f32;let vy=destination.1 as f32/self.config.height as f32;
-            let sx=self.context.raster_scale()[0]*vx*self.transition_pose[0];let sy=self.render_scale*vy*self.transition_pose[1];
-            let center=[destination.0 as f32*0.5,self.pad_px as f32*vy+h*self.render_scale*vy*0.5];
-            return self.curve.region_at((w,h),destination,(sx,sy),self.params.radius,center);
+        if h <= BAR_H + 0.01 {
+            let (dw, dh) = destination;
+            if dw <= 0 || dh <= 0 {
+                return Vec::new();
+            }
+            let (sx, sy, cy) = if self.visual_height.is_some() {
+                let vx = dw as f32 / self.config.width as f32;
+                let vy = dh as f32 / self.config.height as f32;
+                (
+                    self.context.raster_scale()[0] * vx * self.transition_pose[0],
+                    self.render_scale * vy * self.transition_pose[1],
+                    self.pad_px as f32 * vy + h * self.render_scale * vy * 0.5,
+                )
+            } else {
+                let pad = self.context.logical_padding(self.pad_px);
+                let vx = dw as f32 / (w + 2.0 * pad[0]);
+                let vy = dh as f32 / (h + 2.0 * pad[1]);
+                (
+                    vx * self.transition_pose[0],
+                    vy * self.transition_pose[1],
+                    pad[1] * vy + h * 0.5 * vy * self.transition_pose[1],
+                )
+            };
+            return mode_selector::region(
+                &self.curve,
+                w,
+                self.mode_stretch,
+                destination,
+                (sx, sy),
+                [dw as f32 * 0.5, cy],
+            );
+        }
+        if let Some(h) = self.visual_height {
+            let w = self.context.logical.0 as f32;
+            let vx = destination.0 as f32 / self.config.width as f32;
+            let vy = destination.1 as f32 / self.config.height as f32;
+            let sx = self.context.raster_scale()[0] * vx * self.transition_pose[0];
+            let sy = self.render_scale * vy * self.transition_pose[1];
+            let center = [
+                destination.0 as f32 * 0.5,
+                self.pad_px as f32 * vy + h * self.render_scale * vy * 0.5,
+            ];
+            return self
+                .curve
+                .region_at((w, h), destination, (sx, sy), self.params.radius, center);
         }
         self.curve.region_padded_axes(
-            (self.context.logical.0 as f32,self.context.logical.1 as f32),
+            (self.context.logical.0 as f32, self.context.logical.1 as f32),
             destination,
             (self.transition_pose[0], self.transition_pose[1]),
             self.params.radius,
@@ -1716,16 +2234,20 @@ impl Renderer {
     pub fn set_scrollbar(&mut self, top: f32, height: f32, track_top: f32) {
         self.scrollbar_top = top;
         self.scrollbar_height = height;
-        if height<=0.0 {self.scrollbar_hover=false;}
+        if height <= 0.0 {
+            self.scrollbar_hover = false;
+        }
         self.sb_track_top = track_top;
         self.write_uniforms();
     }
 
     /// Hover affects only the existing analytic thumb, never glyphs or layout.
-    pub fn set_scrollbar_hover(&mut self,hover:bool)->bool{
-        let hover=hover && self.scrollbar_height>0.0;
-        if self.scrollbar_hover==hover{return false;}
-        self.scrollbar_hover=hover;
+    pub fn set_scrollbar_hover(&mut self, hover: bool) -> bool {
+        let hover = hover && self.scrollbar_height > 0.0;
+        if self.scrollbar_hover == hover {
+            return false;
+        }
+        self.scrollbar_hover = hover;
         self.write_uniforms();
         true
     }
@@ -1746,92 +2268,167 @@ impl Renderer {
     /// Must run before the owner destroys the raw wl_surface.
     pub fn detach_surface(&mut self) {
         self.surface.take();
-        self.root_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),[1.0,1.0,1.0,0.0]);
-        self.result_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),[1.0,1.0,1.0,0.0]);
-        self.destination=None;
+        self.root_effect.prepare(
+            &self.device,
+            self.config.format,
+            (self.config.width, self.config.height),
+            [1.0, 1.0, 1.0, 0.0],
+        );
+        self.result_effect.prepare(
+            &self.device,
+            self.config.format,
+            (self.config.width, self.config.height),
+            [1.0, 1.0, 1.0, 0.0],
+        );
+        self.destination = None;
     }
 
     /// Reuse GPU resources on a new Wayland surface. Reject incompatible
     /// adapters/formats instead of reusing pipelines with the wrong format.
-    pub fn reattach_surface(&mut self,display_ptr:*mut c_void,surface_ptr:*mut c_void,width:u32,height:u32,scale:f32,params:GlassParams,continuous:bool,canvas_height:Option<u32>)->bool {
-        if self.surface.is_some() || !scale.is_finite() || scale<=0.0 || width==0 || height==0 {return false;}
-        let Ok(surface)=Self::create_surface(&self.instance,display_ptr,surface_ptr) else {return false;};
-        let caps=surface.get_capabilities(&self.adapter);
-        if !caps.formats.contains(&self.config.format) || !caps.alpha_modes.contains(&self.config.alpha_mode) || !caps.present_modes.contains(&wgpu::PresentMode::Fifo) {return false;}
-        let context=RenderContext::new(width,height,scale,scale);
-        let pad=physical(crate::geometry::SHADOW_PAD as u32,scale);
-        let Some(w)=context.buffer.0.checked_add(pad.saturating_mul(2)) else {return false;};
-        let canvas_height=canvas_height.map(|h|h.max(height));
-        let backing=RenderContext::new(width,canvas_height.unwrap_or(height),scale,scale);
-        let Some(h)=backing.buffer.1.checked_add(pad.saturating_mul(2)) else {return false;};
-        let limit=self.device.limits().max_texture_dimension_2d;
-        if w>limit || h>limit {return false;}
-        // Reset all per-opening presentation; retain expensive font and GPU objects.
-        self.canvas_height=canvas_height;self.visual_height=canvas_height.map(|_|height as f32);
-        self.params=params;self.continuous=continuous;self.geometry_tween=None;
-        self.presentation=Presentation::default();
-        self.transition_pose=[1.0,1.0,1.0,0.0];
-        self.context=context;self.panel_px=context.buffer;self.pad_px=pad;self.render_scale=scale;
-        self.config.width=w;self.config.height=h;
-        self.destination=None;
-        self.row_shape_key=None;self.hint_shape_key=None;self.input_shape_key=None;
-        self.chip_shape_key=None;self.ghost_shape_key=None;self.answer_shape_key=None;self.expr_shape_key=None;
-        self.icon_names_key=None;
-        self.icon_bases.clear();self.icon_rows.clear();self.icon_glyphs.clear();
-        self.own_icon_tiles=[[0;4];2];
-        self.glyphs_dirty=true;
-        self.text_buffer.set_size(Some(width as f32),Some(height as f32));
-        self.ghost_buffer.set_size(Some(width as f32),Some(height as f32));
-        self.icon_anchor.set_size(Some(width as f32),Some(height as f32));
-        self.chip_buffer.set_size(Some(width as f32),Some(height as f32));
-        self.chip_width=0.0;
-        self.mode_pos=0.0;self.mode_stretch=0.0;self.mode_merging=false;self.mode_hover=None;
-        self.scope_icon_blend=mode_selector::ScopeIconBlend::default();
-        self.chip_text_left=CHIP_LEFT*scale;self.input_left=CHIP_LEFT*scale;
-        self.input_scroll=0.0;self.query_line_w=0.0;self.caret_offset=-0.9;
-        self.inline_hint_key=None;
-        self.inline_hint_calculator=false;
-        self.copy_hover=0.0;self.hover_top=0.0;self.scrollbar_hover=false;
-        self.rebuild_panel_curve();self.rebuild_mode_glyphs();self.write_uniforms();
+    pub fn reattach_surface(
+        &mut self,
+        display_ptr: *mut c_void,
+        surface_ptr: *mut c_void,
+        width: u32,
+        height: u32,
+        scale: f32,
+        params: GlassParams,
+        continuous: bool,
+        canvas_height: Option<u32>,
+    ) -> bool {
+        if self.surface.is_some() || !scale.is_finite() || scale <= 0.0 || width == 0 || height == 0
         {
-            let _swap=crate::perf::span(crate::perf::Stage::Swapchain);
-            let scope=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            surface.configure(&self.device,&self.config);
-            if let Some(error)=pollster::block_on(scope.pop()){
+            return false;
+        }
+        let Ok(surface) = Self::create_surface(&self.instance, display_ptr, surface_ptr) else {
+            return false;
+        };
+        let caps = surface.get_capabilities(&self.adapter);
+        if !caps.formats.contains(&self.config.format)
+            || !caps.alpha_modes.contains(&self.config.alpha_mode)
+            || !caps.present_modes.contains(&wgpu::PresentMode::Fifo)
+        {
+            return false;
+        }
+        let context = RenderContext::new(width, height, scale, scale);
+        let pad = physical(crate::geometry::SHADOW_PAD as u32, scale);
+        let Some(w) = context.buffer.0.checked_add(pad.saturating_mul(2)) else {
+            return false;
+        };
+        let canvas_height = canvas_height.map(|h| h.max(height));
+        let backing = RenderContext::new(width, canvas_height.unwrap_or(height), scale, scale);
+        let Some(h) = backing.buffer.1.checked_add(pad.saturating_mul(2)) else {
+            return false;
+        };
+        let limit = self.device.limits().max_texture_dimension_2d;
+        if w > limit || h > limit {
+            return false;
+        }
+        // Reset all per-opening presentation; retain expensive font and GPU objects.
+        self.canvas_height = canvas_height;
+        self.visual_height = canvas_height.map(|_| height as f32);
+        self.params = params;
+        self.continuous = continuous;
+        self.geometry_tween = None;
+        self.presentation = Presentation::default();
+        self.transition_pose = [1.0, 1.0, 1.0, 0.0];
+        self.context = context;
+        self.panel_px = context.buffer;
+        self.pad_px = pad;
+        self.render_scale = scale;
+        self.config.width = w;
+        self.config.height = h;
+        self.destination = None;
+        self.row_shape_key = None;
+        self.hint_shape_key = None;
+        self.input_shape_key = None;
+        self.chip_shape_key = None;
+        self.ghost_shape_key = None;
+        self.answer_shape_key = None;
+        self.expr_shape_key = None;
+        self.icon_names_key = None;
+        self.icon_bases.clear();
+        self.icon_rows.clear();
+        self.icon_glyphs.clear();
+        self.own_icon_tiles = [[0; 4]; 2];
+        self.glyphs_dirty = true;
+        self.text_buffer
+            .set_size(Some(width as f32), Some(height as f32));
+        self.ghost_buffer
+            .set_size(Some(width as f32), Some(height as f32));
+        self.icon_anchor
+            .set_size(Some(width as f32), Some(height as f32));
+        self.chip_buffer
+            .set_size(Some(width as f32), Some(height as f32));
+        self.chip_width = 0.0;
+        self.mode_pos = 0.0;
+        self.mode_stretch = 0.0;
+        self.mode_merging = false;
+        self.mode_hover = None;
+        self.scope_icon_blend = mode_selector::ScopeIconBlend::default();
+        self.chip_text_left = CHIP_LEFT * scale;
+        self.input_left = CHIP_LEFT * scale;
+        self.input_scroll = 0.0;
+        self.query_line_w = 0.0;
+        self.caret_offset = -0.9;
+        self.inline_hint_key = None;
+        self.inline_hint_calculator = false;
+        self.copy_hover = 0.0;
+        self.hover_top = 0.0;
+        self.scrollbar_hover = false;
+        self.rebuild_panel_curve();
+        self.rebuild_mode_glyphs();
+        self.write_uniforms();
+        {
+            let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            surface.configure(&self.device, &self.config);
+            if let Some(error) = pollster::block_on(scope.pop()) {
                 eprintln!("[gpu-lifetime] reattach validation: {error}");
                 return false;
             }
         }
-        self.surface=Some(surface);
+        self.surface = Some(surface);
         true
     }
 
-    pub fn collect_gpu_profile(&mut self){if let Some(p)=self.gpu_profile.as_mut(){p.collect(&self.device);}}
+    pub fn collect_gpu_profile(&mut self) {
+        if let Some(p) = self.gpu_profile.as_mut() {
+            p.collect(&self.device);
+        }
+    }
 
     pub(crate) fn render(&mut self) -> RenderOutcome {
         self.collect_gpu_profile();
-        let acquire=crate::perf::span(crate::perf::Stage::Acquire);
-        let Some(surface)=self.surface.as_ref() else {return RenderOutcome::SurfaceInvalid;};
+        let acquire = crate::perf::span(crate::perf::Stage::Acquire);
+        let Some(surface) = self.surface.as_ref() else {
+            return RenderOutcome::SurfaceInvalid;
+        };
         // wgpu 30 may report validation via an error scope, or panic before
         // locating a configured device. Recover only the observed acquisition
         // panic; unrelated panics retain their original diagnostics.
-        let acquired=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
-            let scope=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let frame=surface.get_current_texture();
-            let error=pollster::block_on(scope.pop());
-            (frame,error)
+        let acquired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let frame = surface.get_current_texture();
+            let error = pollster::block_on(scope.pop());
+            (frame, error)
         }));
-        let (frame,error)=match acquired {
-            Ok(value)=>value,
-            Err(payload)=>{
-                let message=payload.downcast_ref::<String>().map(String::as_str)
-                    .or_else(||payload.downcast_ref::<&str>().copied()).unwrap_or("");
-                if !message.contains("Surface is not configured for presentation") {std::panic::resume_unwind(payload);}
+        let (frame, error) = match acquired {
+            Ok(value) => value,
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("");
+                if !message.contains("Surface is not configured for presentation") {
+                    std::panic::resume_unwind(payload);
+                }
                 eprintln!("[gpu-lifetime] unconfigured surface during acquisition");
                 return RenderOutcome::SurfaceInvalid;
             }
         };
-        if let Some(error)=error{
+        if let Some(error) = error {
             eprintln!("[gpu-lifetime] surface acquisition validation: {error}");
             return RenderOutcome::SurfaceInvalid;
         }
@@ -1839,309 +2436,445 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated => {
-                let _swap=crate::perf::span(crate::perf::Stage::Swapchain);
-                let scope=self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
+                let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
                 surface.configure(&self.device, &self.config);
-                if let Some(error)=pollster::block_on(scope.pop()){
+                if let Some(error) = pollster::block_on(scope.pop()) {
                     eprintln!("[gpu-lifetime] surface reconfigure validation: {error}");
                     return RenderOutcome::SurfaceInvalid;
                 }
                 return RenderOutcome::Retry;
             }
-            wgpu::CurrentSurfaceTexture::Lost=>return RenderOutcome::SurfaceInvalid,
+            wgpu::CurrentSurfaceTexture::Lost => return RenderOutcome::SurfaceInvalid,
             _ => return RenderOutcome::Retry,
         };
 
         drop(acquire);
-        {let _uniforms=crate::perf::span(crate::perf::Stage::Uniforms);self.flush_uniforms();}
+        {
+            let _uniforms = crate::perf::span(crate::perf::Stage::Uniforms);
+            self.flush_uniforms();
+        }
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let source_view=self.root_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),self.transition_pose);
+        let source_view = self.root_effect.prepare(
+            &self.device,
+            self.config.format,
+            (self.config.width, self.config.height),
+            self.transition_pose,
+        );
 
-        let result_alpha=self.row_alpha(0);
-        let result_blur=if result_alpha>0.0 && result_alpha<1.0 {3.0*(1.0-result_alpha)}else{0.0};
-        let result_view=self.result_effect.prepare(&self.device,self.config.format,(self.config.width,self.config.height),[1.0,1.0,1.0,result_blur]);
-        let mut result_clip_bands=Vec::new();
-        let glyphs=crate::perf::span(crate::perf::Stage::Glyphs);
+        let result_alpha = self.row_alpha(0);
+        let result_blur = if result_alpha > 0.0 && result_alpha < 1.0 {
+            3.0 * (1.0 - result_alpha)
+        } else {
+            0.0
+        };
+        let result_view = self.result_effect.prepare(
+            &self.device,
+            self.config.format,
+            (self.config.width, self.config.height),
+            [1.0, 1.0, 1.0, result_blur],
+        );
+        let mut result_clip_bands = Vec::new();
+        let glyphs = crate::perf::span(crate::perf::Stage::Glyphs);
         // During blur, prepare both batches and the matching contour each frame.
         if self.glyphs_dirty || result_view.is_some() {
-        self.text_atlas.trim();
-        self.viewport.update(
-            &self.queue,
-            Resolution {
-                width: self.panel_px.0,
-                height: self.panel_px.1,
-            },
-        );
-        // Use the same embedded two-document SVG for the Clipboard scope and
-        // copy actions. Position it at the shader's existing calculator button
-        // center; keep the button background, hover and hit testing unchanged.
-        let copy_glyph = if self.has_answer && self.hide_bar_divider > 0.5 {
-            self.icon_id(icons::COPY_ICON).map(|base| {
-                let size = 22.425;
-                CustomGlyph {
-                    id: IconCache::compose(base, self.presentation.opacity*self.row_alpha(0)),
-                    left: self.context.logical.0 as f32 - 34.0 - size * 0.5,
-                    top: RESULTS_TOP + 28.5 - self.scroll_offset - size * 0.5,
-                    width: size, height: size, color: Some(Palette::color(self.params.palette.symbol,255)),
-                    snap_to_physical_pixel: true, metadata: 0,
-                }
-            })
-        } else { None };
-        let inline_hint=self.inline_hint_layout();
-        let calc_header_glyph=if inline_hint[2]>0.5 {
-            self.icon_id("filetype:calc").map(|base|{
-                let size=23.0;
-                CustomGlyph{id:IconCache::compose(base,self.presentation.opacity),
-                    left:self.context.logical.0 as f32-29.0-size*0.5,top:27.0-size*0.5,
-                    width:size,height:size,color:None,snap_to_physical_pixel:true,metadata:0}
-            })
-        }else{None};
-        let icon_cache = self.icon_cache.borrow();
-        // Results reach the lower outline. Only the curved corner portion
-        // needs additional raster clip bands; the rest is one rectangle.
-        // These particular legacy text anchors were tuned in physical pixels
-        // at scale 1.2. Preserve that approved layout, then scale proportionally.
-        // Use nominal scale, not the height-dependent rounded raster ratio:
-        // otherwise glyph cache sizes and baselines can change every animation frame.
-        let ctx=self.context;
-        let reference_px=|v:f32| LogicalPx::from_reference_raster(v).raster(ctx);
-        let scroll_shift = self.scroll_offset * self.render_scale;
-        let section=self.browse_separator();
-        let visible_h=self.visual_height.unwrap_or(ctx.logical.1 as f32);
-        let sx=self.panel_px.0 as f32/ctx.logical.0 as f32;
-        let sy=if self.visual_height.is_some(){self.render_scale}else{self.panel_px.1 as f32/ctx.logical.1 as f32};
-        let rim=self.params.outline_width.max(0.0)+0.25;
-        let clip_bottom=((visible_h-rim)*sy).floor().max(0.0).min(self.panel_px.1 as f32) as i32;
-        let clip_top = (((RESULTS_TOP-1.0)*self.render_scale).ceil() as i32).min(clip_bottom);
-        let clip_left = (12.0*self.render_scale).ceil() as i32;
-        let body_width=if self.mode_merging{
-            mode_selector::merge_shape(ctx.logical.0 as f32,1.0-self.mode_stretch)[0]
-        }else{ctx.logical.0 as f32};
-        let clip_right = ((body_width*sx).floor() as i32-clip_left).max(clip_left);
-        let clip_bands=if self.merge_content_alpha()<=0.0 {Vec::new()}else{
-            self.curve.bottom_clip_bands(body_width,visible_h,self.params.radius,
-                sx,sy,rim,[clip_left,clip_top,clip_right,clip_bottom])
-        };
-        let merge_input_right=self.mode_input_right(self.panel_px.0 as f32/self.render_scale);
-        let merge_alpha=self.merge_content_alpha();
-        let (mut header_areas,result_areas)={
-                    let row_top = reference_px(RESULTS_TOP + NAME_DY) - scroll_shift;
-                    let row_adv = ROW_H * self.render_scale; // physical per-row advance
-                    // Each visible row gets its own fractional baseline
-                    // correction. Do not round the row pitch (cumulative
-                    // drift) or change logical hit-test/scroll geometry.
-                    let aligned_top = |i:usize| {
-                        let gap=row_gap_before(i,section)*self.render_scale;
-                        let y=row_top+i as f32*row_adv+gap;
-                        row_top+gap+(y.round()-y)
-                    };
-                    let title_right = (self.panel_px.0 as f32 - 92.0 * self.render_scale) as i32;
-                    // Input scroll + clip: the query text shifts left by
-                    // `input_scroll` when long and is clipped to the input area
-                    // (between the chip and the mode buttons) so it never runs
-                    // under the buttons. The caret follows via `caret_base_x`.
-                    let q_left = self.input_left - self.input_scroll * self.render_scale;
-                    let q_bounds_left = self.input_left as i32;
-                    let input_right = (merge_input_right*self.render_scale) as i32;
-                    // Calculator answer/expression clip: stop before the copy
-                    // button on the card's right so big numbers don't overlap it,
-                    // and at the card's bottom edge so a low-sitting answer can't
-                    // poke out under the plate.
-                    let calc_right = (self.panel_px.0 as i32 - reference_px(64.0).round() as i32).min(clip_right);
-                    let calc_bottom =
-                        (((RESULTS_TOP + 55.5 + self.calc_grow) * self.render_scale) as i32).min(clip_bottom);
-                    // The answer sits below the (possibly wrapped) expression line.
-                    let calc_answer_top = RESULTS_TOP
-                        + 40.0
-                        + (self.expr_lines.saturating_sub(1)) as f32 * (CALC_EXPR_FONT + 3.0);
-                    // Spawn fade: scale every text alpha by the open-flourish
-                    // opacity (1.0 = solid). Colored icons fade via `compose`.
-                    let cf = self.presentation.opacity.clamp(0.0, 1.0);
-                    let fade = |c: TextColor| {
-                        TextColor::rgba(c.r(), c.g(), c.b(), (c.a() as f32 * cf) as u8)
-                    };
-                    let palette=self.params.palette;
-                    let mut areas = GlyphBatch::new();
-                    let mut result_areas = GlyphBatch::new();
-                        // Single clean search glyph layer.
-                    areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.text_buffer,
-                            left: q_left,
-                            top: reference_px(TEXT_TOP),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: q_bounds_left,
-                                top: 0,
-                                right: input_right,
-                                bottom: self.panel_px.1 as i32,
-                            },
-                            default_color: fade(self.text_color),
-                        }));
-                        // Inline `in:<dir>` completion, dim, right after the query.
-                    if inline_hint[1]>0.0 && self.ghost_shape_key.as_deref().is_some_and(|s|!s.is_empty()) {
-                    areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.ghost_buffer,
-                            left: q_left + self.query_line_w * self.render_scale,
-                            top: reference_px(TEXT_TOP),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: q_bounds_left,
-                                top: 0,
-                                right: input_right,
-                                bottom: self.panel_px.1 as i32,
-                            },
-                            default_color: fade(Palette::color(palette.foreground,255)),
-                        }));
+            self.text_atlas.trim();
+            self.viewport.update(
+                &self.queue,
+                Resolution {
+                    width: self.panel_px.0,
+                    height: self.panel_px.1,
+                },
+            );
+            // Use the same embedded two-document SVG for the Clipboard scope and
+            // copy actions. Position it at the shader's existing calculator button
+            // center; keep the button background, hover and hit testing unchanged.
+            let copy_glyph = if self.has_answer && self.hide_bar_divider > 0.5 {
+                self.icon_id(icons::COPY_ICON).map(|base| {
+                    let size = 22.425;
+                    CustomGlyph {
+                        id: IconCache::compose(base, self.presentation.opacity * self.row_alpha(0)),
+                        left: self.context.logical.0 as f32 - 34.0 - size * 0.5,
+                        top: RESULTS_TOP + 28.5 - self.scroll_offset - size * 0.5,
+                        width: size,
+                        height: size,
+                        color: Some(Palette::color(self.params.palette.symbol, 255)),
+                        snap_to_physical_pixel: true,
+                        metadata: 0,
                     }
-                    if inline_hint[1]>0.0 && self.inline_hint_key.is_some() {
-                        areas.push(GlyphCommand::Text(TextLayer{
-                            buffer:&self.inline_hint_buffer,
-                            left:((inline_hint[0]+inline_hint[3])*self.render_scale).round(),
-                            top:(TEXT_TOP*self.render_scale).round(),
-                            scale:self.render_scale,
-                            bounds:TextBounds{left:0,top:0,right:input_right,bottom:(BAR_H*self.render_scale) as i32},
-                            default_color:fade(Palette::color(if self.inline_hint_calculator {palette.foreground}else{palette.secondary},if self.inline_hint_calculator {255}else{165})),
-                        }));
+                })
+            } else {
+                None
+            };
+            let inline_hint = self.inline_hint_layout();
+            let calc_header_glyph = if inline_hint[2] > 0.5 {
+                self.icon_id("filetype:calc").map(|base| {
+                    let size = 23.0;
+                    CustomGlyph {
+                        id: IconCache::compose(base, self.presentation.opacity),
+                        left: self.context.logical.0 as f32 - 29.0 - size * 0.5,
+                        top: 27.0 - size * 0.5,
+                        width: size,
+                        height: size,
+                        color: None,
+                        snap_to_physical_pixel: true,
+                        metadata: 0,
                     }
-                    if let Some(ref glyph)=calc_header_glyph {
-                        areas.push(GlyphCommand::Icon(IconLayer{
-                            buffer:&self.icon_anchor,left:0.0,top:0.0,scale:self.render_scale,
-                            bounds:TextBounds{left:0,top:0,right:self.panel_px.0 as i32,bottom:(BAR_H*self.render_scale) as i32},
-                            default_color:fade(TextColor::rgba(255,255,255,255)),
-                            glyphs:std::slice::from_ref(glyph),
-                        }));
-                    }
-                        // Mode chip label (centered). Rendered twice with a small
-                        // horizontal offset to fake a heavier weight (only Inter-Bold
-                        // is bundled).
+                })
+            } else {
+                None
+            };
+            let icon_cache = self.icon_cache.borrow();
+            // Results reach the lower outline. Only the curved corner portion
+            // needs additional raster clip bands; the rest is one rectangle.
+            // These particular legacy text anchors were tuned in physical pixels
+            // at scale 1.2. Preserve that approved layout, then scale proportionally.
+            // Use nominal scale, not the height-dependent rounded raster ratio:
+            // otherwise glyph cache sizes and baselines can change every animation frame.
+            let ctx = self.context;
+            let reference_px = |v: f32| LogicalPx::from_reference_raster(v).raster(ctx);
+            let scroll_shift = self.scroll_offset * self.render_scale;
+            let section = self.browse_separator();
+            let visible_h = self.visual_height.unwrap_or(ctx.logical.1 as f32);
+            let sx = self.panel_px.0 as f32 / ctx.logical.0 as f32;
+            let sy = if self.visual_height.is_some() {
+                self.render_scale
+            } else {
+                self.panel_px.1 as f32 / ctx.logical.1 as f32
+            };
+            let rim = self.params.outline_width.max(0.0) + 0.25;
+            let clip_bottom = ((visible_h - rim) * sy)
+                .floor()
+                .max(0.0)
+                .min(self.panel_px.1 as f32) as i32;
+            let clip_top =
+                (((RESULTS_TOP - 1.0) * self.render_scale).ceil() as i32).min(clip_bottom);
+            let clip_left = (12.0 * self.render_scale).ceil() as i32;
+            let body_width = if self.mode_merging {
+                mode_selector::merge_shape(ctx.logical.0 as f32, 1.0 - self.mode_stretch)[0]
+            } else {
+                ctx.logical.0 as f32
+            };
+            let clip_right = ((body_width * sx).floor() as i32 - clip_left).max(clip_left);
+            let clip_bands = if self.merge_content_alpha() <= 0.0 {
+                Vec::new()
+            } else {
+                self.curve.bottom_clip_bands(
+                    body_width,
+                    visible_h,
+                    self.params.radius,
+                    sx,
+                    sy,
+                    rim,
+                    [clip_left, clip_top, clip_right, clip_bottom],
+                )
+            };
+            let merge_input_right =
+                self.mode_input_right(self.panel_px.0 as f32 / self.render_scale);
+            let merge_alpha = self.merge_content_alpha();
+            let (mut header_areas, result_areas) = {
+                let row_top = reference_px(RESULTS_TOP + NAME_DY) - scroll_shift;
+                let row_adv = ROW_H * self.render_scale; // physical per-row advance
+                // Each visible row gets its own fractional baseline
+                // correction. Do not round the row pitch (cumulative
+                // drift) or change logical hit-test/scroll geometry.
+                let aligned_top = |i: usize| {
+                    let gap = row_gap_before(i, section) * self.render_scale;
+                    let y = row_top + i as f32 * row_adv + gap;
+                    row_top + gap + (y.round() - y)
+                };
+                let title_right = (self.panel_px.0 as f32 - 92.0 * self.render_scale) as i32;
+                // Input scroll + clip: the query text shifts left by
+                // `input_scroll` when long and is clipped to the input area
+                // (between the chip and the mode buttons) so it never runs
+                // under the buttons. The caret follows via `caret_base_x`.
+                let q_left = self.input_left - self.input_scroll * self.render_scale;
+                let q_bounds_left = self.input_left as i32;
+                let input_right = (merge_input_right * self.render_scale) as i32;
+                // Calculator answer/expression clip: stop before the copy
+                // button on the card's right so big numbers don't overlap it,
+                // and at the card's bottom edge so a low-sitting answer can't
+                // poke out under the plate.
+                let calc_right =
+                    (self.panel_px.0 as i32 - reference_px(64.0).round() as i32).min(clip_right);
+                let calc_bottom = (((RESULTS_TOP + 55.5 + self.calc_grow) * self.render_scale)
+                    as i32)
+                    .min(clip_bottom);
+                // The answer sits below the (possibly wrapped) expression line.
+                let calc_answer_top = RESULTS_TOP
+                    + 40.0
+                    + (self.expr_lines.saturating_sub(1)) as f32 * (CALC_EXPR_FONT + 3.0);
+                // Spawn fade: scale every text alpha by the open-flourish
+                // opacity (1.0 = solid). Colored icons fade via `compose`.
+                let cf = self.presentation.opacity.clamp(0.0, 1.0);
+                let fade =
+                    |c: TextColor| TextColor::rgba(c.r(), c.g(), c.b(), (c.a() as f32 * cf) as u8);
+                let palette = self.params.palette;
+                let mut areas = GlyphBatch::new();
+                let mut result_areas = GlyphBatch::new();
+                // Single clean search glyph layer.
+                areas.push(GlyphCommand::Text(TextLayer {
+                    buffer: &self.text_buffer,
+                    left: q_left,
+                    top: reference_px(TEXT_TOP),
+                    scale: self.render_scale,
+                    bounds: TextBounds {
+                        left: q_bounds_left,
+                        top: 0,
+                        right: input_right,
+                        bottom: self.panel_px.1 as i32,
+                    },
+                    default_color: fade(self.text_color),
+                }));
+                // Inline `in:<dir>` completion, dim, right after the query.
+                if inline_hint[1] > 0.0
+                    && self
+                        .ghost_shape_key
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty())
+                {
                     areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.chip_buffer,
-                            left: self.chip_text_left + reference_px(0.7),
-                            top: reference_px(CHIP_TOP),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: 0,
-                                top: 0,
-                                right: self.panel_px.0 as i32,
-                                bottom: self.panel_px.1 as i32,
-                            },
-                            default_color: fade(Palette::color(palette.foreground,255)),
-                        }));
-                    areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.chip_buffer,
-                            left: self.chip_text_left,
-                            top: reference_px(CHIP_TOP),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: 0,
-                                top: 0,
-                                right: self.panel_px.0 as i32,
-                                bottom: self.panel_px.1 as i32,
-                            },
-                            default_color: fade(Palette::color(palette.foreground,255)),
-                        }));
-                        // Selected row's "↵ open": brightens (140→225) and slides up
-                        // to 2px right as the selection lift ramps in.
-                    result_areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.sel_hint_buffer,
-                            left: ((-25.0 + 2.0 * self.sel_grow) * self.render_scale).round(),
-                            top: aligned_top(self.selected),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: clip_left,
-                                top: clip_top,
-                                right: clip_right,
-                                bottom: clip_bottom,
-                            },
-                            default_color: Palette::color(
-                                palette.on_accent,
-                                ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
-                                    * (reveal_alpha(self.reveal_t,self.selected)*merge_alpha))
-                                    as u8,
-                            ),
-                        }));
-                    areas.push(GlyphCommand::Icon(IconLayer {
-                        buffer:&self.icon_anchor,left:0.0,top:0.0,scale:self.render_scale,
-                        bounds:TextBounds{left:0,top:0,right:self.panel_px.0 as i32,bottom:self.panel_px.1 as i32},
-                        default_color:fade(TextColor::rgba(255,255,255,255)),glyphs:&self.mode_glyphs,
+                        buffer: &self.ghost_buffer,
+                        left: q_left + self.query_line_w * self.render_scale,
+                        top: reference_px(TEXT_TOP),
+                        scale: self.render_scale,
+                        bounds: TextBounds {
+                            left: q_bounds_left,
+                            top: 0,
+                            right: input_right,
+                            bottom: self.panel_px.1 as i32,
+                        },
+                        default_color: fade(Palette::color(palette.foreground, 255)),
                     }));
-                        // Small "expr =" line above the answer (empty otherwise).
-                    result_areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.calc_expr_buffer,
-                            left: reference_px(CALC_LEFT),
-                            top: reference_px(RESULTS_TOP + 22.0),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: 0,
-                                top: clip_top,
-                                right: calc_right,
-                                bottom: calc_bottom,
+                }
+                if inline_hint[1] > 0.0 && self.inline_hint_key.is_some() {
+                    areas.push(GlyphCommand::Text(TextLayer {
+                        buffer: &self.inline_hint_buffer,
+                        left: ((inline_hint[0] + inline_hint[3]) * self.render_scale).round(),
+                        top: (TEXT_TOP * self.render_scale).round(),
+                        scale: self.render_scale,
+                        bounds: TextBounds {
+                            left: 0,
+                            top: 0,
+                            right: input_right,
+                            bottom: (BAR_H * self.render_scale) as i32,
+                        },
+                        default_color: fade(Palette::color(
+                            if self.inline_hint_calculator {
+                                palette.foreground
+                            } else {
+                                palette.secondary
                             },
-                            default_color: fade(Palette::color(palette.secondary,(225.0*result_alpha) as u8)),
-                        }));
-                        // Big calculator answer over the first row (empty otherwise).
-                    result_areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.answer_buffer,
-                            left: reference_px(CALC_LEFT),
-                            top: reference_px(calc_answer_top),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: 0,
-                                top: clip_top,
-                                right: calc_right,
-                                bottom: calc_bottom,
+                            if self.inline_hint_calculator {
+                                255
+                            } else {
+                                165
                             },
-                            default_color: fade(Palette::color(palette.foreground,(255.0*result_alpha) as u8)),
-                        }));
-                        // Copy glyph is part of the existing glyph batch.
-                    if let Some(ref glyph) = copy_glyph {
-                        result_areas.push(GlyphCommand::Icon(IconLayer {
-                            buffer: &self.icon_anchor,
-                            left: 0.0, top: 0.0,
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: clip_left, top: clip_top,
-                                right: clip_right, bottom: clip_bottom,
-                            },
-                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            glyphs: std::slice::from_ref(glyph),
-                        }));
-                    }
-                        // Row icons (custom glyphs), anchored at (0,0) so the glyph
-                        // positions set in set_results() are absolute; top-clipped.
+                        )),
+                    }));
+                }
+                if let Some(ref glyph) = calc_header_glyph {
+                    areas.push(GlyphCommand::Icon(IconLayer {
+                        buffer: &self.icon_anchor,
+                        left: 0.0,
+                        top: 0.0,
+                        scale: self.render_scale,
+                        bounds: TextBounds {
+                            left: 0,
+                            top: 0,
+                            right: self.panel_px.0 as i32,
+                            bottom: (BAR_H * self.render_scale) as i32,
+                        },
+                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                        glyphs: std::slice::from_ref(glyph),
+                    }));
+                }
+                // Mode chip label (centered). Rendered twice with a small
+                // horizontal offset to fake a heavier weight (only Inter-Bold
+                // is bundled).
+                areas.push(GlyphCommand::Text(TextLayer {
+                    buffer: &self.chip_buffer,
+                    left: self.chip_text_left + reference_px(0.7),
+                    top: reference_px(CHIP_TOP),
+                    scale: self.render_scale,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: self.panel_px.0 as i32,
+                        bottom: self.panel_px.1 as i32,
+                    },
+                    default_color: fade(Palette::color(palette.foreground, 255)),
+                }));
+                areas.push(GlyphCommand::Text(TextLayer {
+                    buffer: &self.chip_buffer,
+                    left: self.chip_text_left,
+                    top: reference_px(CHIP_TOP),
+                    scale: self.render_scale,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: self.panel_px.0 as i32,
+                        bottom: self.panel_px.1 as i32,
+                    },
+                    default_color: fade(Palette::color(palette.foreground, 255)),
+                }));
+                // Selected row's "↵ open": brightens (140→225) and slides up
+                // to 2px right as the selection lift ramps in.
+                result_areas.push(GlyphCommand::Text(TextLayer {
+                    buffer: &self.sel_hint_buffer,
+                    left: ((-25.0 + 2.0 * self.sel_grow) * self.render_scale).round(),
+                    top: aligned_top(self.selected),
+                    scale: self.render_scale,
+                    bounds: TextBounds {
+                        left: clip_left,
+                        top: clip_top,
+                        right: clip_right,
+                        bottom: clip_bottom,
+                    },
+                    default_color: Palette::color(
+                        palette.on_accent,
+                        ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
+                            * (reveal_alpha(self.reveal_t, self.selected) * merge_alpha))
+                            as u8,
+                    ),
+                }));
+                areas.push(GlyphCommand::Icon(IconLayer {
+                    buffer: &self.icon_anchor,
+                    left: 0.0,
+                    top: 0.0,
+                    scale: self.render_scale,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: self.panel_px.0 as i32,
+                        bottom: self.panel_px.1 as i32,
+                    },
+                    default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                    glyphs: &self.mode_glyphs,
+                }));
+                // Small "expr =" line above the answer (empty otherwise).
+                result_areas.push(GlyphCommand::Text(TextLayer {
+                    buffer: &self.calc_expr_buffer,
+                    left: reference_px(CALC_LEFT),
+                    top: reference_px(RESULTS_TOP + 22.0),
+                    scale: self.render_scale,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: clip_top,
+                        right: calc_right,
+                        bottom: calc_bottom,
+                    },
+                    default_color: fade(Palette::color(
+                        palette.secondary,
+                        (225.0 * result_alpha) as u8,
+                    )),
+                }));
+                // Big calculator answer over the first row (empty otherwise).
+                result_areas.push(GlyphCommand::Text(TextLayer {
+                    buffer: &self.answer_buffer,
+                    left: reference_px(CALC_LEFT),
+                    top: reference_px(calc_answer_top),
+                    scale: self.render_scale,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: clip_top,
+                        right: calc_right,
+                        bottom: calc_bottom,
+                    },
+                    default_color: fade(Palette::color(
+                        palette.foreground,
+                        (255.0 * result_alpha) as u8,
+                    )),
+                }));
+                // Copy glyph is part of the existing glyph batch.
+                if let Some(ref glyph) = copy_glyph {
                     result_areas.push(GlyphCommand::Icon(IconLayer {
-                            buffer: &self.icon_anchor,
-                            left: 0.0,
-                            top: 0.0,
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: clip_left,
-                                top: clip_top,
-                                right: clip_right,
-                                bottom: clip_bottom,
-                            },
-                            default_color: fade(TextColor::rgba(255, 255, 255, 255)),
-                            glyphs: &self.icon_glyphs,
-                        }));
+                        buffer: &self.icon_anchor,
+                        left: 0.0,
+                        top: 0.0,
+                        scale: self.render_scale,
+                        bounds: TextBounds {
+                            left: clip_left,
+                            top: clip_top,
+                            right: clip_right,
+                            bottom: clip_bottom,
+                        },
+                        default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                        glyphs: std::slice::from_ref(glyph),
+                    }));
+                }
+                // Row icons (custom glyphs), anchored at (0,0) so the glyph
+                // positions set in set_results() are absolute; top-clipped.
+                result_areas.push(GlyphCommand::Icon(IconLayer {
+                    buffer: &self.icon_anchor,
+                    left: 0.0,
+                    top: 0.0,
+                    scale: self.render_scale,
+                    bounds: TextBounds {
+                        left: clip_left,
+                        top: clip_top,
+                        right: clip_right,
+                        bottom: clip_bottom,
+                    },
+                    default_color: fade(TextColor::rgba(255, 255, 255, 255)),
+                    glyphs: &self.icon_glyphs,
+                }));
 
-                    // Per-row title + hint areas, each faded by its own reveal
-                    // alpha so the list appears one row at a time. (Icons fade
-                    // via their glyph id; tiles + selection fade in the shader.)
-                    for i in 0..self.n_rows {
-                        let a = reveal_alpha(self.reveal_t,i)*merge_alpha;
-                        let band_start=RESULTS_TOP*self.render_scale-scroll_shift+i as f32*row_adv+row_gap_before(i,section)*self.render_scale;
-                        let band_bot=((band_start+row_adv).ceil() as i32).min(clip_bottom);
-                        let top=(band_start.floor() as i32).max(clip_top);
-                        let detailed=self.row_shape_key.as_ref().and_then(|key|key.4.get(i))
-                            .is_some_and(|s|!s.is_empty()) && self.row_count>0.0;
-                        if top >= band_bot { continue; }
+                // Per-row title + hint areas, each faded by its own reveal
+                // alpha so the list appears one row at a time. (Icons fade
+                // via their glyph id; tiles + selection fade in the shader.)
+                for i in 0..self.n_rows {
+                    let a = reveal_alpha(self.reveal_t, i) * merge_alpha;
+                    let band_start = RESULTS_TOP * self.render_scale - scroll_shift
+                        + i as f32 * row_adv
+                        + row_gap_before(i, section) * self.render_scale;
+                    let band_bot = ((band_start + row_adv).ceil() as i32).min(clip_bottom);
+                    let top = (band_start.floor() as i32).max(clip_top);
+                    let detailed = self
+                        .row_shape_key
+                        .as_ref()
+                        .and_then(|key| key.4.get(i))
+                        .is_some_and(|s| !s.is_empty())
+                        && self.row_count > 0.0;
+                    if top >= band_bot {
+                        continue;
+                    }
                     result_areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.results_buffer,
+                        buffer: &self.results_buffer,
+                        left: reference_px(self.results_left).round(),
+                        top: aligned_top(i)
+                            - if detailed {
+                                (7.5 * self.render_scale).round()
+                            } else {
+                                0.0
+                            },
+                        scale: self.render_scale,
+                        bounds: TextBounds {
+                            left: clip_left,
+                            top,
+                            right: title_right.min(clip_right).max(clip_left),
+                            bottom: band_bot,
+                        },
+                        default_color: Palette::color(
+                            if i == self.selected
+                                && self.row_count > 0.0
+                                && !(self.has_answer && i == 0)
+                            {
+                                palette.on_accent
+                            } else {
+                                palette.foreground
+                            },
+                            (255.0 * a) as u8,
+                        ),
+                    }));
+                    if detailed {
+                        result_areas.push(GlyphCommand::Text(TextLayer {
+                            buffer: &self.subs_buffer,
                             left: reference_px(self.results_left).round(),
-                            top: aligned_top(i)-if detailed {(7.5*self.render_scale).round()}else{0.0},
+                            top: aligned_top(i) + (9.0 * self.render_scale).round(),
                             scale: self.render_scale,
                             bounds: TextBounds {
                                 left: clip_left,
@@ -2149,50 +2882,93 @@ impl Renderer {
                                 right: title_right.min(clip_right).max(clip_left),
                                 bottom: band_bot,
                             },
-                            default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.foreground},(255.0*a) as u8),
-                        }));
-                    if detailed {
-                        result_areas.push(GlyphCommand::Text(TextLayer {
-                            buffer:&self.subs_buffer,
-                            left:reference_px(self.results_left).round(),
-                            top:aligned_top(i)+(9.0*self.render_scale).round(),
-                            scale:self.render_scale,
-                            bounds:TextBounds{left:clip_left,top,right:title_right.min(clip_right).max(clip_left),bottom:band_bot},
-                            default_color:Palette::color(
-                                if i==self.selected {palette.on_accent}else{palette.secondary},
-                                ((if i==self.selected {180.0}else{220.0})*a) as u8),
+                            default_color: Palette::color(
+                                if i == self.selected {
+                                    palette.on_accent
+                                } else {
+                                    palette.secondary
+                                },
+                                ((if i == self.selected { 180.0 } else { 220.0 }) * a) as u8,
+                            ),
                         }));
                     }
                     result_areas.push(GlyphCommand::Text(TextLayer {
-                            buffer: &self.hint_buffer,
-                            left: (-25.0 * self.render_scale).round(),
-                            top: aligned_top(i),
-                            scale: self.render_scale,
-                            bounds: TextBounds {
-                                left: clip_left,
-                                top,
-                                right: clip_right,
-                                bottom: band_bot,
+                        buffer: &self.hint_buffer,
+                        left: (-25.0 * self.render_scale).round(),
+                        top: aligned_top(i),
+                        scale: self.render_scale,
+                        bounds: TextBounds {
+                            left: clip_left,
+                            top,
+                            right: clip_right,
+                            bottom: band_bot,
+                        },
+                        default_color: Palette::color(
+                            if i == self.selected
+                                && self.row_count > 0.0
+                                && !(self.has_answer && i == 0)
+                            {
+                                palette.on_accent
+                            } else {
+                                palette.secondary
                             },
-                            default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.secondary},(185.0*a) as u8),
-                        }));
-                    }
-                    (areas.into_areas(),result_areas.into_areas_with_result_clip(clip_top,&clip_bands))
-        };
-        if result_view.is_some(){
-            self.result_renderer.prepare_with_custom(&self.device,&self.queue,&mut self.font_system,&mut self.text_atlas,&self.viewport,result_areas,&mut self.swash_cache,|req|icon_cache.rasterize(req)).expect("result text prepare failed");
-            result_clip_bands=clip_bands;
-        }else{
-            header_areas.extend(result_areas);
-        }
-        self.text_renderer.prepare_with_custom(&self.device,&self.queue,&mut self.font_system,&mut self.text_atlas,&self.viewport,header_areas,&mut self.swash_cache,|req|icon_cache.rasterize(req)).expect("text prepare failed");
-        self.glyphs_dirty=false;
+                            (185.0 * a) as u8,
+                        ),
+                    }));
+                }
+                (
+                    areas.into_areas(),
+                    result_areas.into_areas_with_result_clip(clip_top, &clip_bands),
+                )
+            };
+            if result_view.is_some() {
+                self.result_renderer
+                    .prepare_with_custom(
+                        &self.device,
+                        &self.queue,
+                        &mut self.font_system,
+                        &mut self.text_atlas,
+                        &self.viewport,
+                        result_areas,
+                        &mut self.swash_cache,
+                        |req| icon_cache.rasterize(req),
+                    )
+                    .expect("result text prepare failed");
+                result_clip_bands = clip_bands;
+            } else {
+                header_areas.extend(result_areas);
+            }
+            self.text_renderer
+                .prepare_with_custom(
+                    &self.device,
+                    &self.queue,
+                    &mut self.font_system,
+                    &mut self.text_atlas,
+                    &self.viewport,
+                    header_areas,
+                    &mut self.swash_cache,
+                    |req| icon_cache.rasterize(req),
+                )
+                .expect("text prepare failed");
+            self.glyphs_dirty = false;
         }
         drop(glyphs);
-        let encode=crate::perf::span(crate::perf::Stage::Encode);
-        let symbol_context=self.context;
-        let [symbol_sx,symbol_sy]=symbol_context.raster_scale();
-        let draw_mode_symbols=self.mode_symbols.prepare(&self.queue,symbol_context.logical.0 as f32,symbol_context.logical.1 as f32,symbol_sx,symbol_sy,self.mode_stretch,self.mode_merging,self.mode_pos,self.mode_hover,self.params.palette.symbol,self.presentation.opacity);
+        let encode = crate::perf::span(crate::perf::Stage::Encode);
+        let symbol_context = self.context;
+        let [symbol_sx, symbol_sy] = symbol_context.raster_scale();
+        let draw_mode_symbols = self.mode_symbols.prepare(
+            &self.queue,
+            symbol_context.logical.0 as f32,
+            symbol_context.logical.1 as f32,
+            symbol_sx,
+            symbol_sy,
+            self.mode_stretch,
+            self.mode_merging,
+            self.mode_pos,
+            self.mode_hover,
+            self.params.palette.symbol,
+            self.presentation.opacity,
+        );
 
         let mut encoder = self
             .device
@@ -2200,19 +2976,34 @@ impl Renderer {
                 label: Some("glass encoder"),
             });
 
-        let gpu_slot=self.gpu_profile.as_mut().and_then(|p|p.begin(source_view.is_some()));
-        if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,0);}
+        let gpu_slot = self
+            .gpu_profile
+            .as_mut()
+            .and_then(|p| p.begin(source_view.is_some()));
+        if let (Some(p), Some(i)) = (&self.gpu_profile, gpu_slot) {
+            p.stamp(&mut encoder, i, 0);
+        }
         {
-            let mut pass = begin_color_pass(&mut encoder,source_view.as_ref().unwrap_or(&view),wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"glass pass");
+            let mut pass = begin_color_pass(
+                &mut encoder,
+                source_view.as_ref().unwrap_or(&view),
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                "glass pass",
+            );
             // The analytic launcher shader is still a single background command.
             // Keep glyphs batched above it in the same render pass.
             let placement = RasterPlacement::panel(self.panel_px, self.pad_px);
             for kind in LAUNCHER_PASSES {
                 match kind {
                     PassKind::Analytic => {
-                        if let Some(h)=self.visual_height {
-                            let bottom=scale::canvas_paint_height(h,self.render_scale,self.pad_px,self.config.height);
-                            pass.set_scissor_rect(0,0,self.config.width,bottom);
+                        if let Some(h) = self.visual_height {
+                            let bottom = scale::canvas_paint_height(
+                                h,
+                                self.render_scale,
+                                self.pad_px,
+                                self.config.height,
+                            );
+                            pass.set_scissor_rect(0, 0, self.config.width, bottom);
                         }
                         pass.set_pipeline(&self.pipeline);
                         pass.set_bind_group(0, &self.bind_group, &[]);
@@ -2223,33 +3014,84 @@ impl Renderer {
                         self.text_renderer
                             .render(&self.text_atlas, &self.viewport, &mut pass)
                             .expect("text render failed");
-                        if draw_mode_symbols{self.mode_symbols.draw(&mut pass);}
+                        if draw_mode_symbols {
+                            self.mode_symbols.draw(&mut pass);
+                        }
                     }
                 }
             }
         }
 
-        if let Some(result_view)=result_view.as_ref(){
+        if let Some(result_view) = result_view.as_ref() {
             {
-                let mut pass=begin_color_pass(&mut encoder,result_view,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),"result glyph isolation");
-                RasterPlacement::panel(self.panel_px,self.pad_px).apply(&mut pass);
-                self.result_renderer.render(&self.text_atlas,&self.viewport,&mut pass).expect("result text render failed");
+                let mut pass = begin_color_pass(
+                    &mut encoder,
+                    result_view,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    "result glyph isolation",
+                );
+                RasterPlacement::panel(self.panel_px, self.pad_px).apply(&mut pass);
+                self.result_renderer
+                    .render(&self.text_atlas, &self.viewport, &mut pass)
+                    .expect("result text render failed");
             }
-            self.result_effect.encode_overlay(&self.queue,&mut encoder,source_view.as_ref().unwrap_or(&view),result_blur,self.render_scale,(self.config.width,self.config.height),self.pad_px,&result_clip_bands);
+            self.result_effect.encode_overlay(
+                &self.queue,
+                &mut encoder,
+                source_view.as_ref().unwrap_or(&view),
+                result_blur,
+                self.render_scale,
+                (self.config.width, self.config.height),
+                self.pad_px,
+                &result_clip_bands,
+            );
         }
-        if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,1);}
+        if let (Some(p), Some(i)) = (&self.gpu_profile, gpu_slot) {
+            p.stamp(&mut encoder, i, 1);
+        }
         if source_view.is_some() {
-            if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){p.stamp(&mut encoder,i,2);}
-            let center_y=self.pad_px as f32+self.visual_height.map(|h|h*self.render_scale).unwrap_or(self.panel_px.1 as f32)*0.5;
-            let paint_bottom=self.visual_height.map(|h|scale::canvas_paint_height(h,self.render_scale,self.pad_px,self.config.height));
-            self.root_effect.encode(&self.queue,&mut encoder,&view,self.transition_pose,self.render_scale,[self.config.width as f32*0.5,center_y],(self.config.width,self.config.height),paint_bottom);
+            if let (Some(p), Some(i)) = (&self.gpu_profile, gpu_slot) {
+                p.stamp(&mut encoder, i, 2);
+            }
+            let center_y = self.pad_px as f32
+                + self
+                    .visual_height
+                    .map(|h| h * self.render_scale)
+                    .unwrap_or(self.panel_px.1 as f32)
+                    * 0.5;
+            let paint_bottom = self.visual_height.map(|h| {
+                scale::canvas_paint_height(h, self.render_scale, self.pad_px, self.config.height)
+            });
+            self.root_effect.encode(
+                &self.queue,
+                &mut encoder,
+                &view,
+                self.transition_pose,
+                self.render_scale,
+                [self.config.width as f32 * 0.5, center_y],
+                (self.config.width, self.config.height),
+                paint_bottom,
+            );
         }
-        if let (Some(p),Some(i))=(&self.gpu_profile,gpu_slot){if source_view.is_some(){p.stamp(&mut encoder,i,3);}p.resolve(&mut encoder,i);}
-        let commands=encoder.finish();
+        if let (Some(p), Some(i)) = (&self.gpu_profile, gpu_slot) {
+            if source_view.is_some() {
+                p.stamp(&mut encoder, i, 3);
+            }
+            p.resolve(&mut encoder, i);
+        }
+        let commands = encoder.finish();
         drop(encode);
-        {let _submit=crate::perf::span(crate::perf::Stage::Submit);self.queue.submit(Some(commands));}
-        if let (Some(p),Some(i))=(&mut self.gpu_profile,gpu_slot){p.submitted(i);}
-        {let _present=crate::perf::span(crate::perf::Stage::Present);self.queue.present(frame);}
+        {
+            let _submit = crate::perf::span(crate::perf::Stage::Submit);
+            self.queue.submit(Some(commands));
+        }
+        if let (Some(p), Some(i)) = (&mut self.gpu_profile, gpu_slot) {
+            p.submitted(i);
+        }
+        {
+            let _present = crate::perf::span(crate::perf::Stage::Present);
+            self.queue.present(frame);
+        }
         RenderOutcome::Presented
     }
 }

@@ -1,81 +1,220 @@
 //! Opt-in CPU wall-clock profiling. No per-frame terminal I/O.
-use std::{cell::RefCell,sync::OnceLock,time::{Instant,Duration}};
-const LIMIT:usize=2048;
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Stage {Configure,Resize,Refresh,Blur,Acquire,Uniforms,Glyphs,Encode,Submit,Present,Frame,Swapchain,Visual,PresentInterval,CallbackInterval,PresentGap,CallbackGap,SlowDispatch,SlowIpc,SlowConfig,SlowUsage,SlowClipboard}
-const STAGES:[Stage;22]=[Stage::Configure,Stage::Resize,Stage::Refresh,Stage::Blur,Stage::Acquire,Stage::Uniforms,Stage::Glyphs,Stage::Encode,Stage::Submit,Stage::Present,Stage::Frame,Stage::Swapchain,Stage::Visual,Stage::PresentInterval,Stage::CallbackInterval,Stage::PresentGap,Stage::CallbackGap,Stage::SlowDispatch,Stage::SlowIpc,Stage::SlowConfig,Stage::SlowUsage,Stage::SlowClipboard];
-struct Samples {values:[Vec<f64>;22],last:Instant}
-thread_local!{static SAMPLES:RefCell<Samples>=RefCell::new(Samples{values:std::array::from_fn(|_|Vec::new()),last:Instant::now()});}
-fn enabled()->bool {static ON:OnceLock<bool>=OnceLock::new();*ON.get_or_init(||std::env::var_os("HKS_PROFILE").is_some())}
-pub struct Span {stage:Stage,start:Option<Instant>,min_ms:f64}
-pub fn span(stage:Stage)->Span {Span{stage,start:enabled().then(Instant::now),min_ms:0.0}}
+use std::{
+    cell::RefCell,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+const LIMIT: usize = 2048;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Configure,
+    Resize,
+    Refresh,
+    Blur,
+    Acquire,
+    Uniforms,
+    Glyphs,
+    Encode,
+    Submit,
+    Present,
+    Frame,
+    Swapchain,
+    Visual,
+    PresentInterval,
+    CallbackInterval,
+    PresentGap,
+    CallbackGap,
+    SlowDispatch,
+    SlowIpc,
+    SlowConfig,
+    SlowUsage,
+    SlowClipboard,
+}
+const STAGES: [Stage; 22] = [
+    Stage::Configure,
+    Stage::Resize,
+    Stage::Refresh,
+    Stage::Blur,
+    Stage::Acquire,
+    Stage::Uniforms,
+    Stage::Glyphs,
+    Stage::Encode,
+    Stage::Submit,
+    Stage::Present,
+    Stage::Frame,
+    Stage::Swapchain,
+    Stage::Visual,
+    Stage::PresentInterval,
+    Stage::CallbackInterval,
+    Stage::PresentGap,
+    Stage::CallbackGap,
+    Stage::SlowDispatch,
+    Stage::SlowIpc,
+    Stage::SlowConfig,
+    Stage::SlowUsage,
+    Stage::SlowClipboard,
+];
+struct Samples {
+    values: [Vec<f64>; 22],
+    last: Instant,
+}
+thread_local! {static SAMPLES:RefCell<Samples>=RefCell::new(Samples{values:std::array::from_fn(|_|Vec::new()),last:Instant::now()});}
+fn enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HKS_PROFILE").is_some())
+}
+pub struct Span {
+    stage: Stage,
+    start: Option<Instant>,
+    min_ms: f64,
+}
+pub fn span(stage: Stage) -> Span {
+    Span {
+        stage,
+        start: enabled().then(Instant::now),
+        min_ms: 0.0,
+    }
+}
 /// Record only operations that consume a significant part of a frame budget.
 /// Fast periodic housekeeping must not delay idle reports.
-pub fn slow_span(stage:Stage)->Span {Span{stage,start:enabled().then(Instant::now),min_ms:2.0}}
+pub fn slow_span(stage: Stage) -> Span {
+    Span {
+        stage,
+        start: enabled().then(Instant::now),
+        min_ms: 2.0,
+    }
+}
 impl Drop for Span {
     fn drop(&mut self) {
-        if let Some(start)=self.start {
-            let elapsed=start.elapsed().as_secs_f64()*1000.0;
-            if elapsed<self.min_ms {return;}
-            SAMPLES.with(|s|{let mut s=s.borrow_mut();let v=&mut s.values[self.stage as usize];
-                if v.len()<LIMIT {v.push(elapsed);}s.last=Instant::now();});
+        if let Some(start) = self.start {
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            if elapsed < self.min_ms {
+                return;
+            }
+            SAMPLES.with(|s| {
+                let mut s = s.borrow_mut();
+                let v = &mut s.values[self.stage as usize];
+                if v.len() < LIMIT {
+                    v.push(elapsed);
+                }
+                s.last = Instant::now();
+            });
         }
     }
 }
 pub fn report_if_idle() {
     gpu_report_if_due();
-    if !enabled(){return;}
+    if !enabled() {
+        return;
+    }
     SAMPLES.with(|s| {
-        let mut s=s.borrow_mut();
-        if s.last.elapsed()<Duration::from_millis(250) {return;}
+        let mut s = s.borrow_mut();
+        if s.last.elapsed() < Duration::from_millis(250) {
+            return;
+        }
         report_samples(&mut s);
     });
 }
-pub fn report() {if enabled(){SAMPLES.with(|s|report_samples(&mut s.borrow_mut()));}GPU_SAMPLES.with(|s|gpu_report(&mut s.borrow_mut()));}
-fn report_samples(s:&mut Samples) {
-    if s.values.iter().all(Vec::is_empty){return;}
+pub fn report() {
+    if enabled() {
+        SAMPLES.with(|s| report_samples(&mut s.borrow_mut()));
+    }
+    GPU_SAMPLES.with(|s| gpu_report(&mut s.borrow_mut()));
+}
+fn report_samples(s: &mut Samples) {
+    if s.values.iter().all(Vec::is_empty) {
+        return;
+    }
     eprintln!("[perf] CPU wall time in ms; nested spans are not additive");
-    for (stage,v) in STAGES.into_iter().zip(&mut s.values) {
-        if v.is_empty(){continue;}
+    for (stage, v) in STAGES.into_iter().zip(&mut s.values) {
+        if v.is_empty() {
+            continue;
+        }
         v.sort_by(f64::total_cmp);
-        let n=v.len();let avg=v.iter().sum::<f64>()/n as f64;
-        let p95=v[((n-1)*95+99)/100];
-        eprintln!("[perf] {stage:?} n={n} avg={avg:.3} p95={p95:.3} max={:.3}",v[n-1]);
+        let n = v.len();
+        let avg = v.iter().sum::<f64>() / n as f64;
+        let p95 = v[((n - 1) * 95 + 99) / 100];
+        eprintln!(
+            "[perf] {stage:?} n={n} avg={avg:.3} p95={p95:.3} max={:.3}",
+            v[n - 1]
+        );
         v.clear();
     }
 }
 
-struct GpuSamples {values:[Vec<f64>;4],last:Instant}
-thread_local!{static GPU_SAMPLES:RefCell<GpuSamples>=RefCell::new(GpuSamples{values:std::array::from_fn(|_|Vec::new()),last:Instant::now()});}
-pub fn gpu_sample(stage:usize,ms:f64){GPU_SAMPLES.with(|s|{let mut s=s.borrow_mut();let v=&mut s.values[stage];if v.len()<LIMIT {v.push(ms);}});}
-fn gpu_report_if_due(){GPU_SAMPLES.with(|s|{let mut s=s.borrow_mut();if s.last.elapsed()>=Duration::from_secs(2){gpu_report(&mut s);}});}
-fn gpu_report(s:&mut GpuSamples){
-    s.last=Instant::now();
-    for (name,v) in ["Scene","Transition","DirectTotal","EffectTotal"].into_iter().zip(&mut s.values){
-        if v.is_empty(){continue;}
-        v.sort_by(f64::total_cmp);let n=v.len();let avg=v.iter().sum::<f64>()/n as f64;
-        eprintln!("[gpu] {name} n={n} avg={avg:.3} p95={:.3} max={:.3} ms",v[((n-1)*95+99)/100],v[n-1]);v.clear();
+struct GpuSamples {
+    values: [Vec<f64>; 4],
+    last: Instant,
+}
+thread_local! {static GPU_SAMPLES:RefCell<GpuSamples>=RefCell::new(GpuSamples{values:std::array::from_fn(|_|Vec::new()),last:Instant::now()});}
+pub fn gpu_sample(stage: usize, ms: f64) {
+    GPU_SAMPLES.with(|s| {
+        let mut s = s.borrow_mut();
+        let v = &mut s.values[stage];
+        if v.len() < LIMIT {
+            v.push(ms);
+        }
+    });
+}
+fn gpu_report_if_due() {
+    GPU_SAMPLES.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.last.elapsed() >= Duration::from_secs(2) {
+            gpu_report(&mut s);
+        }
+    });
+}
+fn gpu_report(s: &mut GpuSamples) {
+    s.last = Instant::now();
+    for (name, v) in ["Scene", "Transition", "DirectTotal", "EffectTotal"]
+        .into_iter()
+        .zip(&mut s.values)
+    {
+        if v.is_empty() {
+            continue;
+        }
+        v.sort_by(f64::total_cmp);
+        let n = v.len();
+        let avg = v.iter().sum::<f64>() / n as f64;
+        eprintln!(
+            "[gpu] {name} n={n} avg={avg:.3} p95={:.3} max={:.3} ms",
+            v[((n - 1) * 95 + 99) / 100],
+            v[n - 1]
+        );
+        v.clear();
     }
 }
 
 /// Keep long gaps separate: they may represent idle time between animation
 /// bursts or a real stall, so neither discard them nor mix into pacing stats.
-fn interval_stage(stage:Stage,dt:Duration)->Stage {
-    if dt<=Duration::from_millis(100) {return stage;}
+fn interval_stage(stage: Stage, dt: Duration) -> Stage {
+    if dt <= Duration::from_millis(100) {
+        return stage;
+    }
     match stage {
-        Stage::PresentInterval=>Stage::PresentGap,
-        Stage::CallbackInterval=>Stage::CallbackGap,
-        _=>stage,
+        Stage::PresentInterval => Stage::PresentGap,
+        Stage::CallbackInterval => Stage::CallbackGap,
+        _ => stage,
     }
 }
 
 /// Client-side interval, not actual display presentation feedback.
-pub fn frame_interval(stage:Stage,last:&mut Option<Instant>,now:Instant,animating:bool){
-    if !enabled() || !animating {*last=None;return;}
-    if let Some(previous)=last.replace(now){
-        let dt=now.saturating_duration_since(previous);
-        let stage=interval_stage(stage,dt);
-        SAMPLES.with(|s|{let mut s=s.borrow_mut();let v=&mut s.values[stage as usize];if v.len()<LIMIT {v.push(dt.as_secs_f64()*1000.0);}s.last=now;});
+pub fn frame_interval(stage: Stage, last: &mut Option<Instant>, now: Instant, animating: bool) {
+    if !enabled() || !animating {
+        *last = None;
+        return;
+    }
+    if let Some(previous) = last.replace(now) {
+        let dt = now.saturating_duration_since(previous);
+        let stage = interval_stage(stage, dt);
+        SAMPLES.with(|s| {
+            let mut s = s.borrow_mut();
+            let v = &mut s.values[stage as usize];
+            if v.len() < LIMIT {
+                v.push(dt.as_secs_f64() * 1000.0);
+            }
+            s.last = now;
+        });
     }
 }
 
@@ -84,14 +223,19 @@ mod tests {
     use super::*;
     #[test]
     fn long_intervals_are_retained_separately() {
-        for (normal,gap) in [(Stage::PresentInterval,Stage::PresentGap),(Stage::CallbackInterval,Stage::CallbackGap)] {
-            assert_eq!(interval_stage(normal,Duration::from_millis(100)),normal);
-            assert_eq!(interval_stage(normal,Duration::from_millis(101)),gap);
-            assert_eq!(interval_stage(normal,Duration::from_millis(5)),normal);
+        for (normal, gap) in [
+            (Stage::PresentInterval, Stage::PresentGap),
+            (Stage::CallbackInterval, Stage::CallbackGap),
+        ] {
+            assert_eq!(interval_stage(normal, Duration::from_millis(100)), normal);
+            assert_eq!(interval_stage(normal, Duration::from_millis(101)), gap);
+            assert_eq!(interval_stage(normal, Duration::from_millis(5)), normal);
         }
     }
     #[test]
     fn stage_indices_match_sample_slots() {
-        for (i,stage) in STAGES.into_iter().enumerate() {assert_eq!(stage as usize,i);}
+        for (i, stage) in STAGES.into_iter().enumerate() {
+            assert_eq!(stage as usize, i);
+        }
     }
 }
