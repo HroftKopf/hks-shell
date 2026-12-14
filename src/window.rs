@@ -331,8 +331,8 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
     let lab_optical=if glass_lab&&!lab_flat{
         match crate::system_glass::apply_lab(){
             Ok(true)=>{eprintln!("[glass-lab] compositor optical rule validated; real refraction requested");true},
-            Ok(false)=>{eprintln!("[glass-lab] stock Niri: backdrop blur only, no desktop refraction");false},
-            Err(e)=>{eprintln!("[glass-lab] scoped compositor rule unavailable: {e}; using client rim and blur request");false},
+            Ok(false)=>{eprintln!("[glass-lab] stock Niri: clear glass with client rim, no desktop refraction");false},
+            Err(e)=>{eprintln!("[glass-lab] scoped compositor rule unavailable: {e}; using client rim without blur");false},
         }
     }else{false};
     let mut spec=WindowSpec::settings();
@@ -456,16 +456,13 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                 let [w,h]=state.size;
                 let region=compositor.create_region(&qh,());
                 if glass_lab{
-                    // Only the capsule intercepts input. Baseline requests
-                    // no blur; Liquid requests actual compositor blur.
+                    // Only the capsule intercepts input. Both lab variants
+                    // explicitly request an empty blur region.
                     let radius=h as f32*0.5;
                     let curve=crate::geometry::Curve::for_rect(0.0,radius,w as f32,h as f32);
                     for [x,y,rw,rh] in curve.region_at((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),radius,[w as f32*0.5,h as f32*0.5]){region.add(x,y,rw,rh);}
                     surface.set_input_region(Some(&region));surface.set_opaque_region(None);
-                    if let Some(e)=effect.as_ref(){
-                        if lab_flat{let empty=compositor.create_region(&qh,());e.set_blur_region(Some(&empty));empty.destroy();}
-                        else{e.set_blur_region(Some(&region));}
-                    }
+                    if let Some(e)=effect.as_ref(){let empty=compositor.create_region(&qh,());e.set_blur_region(Some(&empty));empty.destroy();}
                 }else if settings {
                     // Input follows the entire rounded window, independent
                     // of the sidebar-only background effect.

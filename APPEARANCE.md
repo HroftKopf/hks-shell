@@ -59,3 +59,7 @@ Run `hks-shell --glass-lab` (or `cargo run --release -- --glass-lab`). A fixed-s
 
 ### Glass Lab: first Liquid lens
 Based on Apple's [Meet Liquid Glass](https://developer.apple.com/videos/play/wwdc2025/219/) and [Materials](https://developer.apple.com/design/human-interface-guidelines/materials), the test lens keeps its center highly translucent and uses edge-localized optics. `--glass-lab` requests desktop blur with a 3.5% neutral tint. It adds a separately validated Niri include scoped exclusively to the new `hks-shell-glass-lab-liquid` app ID. On Niri-glass the optical extension requests refraction strength 6, mild edge lighting, no chromatic fringing or center dome distortion. Stock Niri falls back to actual compositor blur and a thin client-side rim, and logs that refraction is unavailable. The lab does not alter global blur strength (use the existing Liquid system profile for weak blur), or modify other UI elements. `--glass-lab-flat` restores the previous unblurred 28% opacity reference. Drag/close controls and dimensions remain the same. No compositor replacement, desktop screenshot or generated backdrop is used.
+
+
+### Glass Lab: zero blur
+The lab now explicitly disables blur in both the Wayland request and the scoped compositor rule. The optional compositor refraction settings, tint and rim remain unchanged. Global blur and other shell surfaces are not modified. Reopening the lab refreshes its managed include. On stock Niri this yields a clear capsule with an analytic rim, not desktop refraction.

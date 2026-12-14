@@ -65,7 +65,7 @@ window-rule {
     shadow { off; }
     geometry-corner-radius 48
     background-effect {
-        blur true
+        blur false
         xray false
         noise 0.0
     }

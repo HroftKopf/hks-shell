@@ -79,7 +79,7 @@ fn lab_profile(optics:bool)->String{
             adaptive-boost 0.0
         }
 "#}else{""};
-    format!("{LAB_HEADER}window-rule {{\n    match app-id=\"^hks-shell-glass-lab-liquid$\"\n    open-floating true\n    focus-ring {{ off; }}\n    border {{ off; }}\n    shadow {{ off; }}\n    geometry-corner-radius 48\n    background-effect {{\n        blur true\n        xray false\n        noise 0.0\n{optical}    }}\n}}\n")
+    format!("{LAB_HEADER}window-rule {{\n    match app-id=\"^hks-shell-glass-lab-liquid$\"\n    open-floating true\n    focus-ring {{ off; }}\n    border {{ off; }}\n    shadow {{ off; }}\n    geometry-corner-radius 48\n    background-effect {{\n        blur false\n        xray false\n        noise 0.0\n{optical}    }}\n}}\n")
 }
 pub(crate) fn apply_lab()->Result<bool,String>{
     if std::env::var_os("NIRI_SOCKET").is_none(){return Err("Niri session not detected".into());}
@@ -168,7 +168,7 @@ mod tests{
     }
     #[test]fn lab_profile_is_scoped(){
         let plain=lab_profile(false);let optical=lab_profile(true);
-        assert!(plain.contains("hks-shell-glass-lab-liquid"));assert!(plain.contains("blur true"));
+        assert!(plain.contains("hks-shell-glass-lab-liquid"));assert!(plain.contains("blur false"));assert!(optical.contains("blur false"));
         assert!(!plain.contains("liquid-glass {"));assert!(optical.contains("refraction-strength 6.0"));
         assert!(!optical.contains("passes "));assert!(!optical.contains("offset "));
         let source=format!("{INCLUDE}\n");let lab_include=format!("include \"{LAB_NAME}\"");
