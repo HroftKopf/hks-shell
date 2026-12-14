@@ -711,7 +711,15 @@ impl Renderer {
             (self.config.width, self.config.height),
             "launcher warmup",
         );
+        // Match the empty All-mode refresh, including buffers with no rows.
+        // This also resolves their font faces before the first hotkey.
+        self.set_chip("", 0.0);
         self.set_text(placeholder, true, 0);
+        self.set_ghost("");
+        self.set_hints(&[], &[]);
+        self.set_answer(None);
+        self.set_calc_expr(None);
+        self.set_results(&[], &[], &[], &[], false, false, 0);
         // Exercise the transition pass as well as the content underneath.
         self.set_transition([1.0, 1.0, 0.5, 0.0]);
         self.draw_to(target.view);
@@ -2349,6 +2357,7 @@ impl Renderer {
             return false;
         }
         // Reset all per-opening presentation; retain expensive font and GPU objects.
+        let layout_changed = self.context.logical != context.logical;
         self.canvas_height = canvas_height;
         self.visual_height = canvas_height.map(|_| height as f32);
         self.params = params;
@@ -2363,13 +2372,18 @@ impl Renderer {
         self.config.width = w;
         self.config.height = h;
         self.destination = None;
-        self.row_shape_key = None;
-        self.hint_shape_key = None;
-        self.input_shape_key = None;
-        self.chip_shape_key = None;
-        self.ghost_shape_key = None;
-        self.answer_shape_key = None;
-        self.expr_shape_key = None;
+        // Shaping uses logical coordinates. A new surface or physical scale
+        // requires fresh glyph placement, but the same text still has the
+        // same layout. The setters check content and mode on every refresh.
+        if layout_changed {
+            self.row_shape_key = None;
+            self.hint_shape_key = None;
+            self.input_shape_key = None;
+            self.chip_shape_key = None;
+            self.ghost_shape_key = None;
+            self.answer_shape_key = None;
+            self.expr_shape_key = None;
+        }
         self.icon_names_key = None;
         self.icon_bases.clear();
         self.icon_rows.clear();
