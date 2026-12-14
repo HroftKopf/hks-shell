@@ -56,7 +56,7 @@ impl Theme {
         match self {
             Self::Light=>{
                 p.palette=Palette::LIGHT;
-                p.tint_rgb=[1.0;3];
+                p.tint_rgb=[236.0/255.0,236.0/255.0,239.0/255.0];
                 p.base_alpha=0.82;
                 p.edge_alpha_scale=1.0;
                 p.highlight_strength=0.0;
@@ -79,7 +79,7 @@ impl Theme {
     }
 }
 
-#[cfg(test)]mod tests{use super::*;#[test]fn light_material_is_neutral_white(){let p=Theme::Light.apply(GlassParams::default());assert_eq!(p.tint_rgb,[1.0;3]);assert_eq!(p.base_alpha,0.82);assert_eq!(p.outline_rgb[0],p.outline_rgb[2]);}}
+#[cfg(test)]mod tests{use super::*;#[test]fn light_material_is_soft_gray(){let p=Theme::Light.apply(GlassParams::default());assert_eq!(p.tint_rgb,[236.0/255.0,236.0/255.0,239.0/255.0]);assert_eq!(p.base_alpha,0.82);assert_eq!(p.outline_rgb[0],p.outline_rgb[2]);}}
 
 
 // The settings scene uses a shared light design palette as its semantic
