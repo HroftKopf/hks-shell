@@ -330,8 +330,8 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
     let lab_flat=glass_lab&&std::env::args().any(|a|a=="--glass-lab-flat");
     let lab_optical=if glass_lab&&!lab_flat{
         match crate::system_glass::apply_lab(){
-            Ok(true)=>{eprintln!("[glass-lab] compositor optical rule validated; real refraction requested");true},
-            Ok(false)=>{eprintln!("[glass-lab] stock Niri: clear glass with client rim, no desktop refraction");false},
+            Ok(true)=>{eprintln!("[glass-lab] optical rule validated; blur=false, region=unset, real framebuffer refraction requested");true},
+            Ok(false)=>{eprintln!("[glass-lab] WARNING: compositor validator rejected the liquid-glass rule. This is only transparent glass with a client rim, NOT refraction. Use a running Niri-glass-compatible compositor and matching HKS_NIRI_BIN.");false},
             Err(e)=>{eprintln!("[glass-lab] scoped compositor rule unavailable: {e}; using client rim without blur");false},
         }
     }else{false};
@@ -436,7 +436,11 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                 gpu_surface.configure(&device,&config);
                 applied=Some(context.buffer);
             }
-            if state.blur_supported && effect.is_none() {
+            // Niri-glass treats an explicitly empty blur region as a veto
+            // on *all* backdrop processing, including refraction. When the
+            // validated optical rule is available, leave the region UNSET:
+            // the compositor clips its unblurred framebuffer to window geometry.
+            if state.blur_supported && effect.is_none() && !lab_optical {
                 effect=bg_manager.as_ref().map(|m|m.get_background_effect(&surface,&qh,()));
                 blur_size=None;banner_regions=None;
             }
@@ -456,8 +460,10 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                 let [w,h]=state.size;
                 let region=compositor.create_region(&qh,());
                 if glass_lab{
-                    // Only the capsule intercepts input. Both lab variants
-                    // explicitly request an empty blur region.
+                    // Only the capsule intercepts input. Optical mode never
+                    // creates the background-effect protocol object; its KDL
+                    // rule disables blur but keeps the optical pass enabled.
+                    // Flat / unsupported fallback explicitly suppresses blur.
                     let radius=h as f32*0.5;
                     let curve=crate::geometry::Curve::for_rect(0.0,radius,w as f32,h as f32);
                     for [x,y,rw,rh] in curve.region_at((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),radius,[w as f32*0.5,h as f32*0.5]){region.add(x,y,rw,rh);}

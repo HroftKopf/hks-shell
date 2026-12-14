@@ -63,3 +63,7 @@ Based on Apple's [Meet Liquid Glass](https://developer.apple.com/videos/play/wwd
 
 ### Glass Lab: zero blur
 The lab now explicitly disables blur in both the Wayland request and the scoped compositor rule. The optional compositor refraction settings, tint and rim remain unchanged. Global blur and other shell surfaces are not modified. Reopening the lab refreshes its managed include. On stock Niri this yields a clear capsule with an analytic rim, not desktop refraction.
+
+
+### Glass Lab: refraction with no blur
+The Niri-glass `render_params_for_tile` path returns early for `Some(empty_region)`, suppressing the entire background effect. A valid optical lab now leaves the Wayland background-effect object uncreated (region unset); its dedicated rule still sets `blur false`. This allows the compositor to sample the original unblurred framebuffer and refract it, clipped by the 48px geometry radius. The initial refraction-strength coefficient is increased to 12 for a visible test. Stock Niri still cannot refract desktop pixels; the startup log explicitly distinguishes that fallback from a validated optical rule. No global blur or other windows are changed.

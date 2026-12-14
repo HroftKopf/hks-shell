@@ -60,7 +60,7 @@ const LAB_NAME:&str="hks-shell-glass-lab.kdl";
 const LAB_HEADER:&str="// Managed by hks-shell: Glass Lab only\n";
 fn lab_profile(optics:bool)->String{
     let optical=if optics{r#"        liquid-glass {
-            refraction-strength 6.0
+            refraction-strength 12.0
             power-factor 3.0
             refraction-power 1.0
             physical-refraction 0.0
@@ -169,7 +169,7 @@ mod tests{
     #[test]fn lab_profile_is_scoped(){
         let plain=lab_profile(false);let optical=lab_profile(true);
         assert!(plain.contains("hks-shell-glass-lab-liquid"));assert!(plain.contains("blur false"));assert!(optical.contains("blur false"));
-        assert!(!plain.contains("liquid-glass {"));assert!(optical.contains("refraction-strength 6.0"));
+        assert!(!plain.contains("liquid-glass {"));assert!(optical.contains("refraction-strength 12.0"));
         assert!(!optical.contains("passes "));assert!(!optical.contains("offset "));
         let source=format!("{INCLUDE}\n");let lab_include=format!("include \"{LAB_NAME}\"");
         assert!(install_main(&source,&lab_include,&lab_include).starts_with(&source));
