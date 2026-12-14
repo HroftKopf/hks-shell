@@ -562,7 +562,7 @@ impl App {
         }
         let started = Instant::now();
         let probe = self.compositor.create_surface(qh, ());
-        let renderer = Renderer::prewarm(
+        let mut renderer = Renderer::prewarm(
             connection.backend().display_ptr() as *mut c_void,
             probe.id().as_ptr() as *mut c_void,
             self.surface_width as u32,
@@ -573,6 +573,9 @@ impl App {
         );
         // Renderer::prewarm drops the WGPU probe before returning.
         probe.destroy();
+        renderer.warm_first_frame(Mode::All.placeholder());
+        // Keep startup spans separate from interactive frame statistics.
+        crate::perf::report();
         self.parked_renderer = Some(renderer);
         self.icon_cache.borrow().report_memory("prewarm");
         eprintln!(
@@ -2675,7 +2678,7 @@ impl App {
         };
 
         let (text, placeholder) = if self.query.is_empty() {
-            ("Search".to_string(), true)
+            (self.mode.placeholder().to_owned(), true)
         } else {
             (self.query.clone(), false)
         };

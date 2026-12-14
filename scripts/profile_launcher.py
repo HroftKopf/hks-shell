@@ -142,6 +142,7 @@ class Events:
         elif line.startswith("[gpu-lifetime] reused renderer"):
             self.reused += 1
         elif line == "[profile] ready":
+            self.samples.clear()  # Discard offscreen warmup spans.
             self.ready = True
         elif line.startswith("[profile] visible scale="):
             self.scales.add(float(line.split("=")[1]))
@@ -181,9 +182,10 @@ def toggle(path):
         sock.sendall(b"toggle\n")
 
 
-def measure(child, path, cycles, idle_seconds):
+def measure(child, path, cycles, idle_seconds, started):
     events = Events(child.stderr)
     events.wait("ready", timeout=120)
+    setup_ms = (time.monotonic() - started) * 1000
     proc = Path("/proc") / str(child.pid)
     samples = [memory(proc, "startup", 0)]
     checkpoints = {1, 10, cycles // 4, cycles // 2, cycles * 3 // 4, cycles}
@@ -217,6 +219,7 @@ def measure(child, path, cycles, idle_seconds):
     if len(first) > 1:
         events.samples["Reopen"] = first[1:]
     return {"cycles": cycles, "scales": sorted(events.scales), "idle": idle, "memory": samples,
+            "setup_ms": round(setup_ms, 3),
             "first_open_ms": round(first[0], 4), "renderer_reuses": events.reused,
             "timings_ms": {k: distribution(v) for k, v in events.samples.items() if v},
             "index": events.index, "icons": events.icons}
@@ -229,11 +232,12 @@ def run(binary, display, cycles, idle_seconds):
     with tempfile.TemporaryDirectory(prefix="hks-profile-", dir="/tmp") as directory:
         runtime = Path(directory)
         env = profile_env(display, runtime)
+        started = time.monotonic()
         with subprocess.Popen([binary, "--daemon"], env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                               text=True, errors="replace") as child:
             try:
-                result = measure(child, runtime / "hks-shell.sock", cycles, idle_seconds)
+                result = measure(child, runtime / "hks-shell.sock", cycles, idle_seconds, started)
             finally:
                 # The desktop's own daemon and socket are never targeted.
                 child.terminate()
@@ -259,6 +263,7 @@ def summarize(report):
         gpu = row["gpu_mib"] if row["gpu_mib"] is not None else "n/a"
         print(f"{row['phase']:<11} {row['cycle']:>5} {row['pss_mib']:11.2f}"
               f" {row['rss_mib']:11.2f} {gpu:>11} {row['fds']:8}")
+    print(f"Daemon setup including indexing {report['setup_ms']:.3f} ms")
     print(f"First open to client present {report['first_open_ms']:.3f} ms")
     print("Client timings (ms)          n     median        p95        p99        max")
     for name in ("Reopen", "Frame", "Acquire", "Glyphs", "Submit", "PresentInterval",

@@ -700,6 +700,37 @@ impl Renderer {
         )
     }
 
+    /// Some drivers defer compilation until the first draw. Submit the real
+    /// compact scene once, without configuring, acquiring or presenting a surface.
+    /// The first UI frame will use the same pipelines and glyph atlas.
+    pub fn warm_first_frame(&mut self, placeholder: &str) {
+        debug_assert!(self.surface.is_none());
+        let target = composition::ColorTarget::new(
+            &self.device,
+            self.config.format,
+            (self.config.width, self.config.height),
+            "launcher warmup",
+        );
+        self.set_text(placeholder, true, 0);
+        // Exercise the transition pass as well as the content underneath.
+        self.set_transition([1.0, 1.0, 0.5, 0.0]);
+        self.draw_to(target.view);
+        self.set_transition([1.0, 1.0, 1.0, 0.0]);
+        self.root_effect.release();
+        self.cleanup_pending = true;
+        if crate::perf::scripted() {
+            // Charge the complete GPU warmup to the reported startup time.
+            // A regular daemon never waits here and can handle IPC immediately.
+            self.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(std::time::Duration::from_secs(30)),
+                })
+                .expect("profile warmup did not finish");
+            self.cleanup_pending = false;
+        }
+    }
+
     fn initialize(
         display_ptr: *mut c_void,
         surface_ptr: *mut c_void,
@@ -2456,13 +2487,19 @@ impl Renderer {
         };
 
         drop(acquire);
+        self.draw_to(frame.texture.create_view(&Default::default()));
+        {
+            let _present = crate::perf::span(crate::perf::Stage::Present);
+            self.queue.present(frame);
+        }
+        RenderOutcome::Presented
+    }
+
+    fn draw_to(&mut self, view: wgpu::TextureView) {
         {
             let _uniforms = crate::perf::span(crate::perf::Stage::Uniforms);
             self.flush_uniforms();
         }
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
 
         let source_view = self.root_effect.prepare(
             &self.device,
@@ -2985,6 +3022,7 @@ impl Renderer {
         let gpu_slot = self
             .gpu_profile
             .as_mut()
+            .filter(|_| self.surface.is_some())
             .and_then(|p| p.begin(source_view.is_some()));
         if let (Some(p), Some(i)) = (&self.gpu_profile, gpu_slot) {
             p.stamp(&mut encoder, i, 0);
@@ -3094,10 +3132,5 @@ impl Renderer {
         if let (Some(p), Some(i)) = (&mut self.gpu_profile, gpu_slot) {
             p.submitted(i);
         }
-        {
-            let _present = crate::perf::span(crate::perf::Stage::Present);
-            self.queue.present(frame);
-        }
-        RenderOutcome::Presented
     }
 }

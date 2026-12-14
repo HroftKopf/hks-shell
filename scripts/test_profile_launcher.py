@@ -55,6 +55,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_all_samples_are_pooled_even_if_index_is_late(self):
         events = profile.Events(io.StringIO(
+            "[profile] samples Frame [700.0]\n"
             "[profile] ready\n[memory] file-index files=0 dirs=1\n"
             "[profile] visible scale=1.2\n[profile] samples Frame [5.0, 7.0]\n"
             "[profile] samples Frame [150.0]\n[profile] samples FirstPresent [18.0]\n"

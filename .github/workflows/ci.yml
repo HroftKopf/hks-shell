@@ -101,5 +101,14 @@ jobs:
             cat "$runtime/sway.log"
             exit 1
           fi
-          WAYLAND_DISPLAY="$display" python3 -B scripts/profile_launcher.py \
+          export WAYLAND_DISPLAY="$display"
+          python3 -B scripts/profile_launcher.py \
             --binary target/debug/hks-shell --cycles "$CYCLES" --idle-seconds 2 --output "$runtime/report.json"
+          if [[ "$CYCLES" == 100 ]]
+          then
+            echo "Cold renderer control with a separate Mesa shader cache"
+            mkdir "$runtime/cold"
+            HKS_GPU_PREWARM=0 MESA_SHADER_CACHE_DIR="$runtime/cold" \
+              python3 -B scripts/profile_launcher.py --binary target/debug/hks-shell \
+              --cycles 2 --idle-seconds 1 --output "$runtime/cold.json"
+          fi

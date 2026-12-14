@@ -17,6 +17,7 @@ disabled, use the same display, driver, scale and build for both runs.
 
 ```sh
 python3 scripts/profile_launcher.py --cycles 5 --idle-seconds 5
+HKS_GPU_PREWARM=0 python3 scripts/profile_launcher.py --cycles 5 --idle-seconds 5
 HKS_PERSIST_GPU=0 python3 scripts/profile_launcher.py --cycles 5 --idle-seconds 5
 ```
 
@@ -32,6 +33,13 @@ render settings. Filenames, queries and clipboard contents stay out of it.
 
 ### Reading a report
 
+- `setup_ms` covers child startup, indexing and GPU prewarm. The default daemon
+  submits one compact frame to a temporary offscreen target before it opens any
+  window. This triggers driver work that can be deferred until the first draw.
+  The profiler waits for this GPU work before recording setup time. A normal
+  daemon submits asynchronously, so a hotkey pressed immediately at startup can
+  still overlap that work. `HKS_GPU_PREWARM=0` skips the warmup and retains the
+  renderer after first use. `HKS_PERSIST_GPU=0` disables both.
 - `first_open_ms` measures the first call to `show()` through the first successful
   client present. `Reopen` covers subsequent openings. The daemon normally
   prewarms the GPU. The first buffer can still be transparent. Key delivery,
@@ -51,8 +59,9 @@ render settings. Filenames, queries and clipboard contents stay out of it.
   a leak. The report covers the launcher process only.
 - CPU/GPU profiling adds work. Headless CI checks both editions under Sway
   with software Vulkan, using 100 cycles on pushes to `perf/*` branches and
-  two elsewhere. It checks the lifecycle without enforcing timing targets.
-  Hardware measurements belong on the desktop.
+  two elsewhere. Performance branches also run two cycles with GPU prewarming
+  disabled and a separate Mesa shader cache. These checks enforce lifecycle
+  correctness. Measure hardware performance on the desktop.
 
 ## Launcher icon memory
 
