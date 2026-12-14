@@ -98,9 +98,13 @@ def vram(pid):
 def memory(proc, phase, cycle):
     lines = (proc / "smaps_rollup").read_text().splitlines()
     kb = {line.split(":")[0]: int(line.split()[1]) for line in lines if line.endswith(" kB")}
-    return {"phase": phase, "cycle": cycle, "pss_mib": round(kb["Pss"] / 1024, 3),
-            "rss_mib": round(kb["Rss"] / 1024, 3),
-            "fds": len(list((proc / "fd").iterdir())), "gpu_mib": vram(proc.name)}
+    row = {"phase": phase, "cycle": cycle, "pss_mib": round(kb["Pss"] / 1024, 3),
+           "rss_mib": round(kb["Rss"] / 1024, 3),
+           "fds": len(list((proc / "fd").iterdir())), "gpu_mib": vram(proc.name)}
+    for key in ("Pss_Anon", "Pss_File", "Pss_Shmem"):
+        if key in kb:
+            row[key.lower() + "_mib"] = round(kb[key] / 1024, 3)
+    return row
 
 
 def distribution(values):
@@ -118,6 +122,8 @@ class Events:
     def __init__(self, stream):
         self.lines = queue.Queue()
         self.samples = collections.defaultdict(list)
+        self.surface_events = collections.Counter()
+        self.first_cycle_ms = None
         self.index = {}
         self.icons = {}
         self.scales = set()
@@ -135,6 +141,8 @@ class Events:
         if line.startswith("[profile] samples "):
             _, _, stage, raw = line.split(" ", 3)
             self.samples[stage].extend(json.loads(raw))
+        elif line.startswith("[profile] surface "):
+            self.surface_events.update(counters(line))
         elif line.startswith("[memory] file-index "):
             self.index = counters(line)
         elif line.startswith("[memory] hidden icons "):
@@ -143,11 +151,17 @@ class Events:
             self.reused += 1
         elif line == "[profile] ready":
             self.samples.clear()  # Discard offscreen warmup spans.
+            self.surface_events.clear()
             self.ready = True
         elif line.startswith("[profile] visible scale="):
             self.scales.add(float(line.split("=")[1]))
             return "visible"
         elif line == "[profile] hidden":
+            if self.first_cycle_ms is None:
+                # Take the first instance of each stage, never a later cycle's maximum.
+                stages = ("Configure", "Refresh", "Layout", "Swapchain", "Acquire", "Prepare", "Present")
+                self.first_cycle_ms = {k: round(self.samples[k][0], 4)
+                                       for k in stages if self.samples.get(k)}
             return "hidden"
         elif line and not line.startswith(("[perf]", "[memory]", "[gpu]")):
             self.tail.append(line[:240])
@@ -221,6 +235,7 @@ def measure(child, path, cycles, idle_seconds, started):
     return {"cycles": cycles, "scales": sorted(events.scales), "idle": idle, "memory": samples,
             "setup_ms": round(setup_ms, 3),
             "first_open_ms": round(first[0], 4), "renderer_reuses": events.reused,
+            "first_cycle_ms": events.first_cycle_ms, "surface_events": dict(events.surface_events),
             "timings_ms": {k: distribution(v) for k, v in events.samples.items() if v},
             "index": events.index, "icons": events.icons}
 
@@ -265,8 +280,11 @@ def summarize(report):
               f" {row['rss_mib']:11.2f} {gpu:>11} {row['fds']:8}")
     print(f"Daemon setup including indexing {report['setup_ms']:.3f} ms")
     print(f"First open to client present {report['first_open_ms']:.3f} ms")
+    print("First cycle (ms)", report["first_cycle_ms"])
+    print("Surface events", report["surface_events"])
     print("Client timings (ms)          n     median        p95        p99        max")
-    for name in ("Reopen", "Frame", "Acquire", "Glyphs", "Submit", "PresentInterval",
+    for name in ("Reopen", "Refresh", "Layout", "Frame", "Acquire", "Prepare",
+                 "Glyphs", "Submit", "Present", "PresentInterval",
                  "PresentGap", "CallbackInterval", "CallbackGap", "GpuDirectTotal",
                  "GpuEffectTotal"):
         d = report["timings_ms"].get(name)

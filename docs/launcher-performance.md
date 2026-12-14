@@ -44,15 +44,29 @@ render settings. Filenames, queries and clipboard contents stay out of it.
   client present. `Reopen` covers subsequent openings. The daemon normally
   prewarms the GPU. The first buffer can still be transparent. Key delivery,
   physical display time and the rest of the animation fall outside this interval.
-- `Frame` includes acquisition, rendering and submission on the client thread.
+- `first_cycle_ms` lists the first sample of each recorded stage in cycle one.
+  `Refresh` includes `Layout`, the time spent updating the renderer's UI state
+  and text buffers. The default offscreen warmup also prepares the empty search
+  layout. An unchanged logical size allows reuse on attachment.
+- `Frame` includes acquisition, rendering, submission and presentation on the
+  client thread. `Prepare` measures wall time from a successful acquire through
+  command submission. `Present` may include waiting for the compositor.
+  These stages overlap other timers and should never be summed blindly.
   `PresentInterval` covers consecutive animated submissions, with intervals over
   100 ms recorded under `PresentGap`. The corresponding callback metrics require
   `HKS_FRAME_CALLBACKS=1`. GPU timings require adapter timestamp support.
   The script pools individual samples across cycles before calculating percentiles.
+- `surface_events` groups surface configurations by reason (initial creation,
+  reattachment, scale, canvas, or an outdated acquisition). A successful
+  `configure_outdated` also triggers a retry. Timeouts, occlusion and validation
+  retries have their own counters. An acquisition without a present does not
+  establish that a display refresh was missed.
 - `cpu_percent` uses the daemon's user and system ticks, where 100% is one CPU
   core. `tick_percent` shows the resolution of this sample. Use longer idle
   periods when the result is below one tick.
 - `pss_mib` apportions shared pages, while `rss_mib` counts them in full.
+  On kernels exposing the breakdown, `pss_anon_mib`, `pss_file_mib` and
+  `pss_shmem_mib` describe anonymous, file-backed and shared memory pages.
   `gpu_mib` comes from the launcher's PID in NVIDIA's process list. It stays
   null when unavailable. Compare hidden values after warmup and at the end,
   including the open file descriptor count. A change alone cannot establish
@@ -110,9 +124,23 @@ The table shows the median of three run medians on one Linux x86-64 CPU core (Xe
 | Search for `re` in one indexed directory | 10.903 ms | 0.630 ms |
 | File entries, strings, paths and browse order | 21.65 MiB | 12.38 MiB |
 
-Memory totals use the entry storage and string allocations reported by the index. They exclude the directory set, allocator overhead and the remainder of the process. Set `HKS_MEMORY_PROFILE=1` to see separate file and directory counters for a real home directory.
+This table predates directory sharing. Memory totals use the entry storage and string allocations reported by the index. They exclude the directory set, allocator overhead and the remainder of the process. Set `HKS_MEMORY_PROFILE=1` to see separate file and directory counters for a real home directory.
 
 The background indexer now selects the first 80 files in stable alphabetical order once. Browsing still refreshes file details. A byte mask rejects impossible matches before Unicode scoring. Collisions still go through the full matcher.
+
+### Shared directory paths
+
+The home index keeps one parent path per directory, shared with the directory
+lookup table. A file keeps its original basename only when the lowercase UTF-8
+key would lose information. Full paths are assembled for the winning rows.
+
+A separate on-disk fixture contained 100,000 files in 8,764 directories with
+repeated long paths. Five alternating release runs compared the previous
+layout with shared directories. The sum of the four index byte counters fell
+from 20.22 to 10.88 MiB. Median PSS of the isolated file-provider test process
+went from 31.29 to 19.28 MiB. The same 12 queries produced identical result
+checksums in all runs. Actual savings depend on path lengths, capitalization
+and the number of files per directory. Measure the complete daemon separately.
 
 ## Rendering and idle behavior
 

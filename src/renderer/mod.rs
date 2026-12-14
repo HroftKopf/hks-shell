@@ -820,6 +820,7 @@ impl Renderer {
         config.alpha_mode = alpha_mode;
         config.present_mode = wgpu::PresentMode::Fifo;
         if attach {
+            crate::perf::surface_event("configure_new");
             let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
             surface.configure(&device, &config);
         }
@@ -1768,6 +1769,7 @@ impl Renderer {
             self.config.width = w;
             self.config.height = h;
             if let Some(surface) = self.surface.as_ref() {
+                crate::perf::surface_event("configure_canvas");
                 let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
                 surface.configure(&self.device, &self.config);
             }
@@ -1815,6 +1817,7 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         if let Some(surface) = self.surface.as_ref() {
+            crate::perf::surface_event("configure_scale");
             let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
             surface.configure(&self.device, &self.config);
         }
@@ -2418,6 +2421,7 @@ impl Renderer {
         self.rebuild_mode_glyphs();
         self.write_uniforms();
         {
+            crate::perf::surface_event("configure_reattach");
             let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             surface.configure(&self.device, &self.config);
@@ -2475,11 +2479,13 @@ impl Renderer {
                 if !message.contains("Surface is not configured for presentation") {
                     std::panic::resume_unwind(payload);
                 }
+                crate::perf::surface_event("unconfigured");
                 eprintln!("[gpu-lifetime] unconfigured surface during acquisition");
                 return RenderOutcome::SurfaceInvalid;
             }
         };
         if let Some(error) = error {
+            crate::perf::surface_event("acquire_validation");
             eprintln!("[gpu-lifetime] surface acquisition validation: {error}");
             return RenderOutcome::SurfaceInvalid;
         }
@@ -2487,6 +2493,7 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated => {
+                crate::perf::surface_event("configure_outdated");
                 let _swap = crate::perf::span(crate::perf::Stage::Swapchain);
                 let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
                 surface.configure(&self.device, &self.config);
@@ -2496,12 +2503,29 @@ impl Renderer {
                 }
                 return RenderOutcome::Retry;
             }
-            wgpu::CurrentSurfaceTexture::Lost => return RenderOutcome::SurfaceInvalid,
-            _ => return RenderOutcome::Retry,
+            wgpu::CurrentSurfaceTexture::Lost => {
+                crate::perf::surface_event("lost");
+                return RenderOutcome::SurfaceInvalid;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                crate::perf::surface_event("retry_timeout");
+                return RenderOutcome::Retry;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                crate::perf::surface_event("retry_occluded");
+                return RenderOutcome::Retry;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                crate::perf::surface_event("retry_validation");
+                return RenderOutcome::Retry;
+            }
         };
 
         drop(acquire);
-        self.draw_to(frame.texture.create_view(&Default::default()));
+        {
+            let _prepare = crate::perf::span(crate::perf::Stage::Prepare);
+            self.draw_to(frame.texture.create_view(&Default::default()));
+        }
         {
             let _present = crate::perf::span(crate::perf::Stage::Present);
             self.queue.present(frame);

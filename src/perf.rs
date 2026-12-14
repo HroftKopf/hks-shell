@@ -30,8 +30,10 @@ pub enum Stage {
     SlowUsage,
     SlowClipboard,
     FirstPresent,
+    Layout,
+    Prepare,
 }
-const STAGES: [Stage; 23] = [
+const STAGES: [Stage; 25] = [
     Stage::Configure,
     Stage::Resize,
     Stage::Refresh,
@@ -55,12 +57,29 @@ const STAGES: [Stage; 23] = [
     Stage::SlowUsage,
     Stage::SlowClipboard,
     Stage::FirstPresent,
+    Stage::Layout,
+    Stage::Prepare,
 ];
 struct Samples {
     values: [Vec<f64>; STAGES.len()],
+    surface_events: std::collections::BTreeMap<&'static str, usize>,
     last: Instant,
 }
-thread_local! {static SAMPLES:RefCell<Samples>=RefCell::new(Samples{values:std::array::from_fn(|_|Vec::new()),last:Instant::now()});}
+thread_local! {
+    static SAMPLES: RefCell<Samples> = RefCell::new(Samples {
+        values: std::array::from_fn(|_| Vec::new()),
+        surface_events: Default::default(),
+        last: Instant::now(),
+    });
+}
+
+/// Batch rare surface events with the timing report, away from presentation.
+pub fn surface_event(reason: &'static str) {
+    if scripted() {
+        SAMPLES.with(|s| *s.borrow_mut().surface_events.entry(reason).or_default() += 1);
+    }
+}
+
 /// Only the isolated process started by scripts/profile_launcher.py opts in.
 pub fn scripted() -> bool {
     static SCRIPTED: OnceLock<bool> = OnceLock::new();
@@ -146,6 +165,9 @@ pub fn report() {
     GPU_SAMPLES.with(|s| gpu_report(&mut s.borrow_mut()));
 }
 fn report_samples(s: &mut Samples) {
+    for (reason, count) in std::mem::take(&mut s.surface_events) {
+        eprintln!("[profile] surface {reason}={count}");
+    }
     if s.values.iter().all(Vec::is_empty) {
         return;
     }

@@ -2859,6 +2859,7 @@ impl App {
         if let Some(ui) = self.ui.as_mut()
             && let Some(renderer) = ui.renderer.as_mut()
         {
+            let _layout = crate::perf::span(crate::perf::Stage::Layout);
             // Set the reveal time first so set_results composes row icons at
             // the right opacity and render() fades the row text to match.
             renderer.apply_reveal(reveal_t);

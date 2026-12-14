@@ -41,6 +41,13 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(row["pss_mib"], 1.5)
             self.assertEqual(row["rss_mib"], 4)
             self.assertIsNone(row["gpu_mib"])
+            self.assertNotIn("pss_anon_mib", row)
+            (proc / "smaps_rollup").write_text(
+                "Rss: 4096 kB\nPss: 1536 kB\nPss_Anon: 1024 kB\nPss_File: 512 kB\nPss_Shmem: 0 kB\n")
+            row = profile.memory(proc, "idle", 77)
+            self.assertEqual(row["pss_anon_mib"], 1)
+            self.assertEqual(row["pss_file_mib"], 0.5)
+            self.assertEqual(row["pss_shmem_mib"], 0)
 
     def test_nvidia_graphics_records_are_pid_scoped(self):
         xml = """<nvidia_smi_log><gpu><processes>
@@ -70,6 +77,21 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(events.samples["GpuEffectTotal"], [0.42])
         self.assertEqual(profile.distribution(events.samples["Frame"]),
                          dict(n=3, median=7, p95=150, p99=150, max=150))
+
+    def test_surface_events_and_first_refresh_exclude_warmup_and_later_opens(self):
+        events = profile.Events(io.StringIO(
+            "[profile] surface configure_new=1\n[profile] samples Refresh [41.0]\n"
+            "[memory] file-index files=0 dirs=1\n[profile] ready\n[profile] visible scale=1.2\n"
+            "[profile] surface configure_reattach=1\n[profile] samples Refresh [9.5, 0.2]\n"
+            "[profile] samples Prepare [0.6, 0.3]\n[profile] hidden\n"
+            "[profile] visible scale=1.2\n[profile] surface configure_reattach=1\n"
+            "[profile] surface configure_outdated=3\n[profile] samples Refresh [15.3]\n"
+            "[profile] samples Layout [4.1]\n[profile] hidden\n"
+        ))
+        for phase in ("ready", "visible", "hidden", "visible", "hidden"):
+            events.wait(phase)
+        self.assertEqual(events.first_cycle_ms, {"Refresh": 9.5, "Prepare": 0.6})
+        self.assertEqual(events.surface_events, {"configure_reattach": 2, "configure_outdated": 3})
 
     def test_abort_on_early_exit_or_out_of_order_event(self):
         for log in ["[profile] ready\n", "[profile] hidden\n", "failed\n"]:
