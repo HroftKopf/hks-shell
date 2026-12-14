@@ -10,6 +10,20 @@ fn profile(liquid:bool)->String{
     let (passes,offset)=if liquid{(1,"1.5")}else{(3,"3.0")};
     format!("{HEADER}blur {{\n    off false\n    passes {passes}\n    offset {offset}\n    noise 0.0\n    saturation 1.0\n}}\n")
 }
+// Optional Niri-glass compatible background-effect extension. Scope the
+// extra optics to our surfaces, not every third-party window. Do not force
+// blur or xray on an application that did not request it.
+fn optical_profile(liquid:bool)->String{
+    let (strength,edge,glow)=if liquid{("3.0","0.20","0.02")}else{("0.0","0.0","0.0")};
+    let optics=format!("    background-effect {{\n        xray false\n        liquid-glass {{\n            refraction-strength {strength}\n            power-factor 3.0\n            refraction-power 1.0\n            glow-weight {glow}\n            glow-bias 0.0\n            edge-lighting {edge}\n            fringing 0.0\n            refraction-dilute 0.0\n            dilute-strength 0.0\n            dilute-fringing 0.0\n            physical-refraction 0.0\n            lens-distortion 0.0\n            brightness 1.0\n            contrast 1.0\n            saturation 1.0\n            vibrancy 0.0\n            adaptive-dim 0.0\n            adaptive-boost 0.0\n            edge-padding 0.0\n        }}\n    }}\n");
+    format!("layer-rule {{\n    match namespace=\"^hks-shell(-continuous|-notifications)?$\"\n{optics}}}\nwindow-rule {{\n    match app-id=\"^hks-shell-settings$\"\n{optics}}}\n")
+}
+fn validator(config:&Path)->Result<std::process::Output,String>{
+    // A separate patched Niri binary may be selected explicitly. Never install
+    // or launch a replacement compositor from the shell.
+    let binary=std::env::var_os("HKS_NIRI_BIN").filter(|p|!p.is_empty()).unwrap_or_else(||"niri".into());
+    Command::new(binary).arg("validate").arg("--config").arg(config).output().map_err(|e|e.to_string())
+}
 fn main_path()->Result<PathBuf,String>{
     if let Some(path)=std::env::var_os("HKS_NIRI_CONFIG").filter(|p|!p.is_empty()){return Ok(path.into());}
     if let Some(path)=std::env::var_os("NIRI_CONFIG").filter(|p|!p.is_empty()){return Ok(path.into());}
@@ -34,11 +48,11 @@ fn install_main(original:&str,include:&str)->String{
     if !result.ends_with('\n'){result.push('\n');}
     result.push_str(include);result.push('\n');result
 }
-pub(crate) fn apply(liquid:bool)->Result<(),String>{
+pub(crate) fn apply(liquid:bool)->Result<bool,String>{
     if std::env::var_os("NIRI_SOCKET").is_none(){return Err("Niri session not detected".into());}
     apply_to(&main_path()?,liquid)
 }
-fn apply_to(main:&Path,liquid:bool)->Result<(),String>{
+fn apply_to(main:&Path,liquid:bool)->Result<bool,String>{
     let err=|e:io::Error|e.to_string();
     let meta=fs::symlink_metadata(main).map_err(err)?;
     if !meta.file_type().is_file(){return Err("Niri config is not a regular file; set HKS_NIRI_CONFIG to the real config".into());}
@@ -62,15 +76,26 @@ fn apply_to(main:&Path,liquid:bool)->Result<(),String>{
     let tmp_profile=parent.join(&tmp_name);
     let tmp_main=parent.join(format!(".hks-niri-{suffix}.kdl"));
     stage(&tmp_profile,&next,None).map_err(err)?;
-    let result=(||->Result<(),String>{
+    let result=(||->Result<bool,String>{
         // Validate the full candidate config, including its original relative
         // includes, before touching the live config or managed profile.
         let candidate=install_main(&original,&format!("include \"{tmp_name}\""));
         stage(&tmp_main,&candidate,Some(meta.permissions())).map_err(err)?;
-        let checked=Command::new("niri").arg("validate").arg("--config").arg(&tmp_main).output().map_err(err)?;
+        let checked=validator(&tmp_main)?;
         if !checked.status.success(){
             let detail=String::from_utf8_lossy(&checked.stderr);
             return Err(format!("Niri validation failed: {}",detail.lines().last().unwrap_or("see niri validate")));
+        }
+        // Probe the optional compositor extension by validating a complete
+        // candidate. A stock Niri rejects the unknown node; in that case
+        // retain the already-validated blur-only profile.
+        let enhanced=format!("{next}{}",optical_profile(liquid));
+        fs::remove_file(&tmp_profile).map_err(err)?;
+        stage(&tmp_profile,&enhanced,None).map_err(err)?;
+        let optical=validator(&tmp_main)?.status.success();
+        if !optical{
+            fs::remove_file(&tmp_profile).map_err(err)?;
+            stage(&tmp_profile,&next,None).map_err(err)?;
         }
         if fs::read_to_string(main).map_err(err)?!=original{return Err("Niri config changed externally; retry".into());}
         if fs::read_to_string(&target).ok()!=old_profile{return Err("Glass profile changed externally; retry".into());}
@@ -88,7 +113,7 @@ fn apply_to(main:&Path,liquid:bool)->Result<(),String>{
         }
         fs::rename(&tmp_profile,&target).map_err(err)?;
         if original!=next_main{fs::rename(&tmp_main,main).map_err(err)?;}
-        Ok(())
+        Ok(optical)
     })();
     let _=fs::remove_file(&tmp_profile);
     let _=fs::remove_file(&tmp_main);
@@ -102,6 +127,12 @@ mod tests{
         assert!(profile(true).contains("passes 1\n    offset 1.5"));
         assert!(profile(false).contains("passes 3\n    offset 3.0"));
         assert!(profile(true).contains("off false"));
+    }
+    #[test]fn optics_are_neutral_in_frosted_and_active_only_in_liquid(){
+        let frost=optical_profile(false);let liquid=optical_profile(true);
+        assert!(frost.contains("refraction-strength 0.0"));assert!(frost.contains("lens-distortion 0.0"));
+        assert!(liquid.contains("refraction-strength 3.0"));
+        assert!(liquid.contains("hks-shell-settings"));assert!(!liquid.contains("blur true"));
     }
     #[test]fn managed_include_is_last_and_idempotent(){
         let src="// keep\nblur {\n    passes 5\n}\ninclude \"other.kdl\"\n";

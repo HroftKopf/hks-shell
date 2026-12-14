@@ -720,7 +720,9 @@ impl Settings {
                     Ok(())=>{
                         self.config=crate::config::Config::load();
                         self.status=Some(match crate::system_glass::apply(liquid){
-                            Ok(())=>"System glass profile saved; Niri reloads automatically.".into(),
+                            Ok(true)=>"System glass saved with compositor optics.".into(),
+                            Ok(false) if liquid=>"System glass saved; Niri blur only (no compositor refraction).".into(),
+                            Ok(false)=>"System glass profile saved; Niri reloads automatically.".into(),
                             Err(e)=>format!("Shell saved; Niri profile not applied: {e}"),
                         });
                     },
