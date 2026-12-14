@@ -1,5 +1,4 @@
-//! Apply a global Niri blur profile without rewriting unrelated KDL settings.
-//! The last positional include overrides only the blur fields.
+//! Validate the managed Niri include against the selected compositor before installing it.
 use std::{
     fs,
     io::{self, Write},
@@ -8,15 +7,60 @@ use std::{
 };
 
 const NAME: &str = "hks-shell-system-glass.kdl";
+#[cfg(test)]
 const INCLUDE: &str = "include \"hks-shell-system-glass.kdl\"";
 const HEADER: &str = "// Managed by hks-shell: system glass style\n";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Backend {
+    NiriLg,
+    NiriGlass,
+    Stock,
+}
 
 fn profile(liquid: bool) -> String {
     let (passes, offset) = if liquid { (1, "1.5") } else { (3, "3.0") };
     format!(
-        "{HEADER}blur {{\n    off false\n    passes {passes}\n    offset {offset}\n    noise 0.0\n    saturation 1.0\n}}\n"
+        "{HEADER}blur {{\n    on\n    passes {passes}\n    offset {offset}\n    noise 0.0\n    saturation 1.0\n}}\n"
     )
 }
+
+// The niri-lg layer lab uses a 40px bevel capped at half the material height.
+// The standalone lens intentionally has no diffusion so the bend is easy to inspect.
+fn lg_material(frost: f32) -> String {
+    format!(
+        r#"        liquid-glass {{
+            refraction 100
+            depth 40
+            frost {frost:.1}
+            dispersion 5
+            highlight 20
+        }}
+"#
+    )
+}
+
+fn lg_launcher(liquid: bool) -> String {
+    // Only the continuous namespace sends a material region. Without it
+    // the compositor would use the entire backing surface, including shadows.
+    let material = if liquid {
+        lg_material(1.8)
+    } else {
+        "        liquid-glass { off; }\n".into()
+    };
+    let radius = crate::config::CORNER_RADIUS;
+    format!(
+        r#"layer-rule {{
+    match namespace="^hks-shell-continuous$"
+    geometry-corner-radius {radius}
+    background-effect {{
+        xray false
+{material}    }}
+}}
+"#
+    )
+}
+
 // Optional Niri-glass compatible background-effect extension. Scope the
 // extra optics to our surfaces, not every third-party window. Do not force
 // blur or xray on an application that did not request it.
@@ -33,18 +77,49 @@ fn optical_profile(liquid: bool) -> String {
         "layer-rule {{\n    match namespace=\"^hks-shell(-continuous|-notifications)?$\"\n{optics}}}\nwindow-rule {{\n    match app-id=\"^hks-shell-settings$\"\n{optics}}}\n"
     )
 }
-fn validator(config: &Path) -> Result<std::process::Output, String> {
+enum Validation {
+    Accepted,
+    Rejected(String),
+}
+
+fn validate(config: &Path) -> Result<Validation, String> {
     // A separate patched Niri binary may be selected explicitly. Never install
     // or launch a replacement compositor from the shell.
     let binary = std::env::var_os("HKS_NIRI_BIN")
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "niri".into());
-    Command::new(binary)
+    let output = Command::new(binary)
         .arg("validate")
         .arg("--config")
         .arg(config)
         .output()
-        .map_err(|e| e.to_string())
+        .map_err(|e| format!("Could not run niri validate: {e}"))?;
+    if output.status.success() {
+        return Ok(Validation::Accepted);
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("invalid KDL");
+    Ok(Validation::Rejected(detail.to_owned()))
+}
+
+// Only a rejected KDL candidate should trigger a fallback. An I/O error
+// or a missing validator must leave the live configuration untouched.
+fn select_backend(
+    mut probe: impl FnMut(Backend) -> Result<Validation, String>,
+) -> Result<Backend, String> {
+    for backend in [Backend::NiriLg, Backend::NiriGlass] {
+        if matches!(probe(backend)?, Validation::Accepted) {
+            return Ok(backend);
+        }
+    }
+    match probe(Backend::Stock)? {
+        Validation::Accepted => Ok(Backend::Stock),
+        Validation::Rejected(error) => Err(format!("Niri validation failed: {error}")),
+    }
 }
 fn main_path() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("HKS_NIRI_CONFIG").filter(|p| !p.is_empty()) {
@@ -94,21 +169,29 @@ fn install_main(original: &str, include: &str, managed: &str) -> String {
     result.push('\n');
     result
 }
-pub(crate) fn apply(liquid: bool) -> Result<bool, String> {
+pub(crate) fn apply(liquid: bool) -> Result<Backend, String> {
     if std::env::var_os("NIRI_SOCKET").is_none() {
         return Err("Niri session not detected".into());
     }
-    let next = profile(liquid);
-    let enhanced = format!("{next}{}", optical_profile(liquid));
-    apply_profile(&main_path()?, NAME, HEADER, &next, &enhanced)
+    apply_profile(&main_path()?, NAME, HEADER, |backend| {
+        let mut text = profile(liquid);
+        match backend {
+            Backend::NiriLg => text.push_str(&lg_launcher(liquid)),
+            Backend::NiriGlass => text.push_str(&optical_profile(liquid)),
+            Backend::Stock => {}
+        }
+        text
+    })
 }
 
 // Separate include, scoped only to the test lens. Never alter global blur.
 const LAB_NAME: &str = "hks-shell-glass-lab.kdl";
 const LAB_HEADER: &str = "// Managed by hks-shell: Glass Lab only\n";
-fn lab_profile(optics: bool) -> String {
-    let optical = if optics {
-        r#"        liquid-glass {
+fn lab_profile(backend: Backend) -> String {
+    let optical = match backend {
+        Backend::NiriLg => lg_material(0.0),
+        Backend::Stock => String::new(),
+        Backend::NiriGlass => r#"        liquid-glass {
             refraction-strength 12.0
             power-factor 3.0
             refraction-power 1.0
@@ -128,8 +211,7 @@ fn lab_profile(optics: bool) -> String {
             adaptive-boost 0.0
         }
 "#
-    } else {
-        ""
+        .into(),
     };
     format!(
         "{LAB_HEADER}window-rule {{\n    match app-id=\"^hks-shell-glass-lab-liquid$\"\n    open-floating true\n    focus-ring {{ off; }}\n    border {{ off; }}\n    shadow {{ off; }}\n    geometry-corner-radius 48\n    background-effect {{\n        blur false\n        xray false\n        noise 0.0\n{optical}    }}\n}}\n"
@@ -139,21 +221,15 @@ pub(crate) fn apply_lab() -> Result<bool, String> {
     if std::env::var_os("NIRI_SOCKET").is_none() {
         return Err("Niri session not detected".into());
     }
-    apply_profile(
-        &main_path()?,
-        LAB_NAME,
-        LAB_HEADER,
-        &lab_profile(false),
-        &lab_profile(true),
-    )
+    apply_profile(&main_path()?, LAB_NAME, LAB_HEADER, lab_profile)
+        .map(|backend| backend != Backend::Stock)
 }
 fn apply_profile(
     main: &Path,
     name: &str,
     header: &str,
-    next: &str,
-    enhanced: &str,
-) -> Result<bool, String> {
+    render: impl Fn(Backend) -> String,
+) -> Result<Backend, String> {
     let err = |e: io::Error| e.to_string();
     let meta = fs::symlink_metadata(main).map_err(err)?;
     if !meta.file_type().is_file() {
@@ -192,30 +268,19 @@ fn apply_profile(
     let tmp_name = format!(".hks-glass-{suffix}.kdl");
     let tmp_profile = parent.join(&tmp_name);
     let tmp_main = parent.join(format!(".hks-niri-{suffix}.kdl"));
-    stage(&tmp_profile, next, None).map_err(err)?;
-    let result = (|| -> Result<bool, String> {
+    let result = (|| -> Result<Backend, String> {
         // Validate the full candidate config, including its original relative
         // includes, before touching the live config or managed profile.
         let candidate = install_main(&original, &format!("include \"{tmp_name}\""), &include);
         stage(&tmp_main, &candidate, Some(meta.permissions())).map_err(err)?;
-        let checked = validator(&tmp_main)?;
-        if !checked.status.success() {
-            let detail = String::from_utf8_lossy(&checked.stderr);
-            return Err(format!(
-                "Niri validation failed: {}",
-                detail.lines().last().unwrap_or("see niri validate")
-            ));
-        }
-        // Probe the optional compositor extension by validating a complete
-        // candidate. A stock Niri rejects the unknown node; in that case
-        // retain the already-validated blur-only profile.
-        fs::remove_file(&tmp_profile).map_err(err)?;
-        stage(&tmp_profile, enhanced, None).map_err(err)?;
-        let optical = validator(&tmp_main)?.status.success();
-        if !optical {
-            fs::remove_file(&tmp_profile).map_err(err)?;
-            stage(&tmp_profile, next, None).map_err(err)?;
-        }
+        let backend = select_backend(|backend| {
+            stage(&tmp_profile, &render(backend), None).map_err(err)?;
+            let checked = validate(&tmp_main)?;
+            if matches!(checked, Validation::Rejected(_)) {
+                fs::remove_file(&tmp_profile).map_err(err)?;
+            }
+            Ok(checked)
+        })?;
         if fs::read_to_string(main).map_err(err)? != original {
             return Err("Niri config changed externally; retry".into());
         }
@@ -238,7 +303,7 @@ fn apply_profile(
         if original != next_main {
             fs::rename(&tmp_main, main).map_err(err)?;
         }
-        Ok(optical)
+        Ok(backend)
     })();
     let _ = fs::remove_file(&tmp_profile);
     let _ = fs::remove_file(&tmp_main);
@@ -252,7 +317,59 @@ mod tests {
     fn both_profiles_enable_blur() {
         assert!(profile(true).contains("passes 1\n    offset 1.5"));
         assert!(profile(false).contains("passes 3\n    offset 3.0"));
-        assert!(profile(true).contains("off false"));
+        for liquid in [true, false] {
+            let text = profile(liquid);
+            assert!(text.contains("blur {\n    on\n"));
+            assert!(!text.contains("off false"));
+        }
+    }
+    #[test]
+    fn lg_only_refracts_the_region_aware_launcher() {
+        let liquid = lg_launcher(true);
+        assert!(liquid.contains(r#"namespace="^hks-shell-continuous$""#));
+        assert!(liquid.contains("geometry-corner-radius 27\n"));
+        for setting in [
+            "refraction 100",
+            "depth 40",
+            "frost 1.8",
+            "dispersion 5",
+            "highlight 20",
+        ] {
+            assert!(liquid.lines().any(|line| line.trim() == setting));
+        }
+        assert!(!liquid.contains("blur true"));
+        assert!(!liquid.contains("refraction-strength"));
+        assert!(!liquid.contains("window-rule"));
+        let frosted = lg_launcher(false);
+        assert!(frosted.contains("liquid-glass { off; }"));
+        assert!(!frosted.contains("refraction"));
+    }
+    #[test]
+    fn validation_stops_at_the_first_compatible_profile() {
+        let order = [Backend::NiriLg, Backend::NiriGlass, Backend::Stock];
+        for (index, accepted) in order.into_iter().enumerate() {
+            let mut tried = Vec::new();
+            let selected = select_backend(|backend| {
+                tried.push(backend);
+                Ok(if backend == accepted {
+                    Validation::Accepted
+                } else {
+                    Validation::Rejected("unknown node".into())
+                })
+            });
+            assert_eq!(selected, Ok(accepted));
+            assert_eq!(tried, order[..=index]);
+        }
+    }
+    #[test]
+    fn invalid_config_and_missing_validator_never_select_a_profile() {
+        let invalid = select_backend(|_| Ok(Validation::Rejected("bad config".into())));
+        assert!(invalid.unwrap_err().contains("bad config"));
+        let missing = select_backend(|backend| {
+            assert_eq!(backend, Backend::NiriLg);
+            Err("missing validator".into())
+        });
+        assert_eq!(missing.unwrap_err(), "missing validator");
     }
     #[test]
     fn optics_are_neutral_in_frosted_and_active_only_in_liquid() {
@@ -266,8 +383,14 @@ mod tests {
     }
     #[test]
     fn lab_profile_is_scoped() {
-        let plain = lab_profile(false);
-        let optical = lab_profile(true);
+        let plain = lab_profile(Backend::Stock);
+        let optical = lab_profile(Backend::NiriGlass);
+        let lg = lab_profile(Backend::NiriLg);
+        assert!(lg.contains("refraction 100"));
+        assert!(lg.contains("frost 0.0"));
+        assert!(lg.contains("blur false"));
+        assert!(!lg.contains("layer-rule"));
+        assert!(!lg.contains("passes "));
         assert!(plain.contains("hks-shell-glass-lab-liquid"));
         assert!(plain.contains("blur false"));
         assert!(optical.contains("blur false"));

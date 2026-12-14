@@ -34,40 +34,41 @@ Current material tuning: the optical preview uses colored registration bands and
 
 
 ### Frosted and Liquid material profiles
-Appearance selects Frosted (default) or Liquid independently of Clear–Tinted density. The local controls and optical preview share the selected profile: Frosted uses the original separable Gaussian radius with weaker rim displacement; Liquid scales both Gaussian axes to 18% and uses stronger displacement and lighter tint. The launcher reloads the same setting from `[glass].liquid_glass_enabled`; Frosted requests the compositor blur region, Liquid clears it because the available Wayland background-effect protocol cannot set a per-surface radius or sample desktop pixels. On a compositor without that protocol the compositor-owned layer rule is unchanged. The launcher input region remains contour-matched in both modes. Actual desktop refraction needs compositor support. Switching mode removes a previous manual launcher opacity override, like adjusting the shared density slider; Reduce transparency still takes precedence.
 
+In the full edition, choose **Settings → Appearance → System glass style**. Select Liquid Glass again after upgrading to regenerate a previously saved profile. The Clear–Tinted slider controls density separately. Switching styles clears the launcher opacity override. Reduce transparency still takes precedence.
 
-### System glass style (supersedes the previous launcher blur opt-out)
-The full-width Appearance selector applies the shell material and writes a managed Niri global blur profile: Liquid uses one Kawase pass with offset 1.0; Frosted uses three passes with offset 3.0. Both launcher modes continue requesting their contour blur region. Niri applies the global blur to all blur-enabled windows/layers (opaque apps do not become transparent). The Settings sidebar also changes tint opacity. On first selection the existing Niri config is validated with a staged last include and backed up before adding the managed include. Further selections update only that profile. Niri watches the include. A validation failure is shown in Settings; the shell selection remains saved. HKS_NIRI_CONFIG may specify a non-default regular config file. Actual desktop refraction is still compositor-dependent.
+Both styles request a backdrop region matching the launcher contour. In Settings, glass controls sample previously painted content inside the window. Desktop refraction behind the launcher requires compositor support.
 
+| Style | Global Niri blur | Launcher on niri-lg |
+| --- | --- | --- |
+| Frosted Glass | 3 passes, offset 3.0 | Diffusion only, lens off |
+| Liquid Glass | 1 pass, offset 1.5 | Convex lens with light diffusion (frost 1.8) |
 
-### Strict material separation
-Frosted is now diffusion only: local Gaussian blur at full radius, no displacement, no analytic optical rim. Liquid uses 22% of the Gaussian sampling radius in both axes and a 12 design-pixel bevel displacement coefficient with smooth falloff towards the center; the actual displacement peak is lower. The same density slider does not change the material identity. Niri keeps nonzero blur in both profiles (Liquid 1 pass / 1.5 offset, Frosted 3 / 3.0). Notification tint follows the selected profile on snapshot updates. Stock Niri exposes blur, not desktop texture sampling or refraction: the true refraction here applies only to painter-ordered local UI layers; compositor support is required for refraction behind the launcher and other windows.
+The global blur setting affects other blur-enabled windows and layers. The [niri-lg](https://github.com/HroftKopf/niri-lg/tree/feature/hks-glass-26.04) lens rule matches only `hks-shell-continuous`. The compositor uses the client material region to exclude the shadow and unused transparent space. The 40 logical pixel bevel is capped at half the shorter side, or 27 pixels for a 54 pixel high launcher. The foreground is drawn over the refracted backdrop.
 
+### Compositor selection
 
-### Optional compositor optics
-When the running compositor's validator supports the `background-effect { liquid-glass { ... } }` schema from [Niri-glass](https://github.com/zaroutt/Niri-glass), the same system selector adds validated rules scoped to hks-shell launcher/notification layers and Settings. Frosted sets refraction and optical lighting to zero; Liquid enables refraction while retaining the light global blur. The extension candidate is validated before writing live files; if rejected, the already-validated stock Niri blur profile is used instead and Settings reports the fallback. `HKS_NIRI_BIN` can point to the running patched compositor's executable if it is not named `niri` on PATH. The helper does not install or replace Niri. Other windows keep their existing background-effect rules and share the global blur profile.
+hks-shell validates the complete staged configuration with `niri validate`. It tries the niri-lg rule first, then the [Niri-glass](https://github.com/zaroutt/Niri-glass) extension, then ordinary Niri blur. Settings reports which Liquid profile was saved. Validation checks configuration compatibility. The running compositor must also support the selected profile.
 
+If your session uses a different binary or a separate configuration, point Settings at the matching paths. Both overrides are optional.
+
+```sh
+HKS_NIRI_BIN=/absolute/path/to/niri \
+HKS_NIRI_CONFIG=/absolute/path/to/config.kdl \
+hks-shell --settings
+```
+
+On first use the helper backs up the regular Niri config file and appends an include for `hks-shell-system-glass.kdl`. A failed validation leaves the live Niri files untouched. The shell preference is still saved. hks-shell never installs or replaces the compositor.
 
 ### Liquid header optics refinement
 The Liquid search and navigation capsules now have a low-density near-neutral tint (4–20%), no idle outline, and a lighter external shadow. Dark mode uses a backing-like tint instead of an elevated grey fill. The shader removes the broad white sheen and computes a narrow directional glint and opposing lowlight from the luminance of the actual sampled local background. Both blur axes use 16% of the Frosted radius and the refraction bevel narrows according to the control height. Focus styling and painter-order scrolling remain unchanged. The Frosted shader and material values remain unchanged. This targets the supplied light macOS reference without assuming the dark theme has identical colors.
 
 
 ### Standalone Glass Lab
-Run `hks-shell --glass-lab` (or `cargo run --release -- --glass-lab`). A fixed-size 240 × 96 logical-pixel xdg-toplevel floats on Niri and displays only a white capsule at 28% opacity. No synthetic backdrop, blur, refraction, outline or shadow is requested. Drag anywhere inside it with the left button (native compositor move using the Wayland button serial); right click or Escape closes it. This mode is independent of Settings and launcher IPC. The optional shipped Niri fragment has a dedicated app-id rule to suppress compositor decorations and forced blur. No existing Niri configuration is modified by launching this test. Niri defaults to floating fixed-size windows; a user override may require the explicit rule.
 
+In the full edition, run `hks-shell --glass-lab` to move a 240 × 96 lens over real windows. Drag with the left mouse button. Right-click or press Escape to close. Use `--glass-lab-flat` for the plain 28% opacity reference.
 
-### Glass Lab: first Liquid lens
-Based on Apple's [Meet Liquid Glass](https://developer.apple.com/videos/play/wwdc2025/219/) and [Materials](https://developer.apple.com/design/human-interface-guidelines/materials), the test lens keeps its center highly translucent and uses edge-localized optics. `--glass-lab` requests desktop blur with a 3.5% neutral tint. It adds a separately validated Niri include scoped exclusively to the new `hks-shell-glass-lab-liquid` app ID. On Niri-glass the optical extension requests refraction strength 6, mild edge lighting, no chromatic fringing or center dome distortion. Stock Niri falls back to actual compositor blur and a thin client-side rim, and logs that refraction is unavailable. The lab does not alter global blur strength (use the existing Liquid system profile for weak blur), or modify other UI elements. `--glass-lab-flat` restores the previous unblurred 28% opacity reference. Drag/close controls and dimensions remain the same. No compositor replacement, desktop screenshot or generated backdrop is used.
-
-
-### Glass Lab: zero blur
-The lab now explicitly disables blur in both the Wayland request and the scoped compositor rule. The optional compositor refraction settings, tint and rim remain unchanged. Global blur and other shell surfaces are not modified. Reopening the lab refreshes its managed include. On stock Niri this yields a clear capsule with an analytic rim, not desktop refraction.
-
-
-### Glass Lab: refraction with no blur
-The Niri-glass `render_params_for_tile` path returns early for `Some(empty_region)`, suppressing the entire background effect. A valid optical lab now leaves the Wayland background-effect object uncreated (region unset); its dedicated rule still sets `blur false`. This allows the compositor to sample the original unblurred framebuffer and refract it, clipped by the 48px geometry radius. The initial refraction-strength coefficient is increased to 12 for a visible test. Stock Niri still cannot refract desktop pixels; the startup log explicitly distinguishes that fallback from a validated optical rule. No global blur or other windows are changed.
-
+The optical lab refreshes a separate validated include, `hks-shell-glass-lab.kdl`, scoped to `hks-shell-glass-lab-liquid`. It leaves the global blur profile alone. The Wayland blur region stays unset because an explicitly empty region can suppress the entire background effect. On niri-lg the lens uses the launcher optics with zero frost so the bend is easy to inspect. Niri-glass uses its own optical rule. Stock Niri shows a clear capsule with a client-side rim and logs that desktop refraction is unavailable.
 
 ### Local refraction test scene (stock Niri)
 `hks-shell --glass-lab-scene` opens a separate 880×520 logical-pixel window containing a 240×96 draggable lens over color bands, a grid and light/dark text. The WGPU renderer snapshots the actual painter-ordered local background and samples it with an analytic circular capsule SDF and smooth 14px bevel displacement (18px coefficient). The lab samples the unblurred texture directly, with thin directional rim highlights and 3.5% tint. Space toggles refraction for A/B comparison; drag the capsule with the left button, drag outside it to move the window, Escape or right click closes. No compositor modification or desktop capture; the effect applies only inside this test window. Existing launcher, settings and desktop glass modes remain unchanged.

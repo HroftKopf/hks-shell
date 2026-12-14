@@ -2542,8 +2542,8 @@ impl App {
                         for &[x, y, w, h] in &rects {
                             region.add(x, y, w, h);
                         }
-                        // Both materials retain compositor blur. Niri's global
-                        // managed profile controls the actual blur strength.
+                        // niri-lg also uses these bounds for its lens. Keep the
+                        // shadow and unused fixed canvas outside the material.
                         effect.set_blur_region(Some(&region));
                         // Shadow margin is transparent to pointer input.
                         ui.layer_surface

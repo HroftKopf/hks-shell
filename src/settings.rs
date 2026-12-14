@@ -1857,14 +1857,17 @@ impl Settings {
                 Ok(()) => {
                     self.config = crate::config::Config::load();
                     self.status = Some(match crate::system_glass::apply(liquid) {
-                        Ok(true) => "System glass saved with compositor optics.".into(),
-                        Ok(false) if liquid => {
-                            "System glass saved; Niri blur only (no compositor refraction).".into()
+                        Ok(_) if !liquid => "Frosted profile saved. Refraction off.".into(),
+                        Ok(crate::system_glass::Backend::NiriLg) => {
+                            "niri-lg launcher refraction profile saved.".into()
                         }
-                        Ok(false) => {
-                            "System glass profile saved; Niri reloads automatically.".into()
+                        Ok(crate::system_glass::Backend::NiriGlass) => {
+                            "Niri-glass refraction profile saved.".into()
                         }
-                        Err(e) => format!("Shell saved; Niri profile not applied: {e}"),
+                        Ok(crate::system_glass::Backend::Stock) => {
+                            "Saved with blur only. Check HKS_NIRI_BIN for refraction.".into()
+                        }
+                        Err(e) => format!("Shell saved. Niri profile unchanged ({e})"),
                     });
                 }
                 Err(e) => self.status = Some(format!("Could not save Glass material: {e}")),

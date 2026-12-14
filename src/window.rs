@@ -1088,7 +1088,7 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
             }
             Ok(false) => {
                 eprintln!(
-                    "[glass-lab] WARNING: compositor validator rejected the liquid-glass rule. This is only transparent glass with a client rim, NOT refraction. Use a running Niri-glass-compatible compositor and matching HKS_NIRI_BIN."
+                    "[glass-lab] Desktop refraction unavailable. Check that HKS_NIRI_BIN matches the running niri-lg or Niri-glass build."
                 );
                 false
             }
