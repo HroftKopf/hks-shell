@@ -93,6 +93,38 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(events.first_cycle_ms, {"Refresh": 9.5, "Prepare": 0.6})
         self.assertEqual(events.surface_events, {"configure_reattach": 2, "configure_outdated": 3})
 
+    def test_reopen_groups_only_count_outdated_before_the_first_present(self):
+        events = profile.Events(io.StringIO(
+            "[profile] index_ms=86.4\n[memory] file-index files=500 dirs=3\n"
+            "[gpu-lifetime] startup prewarm in 78.9 ms; no mapped window\n"
+            "[profile] ready\n[profile] samples FirstPresent [12.0]\n[profile] hidden\n"
+            "[profile] surface configure_outdated=2\n"
+            "[profile] surface outdated_before_first_present=2\n"
+            "[profile] samples FirstPresent [9.5]\n[profile] hidden\n"
+            "[profile] surface configure_outdated=1\n"
+            "[profile] samples FirstPresent [5.1]\n[profile] hidden\n"
+        ))
+        for phase in ("ready", "hidden", "hidden", "hidden"):
+            events.wait(phase)
+        self.assertEqual(events.setup_parts_ms, {"index": 86.4, "prewarm": 78.9})
+        self.assertEqual(events.samples["ReopenWithOutdated"], [9.5])
+        self.assertEqual(events.samples["ReopenNoOutdated"], [5.1])
+
+    def test_idle_mappings_keep_only_aggregated_pss(self):
+        with tempfile.TemporaryDirectory() as folder:
+            proc = Path(folder)
+            self.assertIsNone(profile.idle_mappings(proc))
+            (proc / "exe").symlink_to("/tmp/private/hks-shell")
+            names = ["/tmp/private/hks-shell", "[heap]", "", "/path/My Font.ttf",
+                     "/usr/lib/libnvidia-glcore.so.123", "/usr/lib/libvulkan.so",
+                     "/usr/lib/libc.so.6", "/home/user/private"]
+            (proc / "smaps").write_text("".join(
+                f"0001-0010 r--p 00000000 00:00 0   {name}\n"
+                "Pss: 512 kB\nSwapPss: 2048 kB\nPss_Dirty: 12 kB\n" for name in names))
+            self.assertEqual(profile.idle_mappings(proc), {
+                "executable": 0.5, "heap": 0.5, "anonymous": 0.5, "fonts": 0.5,
+                "graphics_libs": 1.0, "other_libs": 0.5, "other": 0.5})
+
     def test_abort_on_early_exit_or_out_of_order_event(self):
         for log in ["[profile] ready\n", "[profile] hidden\n", "failed\n"]:
             with self.assertRaises(RuntimeError):

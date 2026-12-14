@@ -569,6 +569,7 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
 /// actually search (documents, sources) are already in — not whatever deep
 /// subtree a depth-first walk happened to descend into first.
 fn build_index() -> Index {
+    let started = crate::perf::scripted().then(std::time::Instant::now);
     let mut files = FileTable::default();
     let mut dir_set = HashSet::new();
 
@@ -607,6 +608,12 @@ fn build_index() -> Index {
     }
 
     let index = Index::new(files, dir_set);
+    if let Some(started) = started {
+        eprintln!(
+            "[profile] index_ms={:.3}",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     if std::env::var_os("HKS_MEMORY_PROFILE").is_some() {
         let (entry_payload, entry_storage) = index.entry_bytes();
         let directory_payload: usize = index.dir_set.iter().map(|p| p.as_os_str().len()).sum();

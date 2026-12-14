@@ -107,6 +107,47 @@ def memory(proc, phase, cycle):
     return row
 
 
+def idle_mappings(proc):
+    """Approximate PSS by mapping. Keep only fixed labels, never local paths."""
+    totals = collections.Counter()
+    group = "other"
+    try:
+        executable = os.readlink(proc / "exe")
+        with (proc / "smaps").open(errors="replace") as stream:
+            for line in stream:
+                if line.startswith("Pss:"):
+                    totals[group] += int(line.split()[1])
+                elif re.match(r"^[0-9a-f]+-[0-9a-f]+ ", line):
+                    fields = line.rstrip().split(None, 5)
+                    path = fields[5] if len(fields) == 6 else ""
+                    name = os.path.basename(path).lower()
+                    if path == executable:
+                        group = "executable"
+                    elif path == "[heap]":
+                        group = "heap"
+                    elif not path or path.startswith("[anon:"):
+                        group = "anonymous"
+                    elif name.endswith((".ttf", ".ttc", ".otf")):
+                        group = "fonts"
+                    elif ".so" in name:
+                        graphics = ("nvidia", "vulkan", "libegl", "libgl", "libdrm", "mesa", "_dri.")
+                        group = "graphics_libs" if any(tag in name for tag in graphics) else "other_libs"
+                    else:
+                        group = "other"
+    except OSError:
+        return None
+    return {key: round(value / 1024, 3) for key, value in totals.items()} or None
+
+
+def checkout_revision():
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short=12", "HEAD"], cwd=ROOT, text=True,
+            stderr=subprocess.DEVNULL, timeout=3).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def distribution(values):
     ordered = sorted(values)
     n = len(ordered)
@@ -123,6 +164,8 @@ class Events:
         self.lines = queue.Queue()
         self.samples = collections.defaultdict(list)
         self.surface_events = collections.Counter()
+        self.setup_parts_ms = {}
+        self.outdated_before_present = False
         self.first_cycle_ms = None
         self.index = {}
         self.icons = {}
@@ -142,7 +185,14 @@ class Events:
             _, _, stage, raw = line.split(" ", 3)
             self.samples[stage].extend(json.loads(raw))
         elif line.startswith("[profile] surface "):
-            self.surface_events.update(counters(line))
+            counts = counters(line)
+            self.surface_events.update(counts)
+            if counts.get("outdated_before_first_present"):
+                self.outdated_before_present = True
+        elif line.startswith("[profile] index_ms="):
+            self.setup_parts_ms["index"] = float(line.split("=")[1])
+        elif line.startswith("[gpu-lifetime] startup prewarm in "):
+            self.setup_parts_ms["prewarm"] = float(line.split()[4])
         elif line.startswith("[memory] file-index "):
             self.index = counters(line)
         elif line.startswith("[memory] hidden icons "):
@@ -152,6 +202,7 @@ class Events:
         elif line == "[profile] ready":
             self.samples.clear()  # Discard offscreen warmup spans.
             self.surface_events.clear()
+            self.outdated_before_present = False
             self.ready = True
         elif line.startswith("[profile] visible scale="):
             self.scales.add(float(line.split("=")[1]))
@@ -162,6 +213,11 @@ class Events:
                 stages = ("Configure", "Refresh", "Layout", "Swapchain", "Acquire", "Prepare", "Present")
                 self.first_cycle_ms = {k: round(self.samples[k][0], 4)
                                        for k in stages if self.samples.get(k)}
+            opens = self.samples.get("FirstPresent", [])
+            if len(opens) > 1:
+                group = "ReopenWithOutdated" if self.outdated_before_present else "ReopenNoOutdated"
+                self.samples[group].append(opens[-1])
+            self.outdated_before_present = False
             return "hidden"
         elif line and not line.startswith(("[perf]", "[memory]", "[gpu]")):
             self.tail.append(line[:240])
@@ -233,7 +289,8 @@ def measure(child, path, cycles, idle_seconds, started):
     if len(first) > 1:
         events.samples["Reopen"] = first[1:]
     return {"cycles": cycles, "scales": sorted(events.scales), "idle": idle, "memory": samples,
-            "setup_ms": round(setup_ms, 3),
+            "setup_ms": round(setup_ms, 3), "setup_parts_ms": events.setup_parts_ms,
+            "idle_pss_by_mapping_mib": idle_mappings(proc),
             "first_open_ms": round(first[0], 4), "renderer_reuses": events.reused,
             "first_cycle_ms": events.first_cycle_ms, "surface_events": dict(events.surface_events),
             "timings_ms": {k: distribution(v) for k, v in events.samples.items() if v},
@@ -262,6 +319,7 @@ def run(binary, display, cycles, idle_seconds):
                     child.kill()
                     child.wait()
     result["edition"] = edition
+    result["checkout_revision"] = checkout_revision()
     result["settings"] = {key: env.get(key) for key in
                           ("HKS_FIXED_CANVAS", "HKS_FRAME_CALLBACKS", "HKS_PERSIST_GPU",
                            "HKS_GPU_PREWARM", "HKS_LOW_MEMORY", "WGPU_BACKEND")}
@@ -269,6 +327,7 @@ def run(binary, display, cycles, idle_seconds):
 
 
 def summarize(report):
+    print("Profiler checkout", report["checkout_revision"] or "unknown")
     print(f"Edition {report['edition']}   Scale {report['scales']}   "
           f"Renderer reused {report['renderer_reuses']}/{report['cycles']}")
     idle = report["idle"]
@@ -279,11 +338,17 @@ def summarize(report):
         print(f"{row['phase']:<11} {row['cycle']:>5} {row['pss_mib']:11.2f}"
               f" {row['rss_mib']:11.2f} {gpu:>11} {row['fds']:8}")
     print(f"Daemon setup including indexing {report['setup_ms']:.3f} ms")
+    print("Setup stages (ms, overlapping)", report["setup_parts_ms"])
+    print("Idle PSS by mapping (MiB)", report["idle_pss_by_mapping_mib"])
+    index = report["index"]
+    size = sum(value for key, value in index.items() if key.endswith("_bytes"))
+    print(f"Index {index.get('files', 0)} files  {size / 2**20:.2f} MiB estimated")
     print(f"First open to client present {report['first_open_ms']:.3f} ms")
     print("First cycle (ms)", report["first_cycle_ms"])
     print("Surface events", report["surface_events"])
     print("Client timings (ms)          n     median        p95        p99        max")
-    for name in ("Reopen", "Refresh", "Layout", "Frame", "Acquire", "Prepare",
+    for name in ("Reopen", "ReopenWithOutdated", "ReopenNoOutdated", "Configure", "Swapchain",
+                 "Refresh", "Layout", "Frame", "Acquire", "Prepare",
                  "Glyphs", "Submit", "Present", "PresentInterval",
                  "PresentGap", "CallbackInterval", "CallbackGap", "GpuDirectTotal",
                  "GpuEffectTotal"):

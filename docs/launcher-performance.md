@@ -28,8 +28,9 @@ runtime directory. It uses the real home index, icon theme, clipboard monitor
 and launcher config. It skips keyboard focus, pointer input, sounds and the
 notification bridge. The script waits for indexing and the actual visible
 and hidden events, then terminates only its child, including on interruption.
-The report contains numeric timings and counters plus the edition and selected
-render settings. Filenames, queries and clipboard contents stay out of it.
+The report contains numeric timings, counters, edition and selected render settings.
+`checkout_revision` identifies the profiler checkout when Git is available.
+It cannot verify an externally supplied binary or detect uncommitted changes. Filenames, queries and clipboard contents stay out of it.
 
 ### Reading a report
 
@@ -40,6 +41,8 @@ render settings. Filenames, queries and clipboard contents stay out of it.
   daemon submits asynchronously, so a hotkey pressed immediately at startup can
   still overlap that work. `HKS_GPU_PREWARM=0` skips the warmup and retains the
   renderer after first use. `HKS_PERSIST_GPU=0` disables both.
+  `setup_parts_ms` times the background file walk and GPU prewarm separately.
+  They can overlap. Their sum need not equal total startup time.
 - `first_open_ms` measures the first call to `show()` through the first successful
   client present. `Reopen` covers subsequent openings. The daemon normally
   prewarms the GPU. The first buffer can still be transparent. Key delivery,
@@ -58,15 +61,28 @@ render settings. Filenames, queries and clipboard contents stay out of it.
   The script pools individual samples across cycles before calculating percentiles.
 - `surface_events` groups surface configurations by reason (initial creation,
   reattachment, scale, canvas, or an outdated acquisition). A successful
-  `configure_outdated` also triggers a retry. Timeouts, occlusion and validation
-  retries have their own counters. An acquisition without a present does not
-  establish that a display refresh was missed.
+  `configure_outdated` allows one immediate retry. `outdated_recovered` counts
+  successful immediate acquisitions and `outdated_deferred` counts a second
+  Outdated in the same frame. Timeouts, occlusion and validation retries return
+  to the event loop. Each acquire is timed separately from reconfiguration.
+  A frame may now include two acquisitions. An acquisition without a present
+  does not establish that a display refresh was missed.
+- `outdated_before_first_present` counts reconfigurations before the first
+  successful presentation of each opening. `ReopenWithOutdated` and
+  `ReopenNoOutdated` split subsequent opens by this condition. Reconfigurations
+  during the rest of the animation or dismissal cannot move an opening into
+  the first group. Compare the group counts as well as their p95s.
 - `cpu_percent` uses the daemon's user and system ticks, where 100% is one CPU
   core. `tick_percent` shows the resolution of this sample. Use longer idle
   periods when the result is below one tick.
 - `pss_mib` apportions shared pages, while `rss_mib` counts them in full.
   On kernels exposing the breakdown, `pss_anon_mib`, `pss_file_mib` and
   `pss_shmem_mib` describe anonymous, file-backed and shared memory pages.
+  `idle_pss_by_mapping_mib` groups per-mapping PSS from a separate idle
+  read of Linux smaps if available. The labels use paths locally and expose
+  only fixed categories. A library mapping may include copy-on-write pages.
+  Rounding per mapping can underestimate the total. The groups overlap the
+  previous breakdown and do not measure graphics memory.
   `gpu_mib` comes from the launcher's PID in NVIDIA's process list. It stays
   null when unavailable. Compare hidden values after warmup and at the end,
   including the open file descriptor count. A change alone cannot establish
@@ -141,6 +157,18 @@ from 20.22 to 10.88 MiB. Median PSS of the isolated file-provider test process
 went from 31.29 to 19.28 MiB. The same 12 queries produced identical result
 checksums in all runs. Actual savings depend on path lengths, capitalization
 and the number of files per directory. Measure the complete daemon separately.
+
+### Compact file table
+
+The index and explicit scope cache pool normalized search keys, extensions
+and original Unix names. Each file stores byte ranges and a directory index.
+Only result rows reconstruct paths. On the same size disk fixture in a new
+set of five paired release runs, the four index counters fell from 10.88 to
+7.20 MiB. Median isolated file-provider PSS went from 18.88 to 11.03 MiB.
+Median index construction took 92.4 and 81.7 ms respectively. All 12 query
+checksums matched in every pair. Individual search times varied. For example,
+the median for `re` went from 1.357 to 1.025 ms, while `.pdf` went from
+0.692 to 0.724 ms. These measurements exclude the renderer.
 
 ## Rendering and idle behavior
 
