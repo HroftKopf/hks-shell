@@ -419,7 +419,6 @@ pub struct App {
     /// In-memory clipboard history (most recent first), polled from the system
     /// selection. Not persisted to disk (privacy).
     clipboard_history: Vec<String>,
-    clipboard_poll_at: Instant,
 
     /// Mode-highlight animation: current fractional position, and the tween
     /// endpoints + start time for the liquid move between segments.
@@ -533,7 +532,6 @@ impl App {
             nav_press: Instant::now(),
             nav_last: Instant::now(),
             clipboard_history: Vec::new(),
-            clipboard_poll_at: Instant::now(),
             mode_pos: 0.0,
             mode_from: 0.0,
             mode_to: 0.0,
@@ -589,6 +587,10 @@ impl App {
         self.running
     }
 
+    pub fn has_ui(&self) -> bool {
+        self.ui.is_some()
+    }
+
     /// Reload on atomic replacement and on normal edits. Also refresh
     /// unconditionally on each opening, before reattaching a parked GPU.
     pub fn reload_config_if_changed(&mut self) {
@@ -597,7 +599,7 @@ impl App {
             self.reload_config_now();
         }
     }
-    fn reload_config_now(&mut self) {
+    fn reload_config_now(&mut self) -> Config {
         self.config_stamp = self.config_path.as_deref().and_then(config_stamp);
         let config = Config::load();
         self.glass_params = config.glass_params();
@@ -622,6 +624,7 @@ impl App {
             renderer.set_glass_params(glass_params);
             self.dirty = true;
         }
+        config
     }
 
     /// Create the layer surface, grab the keyboard, and reset to a clean query.
@@ -630,9 +633,8 @@ impl App {
         if self.window_phase != WindowPhase::Hidden || self.ui.is_some() {
             return;
         }
-        self.reload_config_now();
+        let sound = self.reload_config_now().sound;
         self.window_phase = WindowPhase::Opening;
-        let sound = crate::config::Config::load().sound;
         if sound.interface_sounds {
             crate::audio::play(&sound);
         }
@@ -667,7 +669,6 @@ impl App {
         self.scroll_end_pinned = false;
         self.scroll_tick_at = None;
         self.scrollbar_drag = None;
-        self.results.clear();
         self.separator_before = None;
         self.revealing = false;
         self.reveal_armed = true; // reveal the first list shown this open
@@ -1513,8 +1514,6 @@ impl App {
             .map(|i| crate::search::MODES[i + 1])
     }
 
-    /// Poll the system clipboard (throttled) and prepend new text to the
-    /// in-memory history. Refreshes live if the clipboard mode is showing.
     /// Persist any pending personal-usage changes. Driven from the idle tick so
     /// disk I/O stays off the Enter → launch path (it's a no-op unless a recent
     /// activation left the store dirty).
@@ -1522,22 +1521,11 @@ impl App {
         self.search.flush_usage();
     }
 
-    pub fn tick_clipboard(&mut self) {
-        if self.clipboard_poll_at.elapsed() < Duration::from_millis(1000) {
+    /// Drain completed reads without waiting on the selection owner.
+    pub fn tick_clipboard(&mut self, updates: &std::sync::mpsc::Receiver<Option<String>>) {
+        if !crate::clipboard::update_history(&mut self.clipboard_history, updates) {
             return;
         }
-        self.clipboard_poll_at = Instant::now();
-
-        let Some(text) = crate::clipboard::current() else {
-            return;
-        };
-        if self.clipboard_history.first().map(String::as_str) == Some(text.as_str()) {
-            return; // unchanged
-        }
-        self.clipboard_history.retain(|entry| entry != &text);
-        self.clipboard_history.insert(0, text);
-        self.clipboard_history.truncate(50);
-
         if self.mode == Mode::Clipboard && self.ui.is_some() && !self.mode_chooser_active() {
             self.on_query_changed();
         }
@@ -2026,8 +2014,11 @@ impl App {
     pub fn update_caret(&mut self) {
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
             r.collect_gpu_profile();
-        } else if let Some(r) = self.parked_renderer.as_mut() {
-            r.collect_gpu_profile();
+        } else {
+            if let Some(r) = self.parked_renderer.as_mut() {
+                r.collect_gpu_profile();
+            }
+            return;
         }
         let alpha = caret_alpha(self.caret_clock.elapsed());
         // Only redraw when the caret actually changed — otherwise the whole panel
@@ -2408,6 +2399,9 @@ impl App {
     }
 
     pub fn tick_animations(&mut self) {
+        if self.ui.is_none() {
+            return;
+        }
         if let Some((start, pose)) = self.close_anim {
             let p = (start.elapsed().as_secs_f32() / CLOSE_DUR).clamp(0.0, 1.0);
             if p >= 1.0 {
@@ -2438,7 +2432,7 @@ impl App {
         self.tick_geometry();
     }
 
-    pub fn needs_animation_frames(&self) -> bool {
+    fn needs_animation_frames(&self) -> bool {
         self.close_anim.is_some()
             || self.key_held()
             || (!self.frame_waiting()
@@ -2461,15 +2455,17 @@ impl App {
         })
     }
 
-    pub fn frame_poll_budget(&self, normal: Duration) -> Duration {
+    pub fn frame_poll_budget(&self, elapsed: Duration) -> Duration {
+        let normal = crate::frame::poll_budget(
+            self.has_ui(),
+            self.has_ui() && self.needs_animation_frames(),
+            elapsed,
+        );
         let Some(ui) = self.ui.as_ref() else {
             return normal;
         };
-        if !ui.frame_pacing {
+        if !ui.frame_pacing || self.close_anim.is_some() {
             return normal;
-        }
-        if self.close_anim.is_some() {
-            return normal.min(Duration::from_millis(2));
         }
         if let Some(wait) = ui.frame_gate.remaining(Instant::now()) {
             return normal.min(wait);

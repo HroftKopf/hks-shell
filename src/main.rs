@@ -192,10 +192,8 @@ fn main() {
         app.show(&queue_handle);
     }
 
-    // Event loop: poll the Wayland fd (for events + the ~25fps caret tick) and
-    // the toggle socket together.
-    let frame = Duration::from_millis(40);
-    let mut last_frame = Instant::now();
+    let clipboard_updates = clipboard::monitor();
+    let mut last_tick = Instant::now();
 
     while app.running() {
         let _ = connection.flush();
@@ -213,14 +211,8 @@ fn main() {
             continue;
         };
 
-        let mut remaining = frame.saturating_sub(last_frame.elapsed());
-        // While animating, don't block in poll — let the Fifo (vsync) present in
-        // render() pace frames to the monitor's refresh instead of a fixed 15ms
-        // cap (which pinned animations to ~66fps regardless of refresh rate).
-        if app.needs_animation_frames() {
-            remaining = remaining.min(Duration::from_millis(2));
-        }
-        remaining = app.frame_poll_budget(remaining);
+        let was_visible = app.has_ui();
+        let remaining = app.frame_poll_budget(last_tick.elapsed());
         let timeout = Timespec {
             tv_sec: remaining.as_secs() as _,
             tv_nsec: remaining.subsec_nanos() as _,
@@ -267,10 +259,12 @@ fn main() {
             }
         }
 
-        if last_frame.elapsed() >= frame {
+        // Drain pending clipboard samples on open and flush usage on close,
+        // even if the previous state had a longer timer.
+        if was_visible != app.has_ui() || last_tick.elapsed() >= frame::tick_period(was_visible) {
             crate::perf::report_if_idle();
-            last_frame = Instant::now();
-            {
+            last_tick = Instant::now();
+            if app.has_ui() {
                 let _span = crate::perf::slow_span(crate::perf::Stage::SlowConfig);
                 app.reload_config_if_changed();
             }
@@ -280,7 +274,7 @@ fn main() {
             }
             {
                 let _span = crate::perf::slow_span(crate::perf::Stage::SlowClipboard);
-                app.tick_clipboard();
+                app.tick_clipboard(&clipboard_updates);
             }
             app.update_caret();
         }

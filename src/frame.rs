@@ -1,5 +1,25 @@
 //! Frame scheduling policy, independent of the window role or GPU backend.
 use std::time::{Duration, Instant};
+/// A hidden daemon only needs to drain background work. Wayland and IPC
+/// remain in poll's descriptor set, so either can wake it immediately.
+pub fn tick_period(visible: bool) -> Duration {
+    if visible {
+        Duration::from_millis(40)
+    } else {
+        Duration::from_secs(1)
+    }
+}
+
+pub fn poll_budget(visible: bool, animating: bool, elapsed: Duration) -> Duration {
+    let remaining = tick_period(visible).saturating_sub(elapsed);
+    // Closing during a scroll can leave an unfinished animation with no surface.
+    if visible && animating {
+        remaining.min(Duration::from_millis(2))
+    } else {
+        remaining
+    }
+}
+
 const WATCHDOG: Duration = Duration::from_millis(100);
 #[derive(Default, Debug)]
 pub struct FrameGate {
@@ -25,6 +45,40 @@ impl FrameGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_launcher_ignores_unfinished_animations() {
+        for animating in [false, true] {
+            assert_eq!(
+                poll_budget(false, animating, Duration::ZERO),
+                Duration::from_secs(1)
+            );
+            assert_eq!(
+                poll_budget(false, animating, Duration::from_millis(760)),
+                Duration::from_millis(240)
+            );
+        }
+    }
+
+    #[test]
+    fn visible_deadlines_keep_animation_and_caret_pacing() {
+        assert_eq!(
+            poll_budget(true, true, Duration::ZERO),
+            Duration::from_millis(2)
+        );
+        assert_eq!(
+            poll_budget(true, false, Duration::ZERO),
+            Duration::from_millis(40)
+        );
+        assert_eq!(
+            poll_budget(true, true, Duration::from_millis(39)),
+            Duration::from_millis(1)
+        );
+        assert_eq!(
+            poll_budget(true, false, Duration::from_secs(1)),
+            Duration::ZERO
+        );
+    }
+
     #[test]
     fn failed_acquire_never_blocks_retry() {
         let mut g = FrameGate::default();
