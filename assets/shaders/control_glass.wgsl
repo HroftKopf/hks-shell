@@ -79,37 +79,21 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let oa = clamp(u.outline.a, 0.0, 1.0) * ring;
     var rgb = u.outline.rgb * oa + u.fill.rgb * fa * (1.0 - oa);
     var alpha = oa + fa * (1.0 - oa);
-    // Glass lighting is analytic, like the launcher's material. It does not
-    // sample desktop pixels; the compositor owns the actual backdrop blur.
-    // Frosted is strictly blur + tint. Only Liquid adds optical lighting.
+    // Frosted is strictly diffusion + tint. Liquid edge optics are evaluated
+    // after sampling the real local backdrop, rather than painting a wide
+    // white sheen across the whole control.
     let liquid = u.raster.z > 0.6;
-    if (liquid && u.style.z < 0.5) {
-        let scale = max(u.raster.w, 0.001);
-        let depth = max(-d / scale, 0.0);
-        let vertical = clamp(p.y / max(u.rect.w * 0.5, 0.001), -1.0, 1.0);
-        let light = max(dot(normal, vec2<f32>(-0.60, -0.80)), 0.0);
-        let opposite = max(dot(normal, vec2<f32>(0.60, 0.80)), 0.0);
-        let luminance = dot(u.fill.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let dark = 1.0 - smoothstep(0.25, 0.85, luminance);
-        let rim = exp(-depth * depth / 1.5);
-        let bevel = exp(-depth * depth / 13.0);
-        let sheen = pow(max(1.0 - (vertical + 1.0) * 0.5, 0.0), 3.0);
-        let lowlight = clamp((opposite * rim * 0.12 + bevel * 0.025) * (1.0 - dark * 0.55) * u.raster.z * coverage, 0.0, 1.0);
-        rgb *= 1.0 - lowlight;
-        let reflection = clamp((rim * (0.055 + light * (0.30 + dark * 0.12)) + bevel * light * 0.065 + sheen * (0.035 + dark * 0.035)) * u.raster.z * coverage, 0.0, 1.0);
-        rgb = vec3<f32>(reflection) + rgb * (1.0 - reflection);
-        alpha = reflection + alpha * (1.0 - reflection);
-    }
     // The local snapshot contains the previous painter-ordered layers.
     // Replace the covered pixels instead of blending a second copy of them.
     let scale = max(u.raster.w, 0.001);
     let depth = max(-d / scale, 0.0);
-    let blur_scale = select(1.0, 0.22, liquid);
+    let blur_scale = select(1.0, 0.16, liquid);
     // Smooth displacement on the inside of the rim, exactly zero in Frosted.
     // The center stays stable; the bevel bends lines without shifting the
     // entire pane. Units are design pixels, independent of output scale.
-    let lens = exp(-depth * depth / 52.0) * smoothstep(0.0, 2.0, depth);
-    let refraction = select(0.0, 12.0, liquid);
+    let bevel_width = clamp(u.rect.w / scale * 0.18, 3.0, 7.0);
+    let lens = exp(-depth * depth / (bevel_width * bevel_width)) * smoothstep(0.0, 1.6, depth);
+    let refraction = select(0.0, 9.0, liquid);
     let displacement = normal * (refraction * scale * lens) * u.raster.xy / dims;
     let sample_uv = uv + displacement;
     // The horizontal pass has already convolved the original image.
@@ -125,5 +109,27 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let bent=soft;
     let behind = mix(original,bent,coverage);
     let material = vec4<f32>(rgb,alpha) * clamp(u.style.y,0.0,1.0);
-    return material + behind * (1.0 - material.a);
+    var result = material + behind * (1.0 - material.a);
+    if (liquid && u.style.z < 0.5) {
+        // Evaluate the luminance of the actual refracted, blurred local scene.
+        // Its texels are premultiplied; unpremultiply only for this estimate.
+        let scene_rgb = mix(u.fill.rgb, bent.rgb / max(bent.a, 0.0001), clamp(bent.a, 0.0, 1.0));
+        let luminance = dot(scene_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let light_bg = smoothstep(0.20, 0.80, luminance);
+        // A thin directional glint, not an all-around white border or an
+        // interior gradient. The opposite edge is a soft, adaptive lowlight.
+        let upper = max(dot(normal, vec2<f32>(-0.28,-0.96)), 0.0);
+        let lower = max(dot(normal, vec2<f32>(0.28,0.96)), 0.0);
+        let rim_pos = (depth - 0.55) / 0.60;
+        let rim = exp(-rim_pos * rim_pos);
+        let inner_edge = exp(-depth * depth / 5.0);
+        let strength = coverage * clamp(u.style.y,0.0,1.0);
+        let glint = clamp((rim * upper * mix(0.065,0.28,light_bg) + inner_edge * upper * 0.010) * strength, 0.0, 1.0);
+        let shade = clamp((rim * lower * mix(0.025,0.095,light_bg) + inner_edge * lower * 0.012) * strength, 0.0, 1.0);
+        // Composite the optical edge over the finished backdrop, not just
+        // the tinted fill. Maintain premultiplied alpha on transparent panes.
+        result = vec4<f32>(result.rgb * (1.0 - shade), shade + result.a * (1.0 - shade));
+        result = vec4<f32>(vec3<f32>(glint) + result.rgb * (1.0 - glint), glint + result.a * (1.0 - glint));
+    }
+    return result;
 }

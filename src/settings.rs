@@ -2179,15 +2179,24 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 fn glass_control(rect:Rect,focused:bool,level:u32,liquid:bool)->[LayerNode;2]{
     let radius=rect.0[3]*0.5;
     let density=level.min(100) as f32/100.0;
-    let tint=if liquid{0.08+0.30*density}else{0.20+0.52*density};
-    let mut glass=plate(rect,radius,[1.0,1.0,1.0,tint]);
+    // Liquid stays close to the backdrop instead of looking like a painted
+    // grey pill. Keep the existing Frosted tint curve unchanged.
+    let tint=if liquid{0.04+0.16*density}else{0.20+0.52*density};
+    let fill=if liquid{[0.85,0.86,0.88,tint]}else{[1.0,1.0,1.0,tint]};
+    let mut glass=plate(rect,radius,fill);
     glass.transition=0.0;
     // Nonzero opts into the two-pass backdrop renderer. Values above 0.6
     // select the Liquid optical path; Frosted performs only Gaussian blur.
     glass.glass=if liquid{0.88}else{0.35};
-    glass.outline=if focused{ACCENT}else{[0.0,0.0,0.0,0.12]};
-    glass.outline_width=if focused{1.0}else{0.7};
-    let mut shadow=control_shadow(rect,radius);if let Some(p)=shadow.panel.as_mut(){p.fill[3]=0.022;}
+    // The Liquid contour is produced by the optical shader. Do not stack a
+    // uniform outline on top of it (the blue keyboard-focus ring is retained).
+    glass.outline=if focused{ACCENT}else if liquid{[0.0;4]}else{[0.0,0.0,0.0,0.12]};
+    glass.outline_width=if focused{1.0}else if liquid{0.0}else{0.7};
+    let mut shadow=control_shadow(rect,radius);
+    if let Some(p)=shadow.panel.as_mut(){
+        p.fill[3]=if liquid{0.012}else{0.022};
+        if liquid{p.shadow_softness=7.0;}
+    }
     [shadow,LayerNode{panel:Some(glass),..Default::default()}]
 }
 // Clip the single scrolling layer to the upper half of the search opening
@@ -2459,6 +2468,10 @@ mod tests{
         assert_eq!(capsule.glass,0.35);
         let liquid=nav_surface(rect,0,true)[1].panel.unwrap();
         assert_eq!(liquid.glass,0.88);assert!(liquid.fill[3]<capsule.fill[3]);
+        assert_eq!(liquid.outline,[0.0;4]);assert_eq!(liquid.outline_width,0.0);
+        assert!(nav_surface(rect,100,true)[1].panel.unwrap().fill[3]<=0.20);
+        let focused_liquid=search_glass_surface(rect,true,75,true)[1].panel.unwrap();
+        assert_eq!(focused_liquid.outline,ACCENT);assert_eq!(focused_liquid.outline_width,1.0);
         assert_eq!(capsule.fill[3],0.20);
         assert!((nav_surface(rect,100,false)[1].panel.unwrap().fill[3]-0.72).abs()<0.00001);
         assert_eq!(shadow.glass,0.0);
