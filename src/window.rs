@@ -69,8 +69,8 @@ impl Preview {
                 self.dirty=true;
             }
             if p.is_none(){self.lab_drag=None;}
-            if let (Some(pos),Some(cursor))=(p,&self.cursor){
-                cursor.set_shape(self.pointer_serial,if self.lab_drag.is_some(){Shape::Grabbing}else if lab_contains(self.lab_pos,pos){Shape::Grab}else{Shape::Default});
+            if let (Some(_),Some(cursor))=(p,&self.cursor){
+                cursor.set_shape(self.pointer_serial,if self.lab_drag.is_some(){Shape::Grabbing}else{Shape::Grab});
             }
         }else if self.glass_lab&&p.is_some(){if let Some(cursor)=&self.cursor{cursor.set_shape(self.pointer_serial,Shape::Grab);}}
         if let Some(n)=self.notification.as_mut(){if n.pointer(p){self.dirty=true;}if let Some(cursor)=&self.cursor&&p.is_some(){cursor.set_shape(self.pointer_serial,if n.clickable(){Shape::Pointer}else{Shape::Default});}}
@@ -112,7 +112,7 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
         if s.pointer.as_ref()!=Some(p){return;}
         match event{
             wl_pointer::Event::Enter{serial,surface,surface_x,surface_y} if surface==s.surface=>{s.pointer_serial=serial;s.hover(Some([surface_x,surface_y]));}
-            wl_pointer::Event::Motion{surface_x,surface_y,..} if s.pointer_position.is_some()=>s.hover(Some([surface_x,surface_y])),
+            wl_pointer::Event::Motion{surface_x,surface_y,..} if s.pointer_position.is_some()||s.lab_drag.is_some()=>s.hover(Some([surface_x,surface_y])),
             wl_pointer::Event::Leave{surface,..} if surface==s.surface=>s.hover(None),
             wl_pointer::Event::Axis{axis:WEnum::Value(wl_pointer::Axis::VerticalScroll),value,..}=>{
                 if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){
@@ -123,8 +123,15 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Pressed),serial,..}=>{
                 if s.lab_scene{
                     if let Some(pos)=s.pointer_position{
-                        if lab_contains(s.lab_pos,pos){s.lab_drag=Some([pos[0] as f32-s.lab_pos[0],pos[1] as f32-s.lab_pos[1]]);}
-                        else if let (Some(top),Some(seat))=(&s.move_top,&s.move_seat){top._move(seat,serial);}
+                        // Never hand the primary-button grab to the compositor in
+                        // the test scene. Even a click outside the subtle lens
+                        // centers it under the cursor and starts dragging.
+                        if !lab_contains(s.lab_pos,pos){
+                            s.lab_pos=clamp_lab_pos(s.size,[pos[0] as f32-120.0,pos[1] as f32-48.0]);
+                        }
+                        s.lab_drag=Some([pos[0] as f32-s.lab_pos[0],pos[1] as f32-s.lab_pos[1]]);
+                        s.dirty=true;
+                        if std::env::var_os("HKS_GLASS_LAB_DEBUG").is_some(){eprintln!("[glass-lab] press={pos:?} lens={:?}",s.lab_pos);}
                     }
                     s.hover(s.pointer_position);return;
                 }
@@ -136,7 +143,12 @@ impl Dispatch<wl_pointer::WlPointer,()> for Preview{
                 if let (Some(settings),Some(pos))=(s.settings.as_mut(),s.pointer_position){settings.activate(s.size,pos);s.dirty=true;}
             }
             wl_pointer::Event::Button{button:0x110,state:WEnum::Value(wl_pointer::ButtonState::Released),..}=>{if s.lab_scene{s.lab_drag=None;s.hover(s.pointer_position);}if let Some(settings)=s.settings.as_mut(){s.dirty|=settings.release();}}
-            wl_pointer::Event::Button{button,state:WEnum::Value(wl_pointer::ButtonState::Pressed),..}=>{
+            wl_pointer::Event::Button{button,state:WEnum::Value(wl_pointer::ButtonState::Pressed),serial,..}=>{
+                if s.lab_scene&&button==0x112{
+                    s.lab_drag=None;
+                    if let (Some(top),Some(seat))=(&s.move_top,&s.move_seat){top._move(seat,serial);}
+                    return;
+                }
                 if s.glass_lab&&button==0x111{s.closed=true;return;}
                 // wl_pointer delivers button events for the focused surface;
                 // do not depend on a cached motion coordinate to navigate.
@@ -194,6 +206,10 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
                     }else if key==103 || key==108{settings.navigate(key==103,s.size);s.dirty=true;}
                 }else if key==1{s.closed=true;}
                 else if s.lab_scene&&key==57{s.lab_bypass=!s.lab_bypass;s.dirty=true;}
+                else if s.lab_scene{
+                    let delta=match key{105=>[-12.0,0.0],106=>[12.0,0.0],103=>[0.0,-12.0],108=>[0.0,12.0],_=>[0.0,0.0]};
+                    if delta!=[0.0,0.0]{s.lab_pos=clamp_lab_pos(s.size,[s.lab_pos[0]+delta[0],s.lab_pos[1]+delta[1]]);s.dirty=true;}
+                }
             }
             _=>{}
         }
@@ -371,7 +387,7 @@ fn lab_test_scene(size:[u32;2],pos:[f32;2],bypass:bool)->LayerNode{
     root.children.push(lab_text([26.0,h*0.40,w-52.0,58.0],"Liquid Glass",44.0,[18,22,32,255]));
     root.children.push(lab_text([27.0,h*0.53,w-54.0,32.0],"ABCDEFGHIJKLM  0123456789  /  Refraction",22.0,[18,22,32,255]));
     root.children.push(lab_text([26.0,h*0.73,w-52.0,46.0],"Optical test / 0123456789",32.0,[245,247,255,255]));
-    root.children.push(lab_text([26.0,h-38.0,w-52.0,24.0],if bypass{"SPACE: refraction OFF   ·   Drag lens   ·   Esc: close"}else{"SPACE: refraction ON   ·   Drag lens   ·   Esc: close"},15.0,[230,235,245,255]));
+    root.children.push(lab_text([26.0,h-38.0,w-52.0,24.0],if bypass{"SPACE: refraction OFF   ·   LMB: lens   ·   MMB: window"}else{"SPACE: refraction ON   ·   LMB: lens   ·   MMB: window"},15.0,[230,235,245,255]));
     let [x,y]=clamp_lab_pos(size,pos);
     let mut lens=lab_panel([x,y,240.0,96.0],48.0,[1.0,1.0,1.0,0.035]);
     if let Some(p)=lens.panel.as_mut(){
@@ -586,7 +602,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
             }
         }
         let audio_active=state.settings.as_ref().is_some_and(|s|s.sound_active()||s.wallpaper_pending()||s.scroll_animating()||s.toggles_animating()||s.notification_active()||s.displays_active()||s.system_theme_pending()||s.theme_animating());
-        if state.dirty || audio_active || banner {
+        if state.dirty || audio_active || banner || lab_scene {
             events.dispatch_pending(&mut state).expect("preview dispatch");
             let _=conn.flush();
             // Read close/resize events even while continuously animating.
@@ -594,7 +610,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                 use std::os::fd::AsFd;
                 use rustix::event::{poll,PollFd,PollFlags,Timespec};
                 let fd=conn.as_fd();let mut fds=[PollFd::new(&fd,PollFlags::IN)];
-                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{if banner{2_000_000}else{0}}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()||s.scroll_animating()||s.toggles_animating()||s.notification_animating()||s.displays_animating()||s.theme_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else if state.settings.as_ref().is_some_and(|s|s.notification_active()||s.displays_active()){250_000_000}else{100_000_000}};
+                let timeout=Timespec{tv_sec:0,tv_nsec:if state.dirty{if banner{2_000_000}else{0}}else if state.settings.as_ref().is_some_and(|s|s.sound_animating()||s.scroll_animating()||s.toggles_animating()||s.notification_animating()||s.displays_animating()||s.theme_animating()){5_000_000}else if state.settings.as_ref().is_some_and(|s|s.sound_pending()||s.wallpaper_pending()){16_000_000}else if banner{40_000_000}else if lab_scene{16_000_000}else if state.settings.as_ref().is_some_and(|s|s.notification_active()||s.displays_active()){250_000_000}else{100_000_000}};
                 if poll(&mut fds,Some(&timeout)).is_ok() && fds[0].revents().contains(PollFlags::IN) {let _=guard.read();}
             }
         } else {

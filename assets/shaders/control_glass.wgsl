@@ -106,10 +106,23 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // near the rim and zero in the middle. No Gaussian samples are used.
     if (lab) {
         if (coverage <= 0.0001) { return original; }
-        let bevel=14.0;
+        // Convex bevel cross-section. Its height derivative is cubic and
+        // continuous into the planar interior. Trace a perpendicular ray
+        // through air/glass using Snell's law, with a bounded edge slope.
+        // This is a one-interface optical approximation, not Apple's shader.
+        let bevel=26.0;
         let t=clamp(depth/bevel,0.0,1.0);
-        let profile=(1.0-smoothstep(0.0,1.0,t))*smoothstep(0.0,1.4,depth);
-        let offset=normal*(18.0*scale*profile)*u.raster.xy/dims;
+        let q=1.0-t;
+        let slope=1.8*q*q*q;
+        let incidence=atan(slope);
+        let transmitted=asin(sin(incidence)/1.50);
+        let bend=incidence-transmitted;
+        let shift=18.0*tan(bend);
+        // Use the exact analytic capsule normal, not a 2x2 derivative of
+        // distance. Sample inward: convex lens magnifies the inner content.
+        let radial=vec2<f32>(p.x-clamp(p.x,-straight,straight),p.y);
+        let capsule_normal=radial/max(length(radial),0.0001);
+        let offset=-capsule_normal*(shift*scale)*u.raster.xy/dims;
         let sample_pos=clamp(uv+offset,vec2<f32>(0.5)/dims,vec2<f32>(1.0)-vec2<f32>(0.5)/dims);
         let refracted=textureSampleLevel(backdrop,backdrop_sampler,sample_pos,0.0);
         let behind=mix(original,refracted,coverage);
@@ -118,12 +131,12 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // Two opposing, narrow specular arcs; adapt to local luminance.
         let luma=dot(refracted.rgb,vec3<f32>(0.2126,0.7152,0.0722));
         let axis=vec2<f32>(-0.60,-0.80);
-        let facing=clamp(dot(normal,axis),-1.0,1.0);
-        let edge_pos=(depth-0.65)/0.70;
+        let facing=clamp(dot(capsule_normal,axis),-1.0,1.0);
+        let edge_pos=(depth-0.80)/0.95;
         let rim=exp(-edge_pos*edge_pos)*coverage;
         let light=pow(max(facing,0.0),2.0)+0.65*pow(max(-facing,0.0),3.0);
-        let shine=rim*light*mix(0.42,0.62,smoothstep(0.15,0.85,luma));
-        let lowlight=rim*(1.0-abs(facing))*0.16;
+        let shine=rim*light*mix(0.24,0.42,smoothstep(0.15,0.85,luma));
+        let lowlight=rim*(1.0-abs(facing))*0.08;
         rgb_lab=mix(rgb_lab,vec3<f32>(0.0),lowlight);
         rgb_lab=mix(rgb_lab,vec3<f32>(1.0),shine);
         return vec4<f32>(rgb_lab,1.0);
