@@ -3,6 +3,7 @@
 //! Setting spawns a background thread that serves the selection — no fork.
 
 use std::io::Read;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Duration;
 
@@ -10,6 +11,10 @@ use wl_clipboard_rs::copy::{self, MimeType as CopyMime, Options, Source};
 use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 
 use crate::search::{Action, ResultSource, SearchResult};
+
+/// History and every result snapshot share the received String, including
+/// while the old and new lists coexist on a query change.
+pub type Clip = Arc<String>;
 
 /// One worker and one pending sample. The clipboard owner can take an
 /// arbitrary time to send its data, so never read on the Wayland UI thread.
@@ -33,14 +38,15 @@ fn watch(
     rx
 }
 
-pub fn update_history(history: &mut Vec<String>, updates: &Receiver<Option<String>>) -> bool {
+pub fn update_history(history: &mut Vec<Clip>, updates: &Receiver<Option<String>>) -> bool {
     let mut changed = false;
     for text in updates.try_iter().flatten() {
-        if history.first() == Some(&text) {
-            continue;
-        }
-        history.retain(|entry| entry != &text);
-        history.insert(0, text);
+        let clip = match history.iter().position(|entry| entry.as_str() == text) {
+            Some(0) => continue,
+            Some(i) => history.remove(i),
+            None => Arc::new(text),
+        };
+        history.insert(0, clip);
         history.truncate(50);
         changed = true;
     }
@@ -71,7 +77,7 @@ pub fn set(text: &str) {
 }
 
 /// Build a single clipboard result row for `entry` with the given score.
-fn clip_row(entry: &str, score: i64) -> SearchResult {
+fn clip_row(entry: &Clip, score: i64) -> SearchResult {
     SearchResult {
         id: None,
         source: ResultSource::Clipboard,
@@ -80,8 +86,38 @@ fn clip_row(entry: &str, score: i64) -> SearchResult {
         icon: Some("filetype:clip".to_string()),
         score,
         action: Action::Copy {
-            text: entry.to_string(),
+            text: Arc::clone(entry),
         },
+    }
+}
+
+/// Reuse one searcher and one small buffer for every clip in a query.
+/// ASCII folding preserves byte offsets, including inside mixed UTF-8 logs.
+fn matcher(lower: &str) -> impl FnMut(&str) -> Option<usize> + '_ {
+    let finder = memchr::memmem::Finder::new(lower);
+    let fold = lower.bytes().any(|b| b.is_ascii_lowercase());
+    let len = lower.len();
+    let width = (8 * 1024).max(len.saturating_mul(2));
+    let mut scratch = Vec::new();
+    move |text| {
+        let mut bytes = text.as_bytes();
+        if !fold {
+            return finder.find(bytes);
+        }
+        while bytes.len() >= len {
+            let block = &bytes[..bytes.len().min(width)];
+            scratch.clear();
+            scratch.extend(block.iter().map(u8::to_ascii_lowercase));
+            if let Some(pos) = finder.find(&scratch) {
+                return Some(text.len() - bytes.len() + pos);
+            }
+            if block.len() == bytes.len() {
+                break;
+            }
+            // Overlap by len - 1 so the first cross-block match is retained.
+            bytes = &bytes[width - len + 1..];
+        }
+        None
     }
 }
 
@@ -89,17 +125,18 @@ fn clip_row(entry: &str, score: i64) -> SearchResult {
 /// informational row, capped to `limit`. An empty `term` browses (most-recent
 /// first); a non-empty term keeps substring matches, scored so earlier and more
 /// recent matches rank a little higher (Stage 5 normalises across sources).
-pub fn matches(history: &[String], term: &str, limit: usize) -> Vec<SearchResult> {
-    let needle = term.to_ascii_lowercase();
+pub fn matches(history: &[Clip], term: &str, limit: usize) -> Vec<SearchResult> {
+    let lower = term.to_ascii_lowercase();
+    let mut find = matcher(&lower);
     history
         .iter()
         .enumerate()
         .filter_map(|(i, entry)| {
             let recency = (history.len() as i64 - i as i64).max(0);
-            let score = if needle.is_empty() {
+            let score = if term.is_empty() {
                 recency
             } else {
-                let pos = entry.to_ascii_lowercase().find(&needle)?;
+                let pos = find(entry)?;
                 (60 - pos as i64).max(1) + recency
             };
             Some(clip_row(entry, score))
@@ -110,15 +147,16 @@ pub fn matches(history: &[String], term: &str, limit: usize) -> Vec<SearchResult
 
 /// Build result rows from the clipboard history, filtered by `query`.
 /// `/all` shows the whole history (unfiltered).
-pub fn results(history: &[String], query: &str) -> Vec<SearchResult> {
-    let needle = if query.trim() == "/all" {
+pub fn results(history: &[Clip], query: &str) -> Vec<SearchResult> {
+    let lower = if query.trim() == "/all" {
         String::new()
     } else {
         query.to_ascii_lowercase()
     };
+    let mut find = matcher(&lower);
     let mut out: Vec<SearchResult> = history
         .iter()
-        .filter(|entry| needle.is_empty() || entry.to_ascii_lowercase().contains(&needle))
+        .filter(|entry| find(entry).is_some())
         .map(|entry| clip_row(entry, 0))
         .collect();
 
@@ -135,14 +173,29 @@ pub fn results(history: &[String], query: &str) -> Vec<SearchResult> {
 
 /// Single-line preview of a clip: collapse whitespace and truncate.
 fn preview(text: &str) -> String {
-    let mut chars = text
-        .split_whitespace()
-        .enumerate()
-        .flat_map(|(i, word)| (i != 0).then_some(' ').into_iter().chain(word.chars()));
-    let mut line: String = chars.by_ref().take(80).collect();
-    if chars.next().is_some() {
-        line.pop();
-        line.push('…');
+    // Stop after the first extra character even for one very long token.
+    let mut line = String::with_capacity(text.len().min(80));
+    let mut pending_space = false;
+    let mut len = 0;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            pending_space = len > 0;
+            continue;
+        }
+        if len + usize::from(pending_space) >= 80 {
+            if len == 80 {
+                line.pop();
+            }
+            line.push('…');
+            break;
+        }
+        if pending_space {
+            line.push(' ');
+            len += 1;
+            pending_space = false;
+        }
+        line.push(ch);
+        len += 1;
     }
     line
 }
@@ -161,13 +214,16 @@ mod tests {
             Some("selection".into())
         });
         started.recv_timeout(Duration::from_secs(5)).unwrap();
-        let mut history = vec!["previous".into()];
+        let mut history = vec![Arc::new("previous".to_owned())];
         assert!(!update_history(&mut history, &updates));
-        assert_eq!(history, ["previous"]);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].as_str(), "previous");
         resume.send(()).unwrap();
         started.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(update_history(&mut history, &updates));
-        assert_eq!(history, ["selection", "previous"]);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].as_str(), "selection");
+        assert_eq!(history[1].as_str(), "previous");
     }
 
     #[test]
@@ -180,12 +236,73 @@ mod tests {
         tx.send(Some("9".into())).unwrap();
         assert!(update_history(&mut history, &rx));
         assert_eq!(history.len(), 50);
-        assert_eq!(history[0], "9");
-        assert_eq!(history[1], "54");
-        assert_eq!(history.iter().filter(|s| *s == "9").count(), 1);
+        assert_eq!(history[0].as_str(), "9");
+        assert_eq!(history[1].as_str(), "54");
+        assert_eq!(history.iter().filter(|s| s.as_str() == "9").count(), 1);
         tx.send(None).unwrap();
         tx.send(Some("9".into())).unwrap();
         assert!(!update_history(&mut history, &rx));
+    }
+
+    #[test]
+    fn search_and_activation_share_the_complete_history_entry() {
+        let original = format!("{}\n   конец  ", "INFO\t".repeat(50_000));
+        let clip = Arc::new(original.clone());
+        let history = [Arc::clone(&clip)];
+        let browse = results(&history, " /all ");
+        let filtered = results(&history, "info");
+        let unified = matches(&history, "коне", 5);
+        let selected = filtered[0].clone();
+        for row in [&browse[0], &filtered[0], &unified[0], &selected] {
+            assert_eq!(row.title.chars().count(), 80);
+            let Action::Copy { text } = &row.action else {
+                panic!("expected clipboard action");
+            };
+            assert!(Arc::ptr_eq(text, &clip));
+            assert_eq!(text.as_str(), original);
+        }
+    }
+
+    #[test]
+    fn block_search_matches_whole_clip_across_utf8_and_case_boundaries() {
+        for needle in ["", "A", "İ", "Яa", "✅cAt", "234", "ß", &"abЙ".repeat(3000)] {
+            let lower = needle.to_ascii_lowercase();
+            let mut find = matcher(&lower);
+            for start in [0, 1, 8189, 8190, 8191, 8192, 16383, 24000, 39115] {
+                let text = format!("{}{needle} 1234 ✅Cat 🦀", "x".repeat(start));
+                assert_eq!(find(&text), text.to_ascii_lowercase().find(&lower));
+            }
+            assert_eq!(find(""), "".find(&lower));
+        }
+    }
+
+    #[test]
+    fn unified_search_scores_by_first_byte_offset_and_respects_limits() {
+        let clips: Vec<Clip> = ["фОО bAr BAR", "BAR", "bar", "other"]
+            .map(|s| Arc::new(s.to_owned()))
+            .into();
+        let hits = matches(&clips, "baR", 2);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].score, 60 - 7 + 4);
+        assert_eq!(hits[1].score, 60 + 3);
+        assert_eq!(matches(&clips, "Ф", 4).len(), 0);
+        assert_eq!(results(&clips, "Бар")[0].title, "No matches");
+    }
+
+    #[test]
+    fn previews_match_normalized_text_on_both_sides_of_the_cutoff() {
+        for length in 76..=83 {
+            for tail in ["   ", " xyz", "\t\u{2003}Я", "\n\n🍎", "a"] {
+                let text = format!("   {}{tail}", "Ж".repeat(length));
+                let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let expected = if normalized.chars().count() > 80 {
+                    format!("{}…", normalized.chars().take(79).collect::<String>())
+                } else {
+                    normalized
+                };
+                assert_eq!(preview(&text), expected);
+            }
+        }
     }
 
     #[test]
@@ -195,3 +312,6 @@ mod tests {
         assert_eq!(preview(&"Ж".repeat(81)), format!("{}…", "Ж".repeat(79)));
     }
 }
+
+#[cfg(test)]
+mod bench;

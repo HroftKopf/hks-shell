@@ -420,7 +420,7 @@ pub struct App {
 
     /// In-memory clipboard history (most recent first), polled from the system
     /// selection. Not persisted to disk (privacy).
-    clipboard_history: Vec<String>,
+    clipboard_history: Vec<crate::clipboard::Clip>,
 
     /// Mode-highlight animation: current fractional position, and the tween
     /// endpoints + start time for the liquid move between segments.

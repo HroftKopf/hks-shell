@@ -197,6 +197,28 @@ checksums matched in every pair. Individual search times varied. For example,
 the median for `re` went from 1.357 to 1.025 ms, while `.pdf` went from
 0.692 to 0.724 ms. These measurements exclude the renderer.
 
+## Clipboard history
+
+Run the release benchmark with synthetic text only.
+
+```sh
+cargo test --release --locked --bin hks-shell clipboard_history_latency -- --ignored --nocapture
+```
+
+The benchmark builds 50 log entries of 256 KiB each. The 12.5 MiB of
+original text stays in history. Each result references that text, even if a
+later clipboard update changes the order of the list. ASCII case folding
+uses a reusable 8 KiB buffer for ordinary queries. Longer patterns expand
+the buffer to twice the pattern size. A cross-block match keeps its original
+byte position for ranking.
+
+In six paired release runs, the median search time for a match at the end of
+each log fell from 3.71 to 0.69 ms. Searching for an absent term took 0.90
+and 0.70 ms respectively. With two simultaneous result lists, additional
+anonymous PSS fell from about 25 MiB to below the resolution of this test.
+These figures cover an isolated search process. They exclude clipboard I/O,
+GPU rendering and the cost of the history itself.
+
 ## Rendering and idle behavior
 
 With 80 result icons, a 540 × 607 logical panel at scale 1.2 and eight vertical clip bands, the number of custom glyphs passed to Glyphon fell from 640 to 10. The CPU time to prepare that icon batch fell from 29.56 µs to 6.75 µs in a headless Mesa llvmpipe test. This measures a single preparation step. Full frame time, presentation intervals and GPU memory require a desktop session.

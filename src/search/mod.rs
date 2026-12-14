@@ -190,7 +190,7 @@ pub enum Action {
     /// Open a file with its default handler (`xdg-open`).
     Open { path: PathBuf },
     /// Copy text to the Wayland clipboard (`wl-copy`).
-    Copy { text: String },
+    Copy { text: clipboard::Clip },
     /// No-op: an informational row (e.g. "Indexing…") that can't be activated.
     None,
 }
@@ -294,7 +294,7 @@ impl Search {
     /// Everything available in `mode` (the `/all` command), name-sorted and
     /// capped so a huge scope (e.g. every file) stays cheap to render. Clipboard
     /// history is owned by `App`, so it's passed in for the All scope.
-    pub fn all(&self, mode: Mode, clipboard: &[String]) -> Vec<SearchResult> {
+    pub fn all(&self, mode: Mode, clipboard: &[clipboard::Clip]) -> Vec<SearchResult> {
         let mut results: Vec<SearchResult> = self
             .providers
             .iter()
@@ -312,7 +312,7 @@ impl Search {
     /// Query all providers that serve `mode` and return the best results. For
     /// the All scope the clipboard snapshot joins the fan-out so its matches
     /// participate in the combined ranking.
-    pub fn query(&self, mode: Mode, raw: &str, clipboard: &[String]) -> Vec<SearchResult> {
+    pub fn query(&self, mode: Mode, raw: &str, clipboard: &[clipboard::Clip]) -> Vec<SearchResult> {
         let request = SearchRequest::build(mode, raw);
         if !request.wants_results() {
             return Vec::new();
@@ -352,7 +352,7 @@ impl Search {
     /// Empty-query browse listing for `mode`: the mode's recent items, then a
     /// separator, then everything else in the mode (deduped against recent).
     /// Shown the moment the launcher opens — distinct from `/all`.
-    pub fn browse(&self, mode: Mode, clipboard: &[String]) -> Vec<SearchResult> {
+    pub fn browse(&self, mode: Mode, clipboard: &[clipboard::Clip]) -> Vec<SearchResult> {
         let (recent, rest) = self.browse_sections(mode, clipboard);
         let mut out = recent;
         if !out.is_empty() && !rest.is_empty() {
@@ -370,7 +370,7 @@ impl Search {
     fn browse_sections(
         &self,
         mode: Mode,
-        clipboard: &[String],
+        clipboard: &[clipboard::Clip],
     ) -> (Vec<SearchResult>, Vec<SearchResult>) {
         // Recent section (selectable rows only — drop any "No recent…" filler).
         let recent: Vec<SearchResult> = match mode {
@@ -390,13 +390,15 @@ impl Search {
         .filter(|r| r.is_selectable())
         .collect();
 
-        // Everything else in the mode, minus what's already in `recent`. Dedup
-        // apps/files by id; clipboard rows (id-less) by their preview title.
+        // A preview can be identical for distinct clips. Both sections use
+        // the same history snapshot, so compare the shared entries directly.
         let have_ids: HashSet<&str> = recent.iter().filter_map(|r| r.id.as_deref()).collect();
-        let have_clips: HashSet<&str> = recent
+        let have_clips: Vec<_> = recent
             .iter()
-            .filter(|r| r.source == ResultSource::Clipboard)
-            .map(|r| r.title.as_str())
+            .filter_map(|row| match &row.action {
+                Action::Copy { text } if row.source == ResultSource::Clipboard => Some(text),
+                _ => None,
+            })
             .collect();
 
         let full = match mode {
@@ -407,12 +409,12 @@ impl Search {
         let rest: Vec<SearchResult> = full
             .into_iter()
             .filter(|r| r.is_selectable())
-            .filter(|r| match &r.id {
-                Some(id) => !have_ids.contains(id.as_str()),
-                None if r.source == ResultSource::Clipboard => {
-                    !have_clips.contains(r.title.as_str())
-                }
-                None => true,
+            .filter(|r| match (&r.id, &r.action) {
+                (Some(id), _) => !have_ids.contains(id.as_str()),
+                (None, Action::Copy { text }) if r.source == ResultSource::Clipboard => !have_clips
+                    .iter()
+                    .any(|recent| std::sync::Arc::ptr_eq(recent, text)),
+                _ => true,
             })
             .take(80)
             .collect();
@@ -425,4 +427,24 @@ impl Search {
 /// input isn't unambiguously a math expression. See [`calc::detect_math_expression`].
 pub fn calc_auto(input: &str) -> Option<SearchResult> {
     calc::auto(input)
+}
+
+#[test]
+fn clipboard_browse_keeps_distinct_entries_with_the_same_preview() {
+    let search = Search {
+        providers: Vec::new(),
+        usage: usage::UsageStore::default(),
+    };
+    let clips: Vec<clipboard::Clip> = (0..7)
+        .map(|i| format!("{} {i}", "same prefix ".repeat(9)).into())
+        .collect();
+    let (recent, rest) = search.browse_sections(Mode::Clipboard, &clips);
+    assert_eq!((recent.len(), rest.len()), (5, 2));
+    assert_eq!(recent[0].title, rest[1].title);
+    for (row, original) in recent.iter().chain(&rest).zip(&clips) {
+        let Action::Copy { text } = &row.action else {
+            panic!("expected clipboard action");
+        };
+        assert!(std::sync::Arc::ptr_eq(text, original));
+    }
 }

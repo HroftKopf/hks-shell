@@ -1,0 +1,57 @@
+//! Synthetic in-memory history. Never reads or changes the desktop clipboard.
+use super::*;
+use std::hint::black_box;
+use std::time::Instant;
+
+fn anon_kib() -> Option<i64> {
+    let smaps = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
+    let line = smaps.lines().find(|line| line.starts_with("Pss_Anon:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[test]
+#[ignore = "manual release timing, 50 synthetic 256 KiB logs"]
+fn clipboard_history_latency() {
+    const SIZE: usize = 256 * 1024;
+    const LOG: &str = "2026-12-01T22:36:08 INFO setup stage [200 OK] GET /api/resource/12?id=1034 assets/frame-1.42.png returned 117 kB\n";
+    const TAIL: &str = "END: Filter_-42   ";
+    let history: Vec<Clip> = (0..50)
+        .map(|i| {
+            let mut text = format!("Process {i:02} INFO пример лог ");
+            while text.len() + LOG.len() < SIZE - TAIL.len() {
+                text.push_str(LOG);
+            }
+            text.push_str(&" ".repeat(SIZE - TAIL.len() - text.len()));
+            text.push_str(TAIL);
+            text.into()
+        })
+        .collect();
+
+    // Both snapshots can coexist while the launcher replaces the old list.
+    let before = anon_kib();
+    let old = results(&history, "/all");
+    let new = results(&history, "iNFO");
+    if let (Some(a), Some(b)) = (before, anon_kib()) {
+        println!("Anonymous PSS delta for two result lists: {} KiB", b - a);
+    }
+    assert_eq!((old.len(), new.len()), (50, 50));
+    drop(black_box((old, new)));
+
+    for (label, query) in [
+        ("browse", "/all"),
+        ("early", "info"),
+        ("late", "filter_-42"),
+        ("absent", "nomatch"),
+    ] {
+        black_box(results(&history, query));
+        let mut times = [Duration::ZERO; 15];
+        for elapsed in &mut times {
+            let start = Instant::now();
+            let rows = results(black_box(&history), black_box(query));
+            *elapsed = start.elapsed();
+            black_box(rows);
+        }
+        times.sort_unstable();
+        println!("{label} median {:.3} ms", times[7].as_secs_f64() * 1000.);
+    }
+}
