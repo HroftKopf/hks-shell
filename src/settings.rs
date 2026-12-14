@@ -2249,18 +2249,20 @@ fn content_backing(size:[u32;2],side:Rect)->Rect{
     let [w,h]=size.map(|v|v as f32/UI_SCALE);
     Rect([right,0.0,(w-right).max(0.0),h])
 }
-/// Blur follows the actual sidebar backing in Wayland logical coordinates.
-pub fn sidebar_blur_regions(size:[u32;2])->Vec<[i32;4]>{
-    let Some(l)=layout(size)else{return Vec::new();};
-    let [w,h]=size;
-    let edge=(sidebar_backing(l.sidebar).0[2]*UI_SCALE).floor() as i32;
-    let radius=CORNER_RADIUS.ceil();
-    let curve=crate::geometry::Curve::for_rect(0.0,radius,w as f32,h as f32);
-    curve.region_at((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),radius,[w as f32*0.5,h as f32*0.5])
-        .into_iter().filter_map(|[x,y,rw,rh]|{
-            let left=x.max(0);let right=(x+rw).min(edge);
-            (right>left&&rh>0).then_some([left,y,right-left,rh])
-        }).collect()
+/// Match the root mask in Settings::scene, in Wayland logical coordinates.
+pub fn window_regions(size: [u32; 2]) -> Vec<[i32; 4]> {
+    let [w, h] = size.map(|v| v as f32);
+    crate::geometry::Curve::for_rect(0.0, CORNER_RADIUS, w, h).rect_region(size)
+}
+
+/// Clip the input contour to the translucent sidebar.
+pub fn sidebar_blur_regions(size: [u32; 2], window: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    let Some(l) = layout(size) else { return Vec::new() };
+    let edge = (sidebar_backing(l.sidebar).0[2] * UI_SCALE).floor() as i32;
+    window.iter().filter_map(|&[x, y, rw, rh]| {
+        let right = (x + rw).min(edge);
+        (right > x).then_some([x, y, right - x, rh])
+    }).collect()
 }
 fn sidebar_surface(rect:Rect)->LayerNode{
     let mut p=plate(sidebar_backing(rect),0.0,SIDEBAR_FILL);
@@ -2407,7 +2409,15 @@ mod tests{
         for size in [INITIAL,MINIMUM,[1800,800]]{
             let side=layout(size).unwrap().sidebar;
             let edge=(sidebar_backing(side).0[2]*UI_SCALE).floor() as i32;
-            let regions=sidebar_blur_regions(size);
+            let window = window_regions(size);
+            let [w, h] = size.map(|v| v as i32);
+            // The straight edges reach the surface. The rounded corners stay clipped.
+            assert!(window.iter().any(|&[x, y, rw, rh]| {
+                x == 0 && rw == w && y <= h / 2 && h / 2 < y + rh
+            }));
+            assert!(window.iter().any(|&[x, y, rw, _]| y == 0 && x > 0 && x + rw < w));
+            assert!(window.iter().any(|&[x, y, rw, rh]| y + rh == h && x > 0 && x + rw < w));
+            let regions = sidebar_blur_regions(size, &window);
             assert!(!regions.is_empty());
             for [x,y,w,h] in &regions{
                 assert!(*x>=0&&*y>=0&&*w>0&&*h>0);
@@ -2494,7 +2504,9 @@ mod tests{
         let left=nav_arrow(r,false,true).icon.unwrap();
         let right=nav_arrow(forward,true,false).icon.unwrap();
         assert_eq!(left.rect.0[1],right.rect.0[1]);
-        assert_eq!(right.rect.0[0]-left.rect.0[0],30.0);
+        // Fractional layout coordinates accumulate f32 rounding when subtracted.
+        let spacing = right.rect.0[0] - left.rect.0[0];
+        assert!((spacing - 30.0).abs() < 0.001, "arrow spacing: {spacing}");
         assert_eq!(left.rect.0[0]+8.0,r.0[0]+15.0);
         assert_eq!(left.rect.0[1]+8.0,r.0[1]+16.0);
         let divider=nav_divider(rect).panel.unwrap();

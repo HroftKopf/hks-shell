@@ -578,15 +578,17 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                 }else if settings {
                     // Input follows the entire rounded window, independent
                     // of the sidebar-only background effect.
-                    let radius=crate::settings::CORNER_RADIUS.ceil() as i32;
-                    let wi=w as i32;let hi=h as i32;
-                    let curve=crate::geometry::Curve::for_rect(0.0,radius as f32,w as f32,h as f32);
-                    for [x,y,rw,rh] in curve.region_at((w as f32,h as f32),(wi,hi),(1.0,1.0),radius as f32,[w as f32*0.5,h as f32*0.5]){region.add(x,y,rw,rh);}
+                    let window = crate::settings::window_regions(state.size);
+                    for &[x, y, rw, rh] in &window {
+                        region.add(x, y, rw, rh);
+                    }
                     surface.set_input_region(Some(&region));
                     surface.set_opaque_region(None);
                     if let Some(e)=effect.as_ref(){
                         let blur=compositor.create_region(&qh,());
-                        for [x,y,rw,rh] in crate::settings::sidebar_blur_regions(state.size){blur.add(x,y,rw,rh);}
+                        for [x, y, rw, rh] in crate::settings::sidebar_blur_regions(state.size, &window) {
+                            blur.add(x, y, rw, rh);
+                        }
                         e.set_blur_region(Some(&blur));blur.destroy();
                     }
                 } else {

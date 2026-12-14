@@ -253,9 +253,33 @@ impl Curve {
     }
     /// A logical outline placed inside an independently sized surface.
     pub fn region_at(&self,design:(f32,f32),dest:(i32,i32),scale:(f32,f32),radius:f32,center:[f32;2])->Vec<[i32;4]> {
-        let (w,h)=design;let (dw,dh)=dest;let (sx,sy)=scale;let [cx,cy]=center;
-        if dw<=0 || dh<=0 || ![w,h,sx,sy].into_iter().all(|v|v.is_finite()&&v>0.0) || !center.into_iter().all(f32::is_finite) {return Vec::new();}
-        let (hw,hh,r)=self.panel(w,h,radius);
+        let (w, h) = design;
+        if ![w, h].into_iter().all(|v| v.is_finite() && v > 0.0) {
+            return Vec::new();
+        }
+        self.raster_region(self.panel(w, h, radius), dest, scale, center)
+    }
+
+    /// Match the exact bounds used by PanelUniform for a full-surface mask.
+    pub(crate) fn rect_region(&self, [w, h]: [u32; 2]) -> Vec<[i32; 4]> {
+        let bounds = self.rect_panel(w as f32, h as f32);
+        self.raster_region(bounds, (w as i32, h as i32), (1.0, 1.0), [bounds.0, bounds.1])
+    }
+
+    fn raster_region(
+        &self,
+        (hw, hh, r): (f32, f32, f32),
+        (dw, dh): (i32, i32),
+        (sx, sy): (f32, f32),
+        center: [f32; 2],
+    ) -> Vec<[i32; 4]> {
+        if dw <= 0 || dh <= 0
+            || ![sx, sy].into_iter().all(|v| v.is_finite() && v > 0.0)
+            || !center.into_iter().all(f32::is_finite)
+        {
+            return Vec::new();
+        }
+        let [cx, cy] = center;
         let mut out: Vec<[i32;4]> = Vec::new();
         let start=(cy-hh*sy).floor().max(0.0) as i32;
         let end=(cy+hh*sy).ceil().min(dh as f32) as i32;
