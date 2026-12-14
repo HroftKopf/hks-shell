@@ -326,7 +326,7 @@ impl Uniforms {
             edge_feather: params.edge_feather,
             material_fade_width: params.material_fade_width,
             edge_alpha_scale: params.edge_alpha_scale,
-            base_alpha: params.palette.launcher_material_alpha(params.base_alpha,h),
+            base_alpha: params.base_alpha,
             border_width: params.border_width,
             highlight_strength: params.highlight_strength,
             sel_top,

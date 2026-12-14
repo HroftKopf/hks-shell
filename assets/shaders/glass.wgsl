@@ -361,8 +361,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0,0.0,0.0,shadow_alpha*u.anim.w);
     }
 
-    // Common material and optics; CPU resolves the opacity floor from the
-    // animated panel height. Backdrop blur is supplied by the compositor.
+    // Identical material for compact, expanded and liquid mode shapes.
+    // Backdrop blur is supplied by the same compositor region protocol.
     var rgb=u.tint;
     var a=clamp(u.base_alpha,0.0,1.0);
     // Material lighting is driven by the same live Appearance slider.
