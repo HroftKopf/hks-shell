@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  checks:
+    name: Formatting and Python bridges
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          cargo fmt --all -- --check
+      - name: Test display and notification bridges
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0
+          /usr/bin/python3 -B -m unittest discover -s scripts -p 'test_*.py'
+
+  rust:
+    name: Rust (${{ matrix.edition }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: full
+            args: ""
+          - edition: launcher-only
+            args: --features launcher-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Wayland and graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1
+      - name: Install Rust and Clippy
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - name: Clippy
+        run: cargo clippy --locked --all-targets ${{ matrix.args }}
+      - name: Unit and edition tests
+        # Skip the expensive local dev optimization of dependencies on fresh runners.
+        run: cargo test --locked --config 'profile.dev.package."*".opt-level=0' ${{ matrix.args }}
