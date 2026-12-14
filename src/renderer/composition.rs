@@ -52,6 +52,16 @@ impl<'a> GlyphBatch<'a> {
                 if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
                     continue;
                 }
+                // Glyphon looks up (and may rasterize) each supplied icon
+                // before checking its bounds. A result icon area has an empty
+                // anchor buffer and one vertically ordered, pixel-snapped column.
+                let mut custom_glyphs = area.custom_glyphs;
+                if !custom_glyphs.is_empty() {
+                    custom_glyphs = icons_in_band(&area, bounds.top, bounds.bottom);
+                    if custom_glyphs.is_empty() {
+                        continue;
+                    }
+                }
                 out.push(TextArea {
                     buffer: area.buffer,
                     left: area.left,
@@ -59,12 +69,24 @@ impl<'a> GlyphBatch<'a> {
                     scale: area.scale,
                     bounds,
                     default_color: area.default_color,
-                    custom_glyphs: area.custom_glyphs,
+                    custom_glyphs,
                 });
             }
         }
         out
     }
+}
+
+/// Result rows are taller than their icons, so both tops and bottoms
+/// increase monotonically. Match Glyphon's independent pixel rounding
+/// of the origin and height, including icons straddling a clip boundary.
+fn icons_in_band<'a>(area: &TextArea<'a>, top: i32, bottom: i32) -> &'a [glyphon::CustomGlyph] {
+    let y = |icon: &glyphon::CustomGlyph| (area.top + icon.top * area.scale).round() as i32;
+    let icons = area.custom_glyphs;
+    let start = icons.partition_point(|g| y(g) + (g.height * area.scale).round() as i32 <= top);
+    let remaining = &icons[start..];
+    let len = remaining.partition_point(|g| y(g) < bottom);
+    &remaining[..len]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +126,68 @@ mod tests {
     fn launcher_order_is_background_then_glyphs() {
         assert_eq!(LAUNCHER_PASSES, [PassKind::Analytic, PassKind::Glyphs]);
     }
+    #[test]
+    fn result_bands_keep_exactly_the_visible_icons_at_fractional_scales() {
+        use glyphon::{Buffer, Color, CustomGlyph, Metrics, TextBounds};
+        let anchor = Buffer::new_empty(Metrics::new(14., 53.));
+        for scale in [1.0, 1.1, 1.2, 1.5, 2.0] {
+            for scroll in [0., 8.5, 24.9, 1320.75, 4141., 4300.] {
+                let icons: Vec<_> = (0..80)
+                    .map(|id| {
+                        let size = if id % 2 == 0 { 34. } else { 27. };
+                        CustomGlyph {
+                            id,
+                            left: 20.,
+                            top: 61. + id as f32 * 53. + (53. - size) / 2. - scroll,
+                            width: size,
+                            height: size,
+                            color: None,
+                            snap_to_physical_pixel: true,
+                            metadata: 0,
+                        }
+                    })
+                    .collect();
+                let mut batch = GlyphBatch::new();
+                batch.push(GlyphCommand::Icon(IconLayer {
+                    buffer: &anchor,
+                    left: 0.,
+                    top: 0.,
+                    scale,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 60,
+                        right: 540,
+                        bottom: 600,
+                    },
+                    default_color: Color::rgb(255, 255, 255),
+                    glyphs: &icons,
+                }));
+                let bands = [[0, 60, 540, 558], [1, 558, 539, 575], [3, 575, 537, 600]];
+                let areas = batch.into_areas_with_result_clip(60, &bands);
+                for [_, top, _, bottom] in bands {
+                    let expected: Vec<_> = icons
+                        .iter()
+                        .filter(|g| {
+                            let y = (g.top * scale).round() as i32;
+                            y < bottom && y + (g.height * scale).round() as i32 > top
+                        })
+                        .map(|g| g.id)
+                        .collect();
+                    let actual: Vec<_> = areas
+                        .iter()
+                        .filter(|a| a.bounds.top == top)
+                        .flat_map(|a| a.custom_glyphs)
+                        .map(|g| g.id)
+                        .collect();
+                    assert_eq!(
+                        actual, expected,
+                        "scale={scale}, scroll={scroll}, band={top}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn placement_preserves_legacy_padded_viewport() {
         assert_eq!(
