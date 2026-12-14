@@ -505,7 +505,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
     #[cfg(hks_liquid_rust_lab)]
     let mut liquid_lab=lab_scene.then(||crate::liquid_lab::LiquidLab::new(&device,format));
     #[cfg(hks_liquid_rust_lab)]
-    if lab_scene{eprintln!("[glass-lab] liquid-rust 0.2.6; strong refraction=1.0 depth=44 frost=0. Keys 1/2/3: strength; Space: bypass");}
+    if lab_scene{eprintln!("[glass-lab] liquid-rust 0.2.6; strong refraction=1.0 depth=40 frost=1.8; continuous corners and SSAA 2x2 (if supported). Keys 1/2/3: strength; Space: bypass");}
     let mut effect=None;
     let mut blur_size=None;
     let mut banner_regions:Option<(Vec<[i32;4]>,Vec<[i32;4]>)>=None;
@@ -613,7 +613,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                         scene.children.pop();
                         let [w,h]=state.size.map(|n|n as f32);
                         let status=if state.lab_bypass{"liquid-rust | OFF | 1/2/3: strength | Space: compare".to_string()}
-                            else{format!("liquid-rust | Refraction {}/3 | Blur 0 | 1/2/3: strength",state.lab_refraction)};
+                            else{format!("liquid-rust | Refraction {}/3 | Light frost | 1/2/3: strength",state.lab_refraction)};
                         scene.children.push(lab_text([26.0,h-38.0,w-52.0,24.0],&status,15.0,[230,235,245,255]));
                         lab.encode(&device,&queue,&mut encoder,&view,&mut renderer,&scene,context,state.lab_pos,state.lab_bypass,state.lab_refraction);
                     }else{renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);}

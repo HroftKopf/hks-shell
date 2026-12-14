@@ -8,7 +8,7 @@ From the repository root:
 cargo run --release --manifest-path experiments/liquid-rust-lab/Cargo.toml -- --glass-lab-scene
 ```
 
-LMB drags the lens, Space compares with identity (no glass), MMB moves the window; Esc closes. The old binary still runs the original shader. This backend uses the existing background and Wayland input, renders the backdrop to an sRGB texture, and lets upstream liquid-rust render the final glass. The background is cached while the lens moves. The initial material is Clear with frost=0; no animation, so comparison isolates optics. Only content within this window is refracted. This does not install or modify Niri.
+LMB drags the lens, Space compares with identity (no glass), MMB moves the window; Esc closes. The old binary still runs the original shader. This backend uses the existing background and Wayland input, renders the backdrop to an sRGB texture, and lets upstream liquid-rust render the final glass. The background is cached while the lens moves. The initial material is Clear Bar with light frost and low dispersion; no animation, so comparison isolates optics. Only content within this window is refracted. This does not install or modify Niri.
 
 The first experimental build must resolve dependencies online; the root install.sh remains locked. After a successful experimental resolution, use --locked for subsequent builds with the local experimental lockfile. No compilation or visual validation was performed in the connector environment.
 
@@ -18,4 +18,6 @@ The first experimental build must resolve dependencies online; the root install.
 
 ## Refraction tuning
 
-The lens starts at strength 3 (refraction 1.0, bevel depth 44 points), using upstream Clear with frost=0. Keys 1, 2 and 3 select 0.7/30, 0.85/36 and 1.0/44 respectively. Space compares with identity. The footer identifies the upstream renderer and active strength. No custom displacement shader is substituted. The effect remains local to the test window.
+The lens starts at strength 3 (refraction 1.0, bevel depth 40 points, frost 1.8), using upstream Clear Bar. Keys 1, 2 and 3 select refraction/depth/frost 0.78/28/0.8, 0.90/34/1.2 and 1.0/40/1.8 respectively. Dispersion is 0.05. Space compares with identity. The footer identifies the upstream renderer and active strength. No custom displacement shader is substituted. The effect remains local to the test window.
+
+The lab uses Rounded(30) with room for Apple's 60% continuous-corner profile in the 96pt height. The background and complete optical result are rasterized at 2x per axis and resolved with four linear-light samples per surface pixel. The extra textures are reused while dragging; native resolution is used if the GPU texture limit prevents 2x. The upstream shader and ordinary shell rendering remain untouched. This is SSAA, not a post-process blur of the final image.
