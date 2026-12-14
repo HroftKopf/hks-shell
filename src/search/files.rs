@@ -10,7 +10,9 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet, VecDeque};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+use std::ops::Range;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -39,14 +41,24 @@ const SCOPE_WALK_MAX: usize = 20_000;
 /// keeps the useful files inside the budget.
 const SCOPE_WALK_DEPTH: usize = 8;
 
+/// The walk is capped at 100k basenames. Store offsets rather than three
+/// separately allocated strings and a reference-counted path per file.
 struct FileEntry {
-    // A bit per byte modulo 64. Collisions cost a full match, never a missed result.
     mask: u64,
-    name_lower: Box<str>,
-    ext: Box<str>,
-    // Only keep a second spelling when lowercasing or lossy UTF-8 changed it.
-    original: Option<Box<OsStr>>,
-    parent: Arc<Path>,
+    parent: u32,
+    lower: Range<u32>,
+    ext_end: u32,
+    original: Range<u32>,
+}
+
+#[derive(Default)]
+struct FileTable {
+    entries: Vec<FileEntry>,
+    parents: Vec<Arc<Path>>,
+    // Each lowercase key is immediately followed by its normalized extension.
+    keys: String,
+    // Preserve raw Unix bytes only for names changed by lowercasing or decoding.
+    originals: Vec<u8>,
 }
 
 /// Keep one allocation per directory, shared by its files and the scope set.
@@ -59,43 +71,71 @@ fn byte_mask(text: &str) -> u64 {
     text.bytes().fold(0, |mask, b| mask | (1u64 << (b & 63)))
 }
 
-impl FileEntry {
-    fn from_name(parent: &Arc<Path>, name: OsString) -> Self {
-        let name_lower = name.to_string_lossy().to_lowercase().into_boxed_str();
-        let ext = Path::new(&name)
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase().into_boxed_str())
-            .unwrap_or_default();
-        let original = (name != OsStr::new(&*name_lower)).then(|| name.into_boxed_os_str());
-        Self {
-            mask: byte_mask(&name_lower),
-            name_lower,
-            ext,
-            original,
-            parent: Arc::clone(parent),
+impl FileTable {
+    fn push(&mut self, parent: &Arc<Path>, name: &OsStr) {
+        // Both walks finish one directory at a time, in traversal order.
+        if !self.parents.last().is_some_and(|p| Arc::ptr_eq(p, parent)) {
+            self.parents.push(Arc::clone(parent));
         }
+        let lower = name.to_string_lossy().to_lowercase();
+        let start = self.keys.len();
+        self.keys.push_str(&lower);
+        let end = self.keys.len();
+        if let Some(ext) = Path::new(name).extension() {
+            self.keys.push_str(&ext.to_string_lossy().to_lowercase());
+        }
+        let original_start = self.originals.len();
+        if name != OsStr::new(&lower) {
+            self.originals.extend_from_slice(name.as_bytes());
+        }
+        // Even 100k Linux NAME_MAX basenames and their case-expanded
+        // extensions fit within 32-bit offsets. Check before narrowing.
+        let offset = |n: usize| u32::try_from(n).expect("file table exceeds 4 GiB");
+        self.entries.push(FileEntry {
+            mask: byte_mask(&lower),
+            parent: offset(self.parents.len() - 1),
+            lower: offset(start)..offset(end),
+            ext_end: offset(self.keys.len()),
+            original: offset(original_start)..offset(self.originals.len()),
+        });
     }
 
-    #[cfg(test)]
-    fn new(path: PathBuf) -> Self {
-        Self::from_name(
-            &directory(path.parent().unwrap()),
-            path.file_name().unwrap().to_owned(),
-        )
+    fn compact(&mut self) {
+        self.entries.shrink_to_fit();
+        self.parents.shrink_to_fit();
+        self.keys.shrink_to_fit();
+        self.originals.shrink_to_fit();
     }
 
-    fn row(&self, score: i64) -> SearchResult {
-        let name = self
-            .original
-            .as_deref()
-            .unwrap_or_else(|| OsStr::new(&*self.name_lower));
-        let path = self.parent.join(name);
+    fn lower(&self, file: &FileEntry) -> &str {
+        &self.keys[file.lower.start as usize..file.lower.end as usize]
+    }
+
+    fn ext(&self, file: &FileEntry) -> &str {
+        &self.keys[file.lower.end as usize..file.ext_end as usize]
+    }
+
+    fn parent(&self, file: &FileEntry) -> &Path {
+        &self.parents[file.parent as usize]
+    }
+
+    fn row(&self, index: usize, score: i64) -> SearchResult {
+        let file = &self.entries[index];
+        let name = if file.original.is_empty() {
+            OsStr::new(self.lower(file))
+        } else {
+            OsStr::from_bytes(
+                &self.originals[file.original.start as usize..file.original.end as usize],
+            )
+        };
+        let path = self.parent(file).join(name);
+        let ext = self.ext(file);
         SearchResult {
             id: Some(format!("file:{}", path.display())),
             source: ResultSource::FileName,
             title: name.to_string_lossy().into_owned(),
-            subtitle: Some(file_details(&path, &self.ext)),
-            icon: Some(icon_for_ext(&self.ext).to_string()),
+            subtitle: Some(file_details(&path, ext)),
+            icon: Some(icon_for_ext(ext).to_string()),
             score,
             action: Action::Open { path },
         }
@@ -115,18 +155,19 @@ fn keep_best<T: Ord>(heap: &mut BinaryHeap<T>, item: T, limit: usize) {
 
 /// Published once, after the background walk has prepared the browse order.
 struct Index {
-    entries: Box<[FileEntry]>,
+    files: FileTable,
     browse: Box<[usize]>,
     dir_set: HashSet<Arc<Path>>,
 }
 
 impl Index {
-    fn new(entries: Vec<FileEntry>, dir_set: HashSet<Arc<Path>>) -> Self {
+    fn new(mut files: FileTable, dir_set: HashSet<Arc<Path>>) -> Self {
+        files.compact();
         // Preserve the stable name sort (including duplicate basenames) without
         // sorting the full index or changing the traversal order used by ranking.
         let mut first = BinaryHeap::with_capacity(BROWSE_LIMIT);
-        for (i, entry) in entries.iter().enumerate() {
-            keep_best(&mut first, (entry.name_lower.as_ref(), i), BROWSE_LIMIT);
+        for (i, entry) in files.entries.iter().enumerate() {
+            keep_best(&mut first, (files.lower(entry), i), BROWSE_LIMIT);
         }
         let browse = first
             .into_sorted_vec()
@@ -134,19 +175,17 @@ impl Index {
             .map(|(_, i)| i)
             .collect();
         Self {
-            entries: entries.into_boxed_slice(),
+            files,
             browse,
             dir_set,
         }
     }
 
     fn entry_bytes(&self) -> (usize, usize) {
-        let payload = self
-            .entries
-            .iter()
-            .map(|e| e.name_lower.len() + e.ext.len() + e.original.as_deref().map_or(0, OsStr::len))
-            .sum();
-        let storage = std::mem::size_of_val(&*self.entries) + std::mem::size_of_val(&*self.browse);
+        let payload = self.files.keys.capacity() + self.files.originals.capacity();
+        let storage = self.files.entries.capacity() * std::mem::size_of::<FileEntry>()
+            + self.files.parents.capacity() * std::mem::size_of::<Arc<Path>>()
+            + std::mem::size_of_val(&*self.browse);
         (payload, storage)
     }
 }
@@ -156,7 +195,7 @@ impl Index {
 #[derive(Default)]
 struct ScopeCache {
     dir: Option<PathBuf>,
-    files: Vec<FileEntry>,
+    files: FileTable,
 }
 
 pub struct FileProvider {
@@ -305,7 +344,7 @@ impl SearchProvider for FileProvider {
         index
             .browse
             .iter()
-            .map(|&i| index.entries[i].row(0))
+            .map(|&i| index.files.row(i, 0))
             .collect()
     }
 
@@ -322,7 +361,7 @@ impl SearchProvider for FileProvider {
                     return vec![indexing_row()];
                 };
                 if let Some(indexed_dir) = index.dir_set.get(dir.as_path()) {
-                    return score_entries(&index.entries, Some(indexed_dir), &needle, extension);
+                    return score_entries(&index.files, Some(indexed_dir), &needle, extension);
                 }
                 if !dir.is_dir() {
                     return vec![dir_not_found_row()];
@@ -341,19 +380,19 @@ impl SearchProvider for FileProvider {
                 let Some(index) = self.index.get() else {
                     return vec![indexing_row()];
                 };
-                score_entries(&index.entries, None, &needle, extension)
+                score_entries(&index.files, None, &needle, extension)
             }
         }
     }
 }
 
-/// Score a slice of file entries (optionally restricted to files under `scope`),
+/// Score a file table (optionally restricted to files under `scope`),
 /// returning the top matches. Backs both the in-memory index and the cached
 /// scope walk. Cheap: a bounded min-heap keeps only the best `MAX_RESULTS`
 /// (score, index) pairs as it streams the whole index — O(n log K) instead of
 /// sorting every candidate — and only those become `SearchResult`s.
 fn score_entries(
-    entries: &[FileEntry],
+    files: &FileTable,
     scope: Option<&Path>,
     needle: &str,
     extension: Option<&str>,
@@ -366,18 +405,18 @@ fn score_entries(
     // once to distinguish e.g. "src/" from "src-old/" in the inner loop.
     let directory = scope.map(|dir| dir.join(""));
     let prefix = directory.as_ref().map(|d| d.as_os_str().as_encoded_bytes());
-    for (i, entry) in entries.iter().enumerate() {
+    for (i, entry) in files.entries.iter().enumerate() {
         if entry.mask & required != required {
             continue;
         }
         if let Some(ext) = extension
-            && entry.ext.as_ref() != ext
+            && files.ext(entry) != ext
         {
             continue;
         }
         if let Some(prefix) = prefix
-            && !entry
-                .parent
+            && !files
+                .parent(entry)
                 .as_os_str()
                 .as_encoded_bytes()
                 .starts_with(prefix)
@@ -385,9 +424,9 @@ fn score_entries(
             continue;
         }
         let score = if needle.is_empty() {
-            -(entry.name_lower.len() as i64)
+            -(entry.lower.len() as i64)
         } else {
-            match subsequence_score(&entry.name_lower, needle) {
+            match subsequence_score(files.lower(entry), needle) {
                 Some(s) => s,
                 None => continue,
             }
@@ -400,7 +439,7 @@ fn score_entries(
     scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored
         .into_iter()
-        .map(|(score, i)| entries[i].row(score))
+        .map(|(score, i)| files.row(i, score))
         .collect()
 }
 
@@ -410,8 +449,8 @@ fn score_entries(
 /// files and [`SCOPE_WALK_DEPTH`] levels. Skips the noise dirs but — since the
 /// user explicitly asked for this directory — does not skip hidden entries.
 /// Symlinks are not followed. The result is cached and scored by [`score_entries`].
-fn walk_scope_files(root: &Path) -> Vec<FileEntry> {
-    let mut files: Vec<FileEntry> = Vec::new();
+fn walk_scope_files(root: &Path) -> FileTable {
+    let mut files = FileTable::default();
     let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
     queue.push_back((root.to_path_buf(), 0));
 
@@ -431,13 +470,15 @@ fn walk_scope_files(root: &Path) -> Vec<FileEntry> {
                     queue.push_back((dir_entry.path(), depth + 1));
                 }
             } else if file_type.is_file() {
-                files.push(FileEntry::from_name(&parent, dir_entry.file_name()));
-                if files.len() >= SCOPE_WALK_MAX {
+                files.push(&parent, &dir_entry.file_name());
+                if files.entries.len() >= SCOPE_WALK_MAX {
+                    files.compact();
                     return files;
                 }
             }
         }
     }
+    files.compact();
     files
 }
 
@@ -528,7 +569,7 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
 /// actually search (documents, sources) are already in — not whatever deep
 /// subtree a depth-first walk happened to descend into first.
 fn build_index() -> Index {
-    let mut entries = Vec::new();
+    let mut files = FileTable::default();
     let mut dir_set = HashSet::new();
 
     if let Ok(home) = std::env::var("HOME") {
@@ -556,8 +597,8 @@ fn build_index() -> Index {
                         queue.push_back(child);
                     }
                 } else if file_type.is_file() {
-                    entries.push(FileEntry::from_name(&dir, os_name));
-                    if entries.len() >= MAX_FILES {
+                    files.push(&dir, &os_name);
+                    if files.entries.len() >= MAX_FILES {
                         break 'walk;
                     }
                 }
@@ -565,7 +606,7 @@ fn build_index() -> Index {
         }
     }
 
-    let index = Index::new(entries, dir_set);
+    let index = Index::new(files, dir_set);
     if std::env::var_os("HKS_MEMORY_PROFILE").is_some() {
         let (entry_payload, entry_storage) = index.entry_bytes();
         let directory_payload: usize = index.dir_set.iter().map(|p| p.as_os_str().len()).sum();
@@ -574,7 +615,7 @@ fn build_index() -> Index {
             + index.dir_set.len() * 2 * std::mem::size_of::<usize>();
         eprintln!(
             "[memory] file-index files={} dirs={} entry_payload_bytes={} entry_storage_bytes={} dir_payload_bytes={} dir_storage_est_bytes={}",
-            index.entries.len(),
+            index.files.entries.len(),
             index.dir_set.len(),
             entry_payload,
             entry_storage,
@@ -646,36 +687,71 @@ mod tests {
         assert!(subsequence_score("café", "ñ").is_none());
     }
 
-    fn mk_entry(name: &str) -> FileEntry {
-        FileEntry::new(PathBuf::from("/tmp").join(name))
+    fn mk_entry(name: &str) -> PathBuf {
+        PathBuf::from("/tmp").join(name)
     }
 
     #[test]
     fn siblings_share_one_directory_and_preserve_distinct_spellings() {
         let dir = directory(Path::new("/work/src"));
         let dirs = HashSet::from([Arc::clone(&dir)]);
-        let lower = FileEntry::from_name(&dir, "март.txt".into());
-        let mixed = FileEntry::from_name(&dir, "Март.TXT".into());
-        assert!(Arc::ptr_eq(&lower.parent, &mixed.parent));
+        let mut files = FileTable::default();
+        files.push(&dir, OsStr::new("март.txt"));
+        files.push(&dir, OsStr::new("Март.TXT"));
+        assert_eq!(files.parents.len(), 1);
         assert!(Arc::ptr_eq(
-            &mixed.parent,
+            &files.parents[0],
             dirs.get(Path::new("/work/src")).unwrap()
         ));
-        assert!(lower.original.is_none());
-        assert_eq!(lower.name_lower, mixed.name_lower);
-        assert_eq!(lower.row(0).id.as_deref(), Some("file:/work/src/март.txt"));
-        assert_eq!(mixed.row(0).id.as_deref(), Some("file:/work/src/Март.TXT"));
+        assert!(files.entries[0].original.is_empty());
+        assert_eq!(
+            files.lower(&files.entries[0]),
+            files.lower(&files.entries[1])
+        );
+        assert_eq!(
+            files.row(0, 0).id.as_deref(),
+            Some("file:/work/src/март.txt")
+        );
+        assert_eq!(
+            files.row(1, 0).id.as_deref(),
+            Some("file:/work/src/Март.TXT")
+        );
     }
 
     #[test]
     fn result_keeps_raw_path_even_for_lossy_display_names() {
-        use std::os::unix::ffi::OsStrExt;
-        let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/Foo\xff.TXT"));
-        let entry = FileEntry::new(path.clone());
-        let row = entry.row(1);
+        let path = PathBuf::from(OsStr::from_bytes(b"/tmp/Foo\xff.TXT"));
+        let files: FileTable = [path.clone()].into_iter().collect();
+        let row = files.row(0, 1);
         assert_eq!(row.title, "Foo�.TXT");
-        assert_eq!(entry.ext.as_ref(), "txt");
+        assert_eq!(files.ext(&files.entries[0]), "txt");
         assert!(matches!(row.action, Action::Open { path: p } if p == path));
+    }
+
+    #[test]
+    fn compact_keys_keep_unicode_and_extension_boundaries() {
+        let mut table = FileTable::default();
+        let dir = directory(Path::new("/tmp"));
+        let names = [
+            "a",
+            "A.Σ",
+            "İ.txt",
+            ".dotfile",
+            "x.",
+            "a.tar.GZ",
+            "ノート.İ",
+        ];
+        for i in 0..8000 {
+            table.push(&dir, OsStr::new(names[i % names.len()]));
+        }
+        table.compact();
+        for (i, entry) in table.entries.iter().enumerate() {
+            let name = names[i % names.len()];
+            let ext = Path::new(name).extension().unwrap_or_default();
+            assert_eq!(table.lower(entry), name.to_lowercase());
+            assert_eq!(table.ext(entry), ext.to_string_lossy().to_lowercase());
+        }
+        assert_eq!(table.row(7999, 0).title, names[7999 % names.len()]);
     }
 
     #[test]
@@ -684,27 +760,35 @@ mod tests {
             .map(|i| mk_entry(["Report", "report", "z", "café", "A"][i % 5]))
             .collect();
         let index = Index::new(entries, HashSet::new());
-        let mut order: Vec<_> = (0..index.entries.len()).collect();
-        order.sort_by_key(|&i| &index.entries[i].name_lower);
+        let mut order: Vec<_> = (0..index.files.entries.len()).collect();
+        order.sort_by_key(|&i| index.files.lower(&index.files.entries[i]));
         assert_eq!(&*index.browse, &order[..BROWSE_LIMIT]);
-        assert!(Index::new(vec![], HashSet::new()).browse.is_empty());
+        assert!(
+            Index::new(FileTable::default(), HashSet::new())
+                .browse
+                .is_empty()
+        );
     }
 
     #[test]
     fn indexed_scope_matches_only_descendants_and_keeps_original_spelling() {
-        let files = [
+        let files: FileTable = [
             "src/Март.TXT",
             "src/nested/март.txt",
             "src-old/март.txt",
             "src/Март.png",
         ]
-        .map(mk_entry);
+        .into_iter()
+        .map(mk_entry)
+        .collect();
         for scope in ["/", "/tmp", "/tmp/src", "/tmp/src/", "/tmp/src/nested"] {
             let actual = score_entries(&files, Some(Path::new(scope)), "мрт", Some("txt"));
             let expected: Vec<_> = files
+                .entries
                 .iter()
-                .filter(|f| f.parent.starts_with(scope) && &*f.ext == "txt")
-                .map(|f| f.row(0).id)
+                .enumerate()
+                .filter(|(_, f)| files.parent(f).starts_with(scope) && files.ext(f) == "txt")
+                .map(|(i, _)| files.row(i, 0).id)
                 .collect();
             assert_eq!(
                 actual.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
@@ -718,7 +802,7 @@ mod tests {
 
     #[test]
     fn prefilter_and_heap_match_an_exhaustive_search() {
-        let files: Vec<_> = (0..180)
+        let files: FileTable = (0..180)
             .map(|i| {
                 let base = [
                     "A", "A@", "café", "дом", "дома", "file", "Дом", "東京", "ABC",
@@ -728,13 +812,14 @@ mod tests {
             .collect();
         for query in ["a", "дм", "東", "é", "r", "ss", "fa", "xyz", ""] {
             let mut reference: Vec<_> = files
+                .entries
                 .iter()
                 .enumerate()
                 .filter_map(|(i, f)| {
                     let score = if query.is_empty() {
-                        -(f.name_lower.len() as i64)
+                        -(files.lower(f).len() as i64)
                     } else {
-                        subsequence_score(&f.name_lower, query)?
+                        subsequence_score(files.lower(f), query)?
                     };
                     Some((score, i))
                 })
@@ -744,7 +829,7 @@ mod tests {
             reference.sort_unstable_by_key(|&(score, i)| (Reverse(score), i));
             let expected: Vec<_> = reference
                 .iter()
-                .map(|&(s, i)| (s, files[i].row(s).id))
+                .map(|&(s, i)| (s, files.row(i, s).id))
                 .collect();
             let actual: Vec<_> = score_entries(&files, None, query, None)
                 .into_iter()
@@ -764,6 +849,7 @@ mod tests {
             entries.push(mk_entry(&format!("app{}", "x".repeat(n))));
         }
 
+        let entries = entries.into_iter().collect();
         let out = score_entries(&entries, None, "app", None);
 
         assert_eq!(out.len(), MAX_RESULTS, "capped to the best MAX_RESULTS");
@@ -777,6 +863,20 @@ mod tests {
             scores.windows(2).all(|w| w[0] >= w[1]),
             "results are ordered by descending score"
         );
+    }
+}
+
+#[cfg(test)]
+impl FromIterator<PathBuf> for FileTable {
+    fn from_iter<I: IntoIterator<Item = PathBuf>>(paths: I) -> Self {
+        let mut files = Self::default();
+        for path in paths {
+            files.push(
+                &directory(path.parent().unwrap()),
+                path.file_name().unwrap(),
+            );
+        }
+        files
     }
 }
 

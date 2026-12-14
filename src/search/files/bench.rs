@@ -83,7 +83,7 @@ fn file_index_latency() {
 }
 
 fn fixture() -> (FileProvider, usize) {
-    let entries = paths().map(FileEntry::new).collect();
+    let entries = paths().collect();
     let index = Index::new(entries, HashSet::from([directory(Path::new(SCOPE))]));
     let (payload, storage) = index.entry_bytes();
     (
