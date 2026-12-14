@@ -1,0 +1,44 @@
+[package]
+name = "hks-shell-liquid-lab"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[[bin]]
+name = "hks-shell-liquid-lab"
+path = "../../src/main.rs"
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+freedesktop-desktop-entry = "0.8.1"
+freedesktop-icons = "0.4.0"
+fuzzy-matcher = "0.3.7"
+glyphon = "0.12.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
+fasteval = "0.2"
+percent-encoding = "2"
+pollster = "1.0.1"
+quick-xml = "0.39"
+raw-window-handle = "0.6.2"
+resvg = "0.47.0"
+rustix = { version = "1.1.4", features = ["event"] }
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+toml_edit = { version = "0.22.27", default-features = false, features = ["parse", "display"] }
+smithay-client-toolkit = { version = "0.20.0", default-features = false, features = ["xkbcommon"] }
+wayland-client = { version = "0.31.14", features = ["system"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wgpu = "=30.0.2"
+liquid-rust = { git = "https://github.com/al1h3n/liquid-rust.git", rev = "e5558cea5c52d5c73ab4a3e01056868ab4a0d1f4" }
+wl-clipboard-rs = "0.9.3"
+xkbcommon = "0.8.0"
+
+# Optimize dependencies even in dev builds (`cargo run`). Our own crate stays
+# unoptimized for fast rebuilds, but resvg/usvg/tiny-skia/image/wgpu run at
+# release speed — icon decode/rasterize goes from ~hundreds of ms to a few ms.
+[profile.dev.package."*"]
+opt-level = 2
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(hks_liquid_rust_lab)"] }

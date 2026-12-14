@@ -3,6 +3,8 @@ mod animation;
 mod perf;
 mod frame;
 mod window;
+#[cfg(hks_liquid_rust_lab)]
+mod liquid_lab;
 mod settings;
 mod audio;
 mod wallpaper;

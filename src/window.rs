@@ -485,6 +485,9 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
     })).expect("GPU device");
     let caps=gpu_surface.get_capabilities(&adapter);
     let format=caps.formats.iter().copied().find(|f|matches!(f,wgpu::TextureFormat::Bgra8Unorm|wgpu::TextureFormat::Rgba8Unorm)).unwrap_or(caps.formats[0]);
+    // liquid-rust requires linear-colour sampling and an sRGB or float target.
+    #[cfg(hks_liquid_rust_lab)]
+    let format=if lab_scene{caps.formats.iter().copied().find(|f|f.is_srgb()).expect("liquid-rust lab requires an sRGB surface format")}else{format};
     let mut config=gpu_surface.get_default_config(&adapter,1,1).expect("surface configuration");
     config.format=format;
     config.alpha_mode=caps.alpha_modes.iter().copied().find(|m|*m==wgpu::CompositeAlphaMode::PreMultiplied).unwrap_or(caps.alpha_modes[0]);
@@ -492,6 +495,10 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
     if glass_lab{surface.set_opaque_region(None);eprintln!("[glass-lab] drag with left mouse button; Esc or right click closes");}
     config.present_mode=wgpu::PresentMode::Fifo;
     let mut renderer=GroupRenderer::new(&device,&queue,format);
+    #[cfg(hks_liquid_rust_lab)]
+    let mut liquid_lab=lab_scene.then(||crate::liquid_lab::LiquidLab::new(&device,format));
+    #[cfg(hks_liquid_rust_lab)]
+    if lab_scene{eprintln!("[glass-lab] using liquid-rust 0.2.6, Clear material, frost=0; original hks-shell shader bypassed");}
     let mut effect=None;
     let mut blur_size=None;
     let mut banner_regions:Option<(Vec<[i32;4]>,Vec<[i32;4]>)>=None;
@@ -590,6 +597,13 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                     let mut encoder=device.create_command_encoder(&Default::default());
                     let mut scene=if let Some(n)=state.notification.as_ref(){n.scene(effect.is_some()&&n.wants_blur())}else if let Some(settings)=state.settings.as_ref(){settings.scene(state.size)}else if lab_scene{lab_test_scene(state.size,state.lab_pos,state.lab_bypass)}else if glass_lab{glass_lab_scene(state.size,lab_flat,lab_optical)}else{preview_scene(state.size)};
                     scene.transform.opacity=opacity;
+                    #[cfg(hks_liquid_rust_lab)]
+                    if let Some(lab)=liquid_lab.as_mut(){
+                        // Same existing grid and input handling; replace only the lens.
+                        scene.children.pop();
+                        lab.encode(&device,&queue,&mut encoder,&view,&mut renderer,&scene,context,state.lab_pos,state.lab_bypass);
+                    }else{renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);}
+                    #[cfg(not(hks_liquid_rust_lab))]
                     renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);
                     queue.submit(Some(encoder.finish()));
                     queue.present(frame);

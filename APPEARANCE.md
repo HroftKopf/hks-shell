@@ -75,3 +75,7 @@ The Niri-glass `render_params_for_tile` path returns early for `Some(empty_regio
 
 ### Refraction Lab v2: convex optical bevel
 Inspired by the public [WWDC25 Lensing overview](https://developer.apple.com/videos/play/wwdc2025/219/) and the independent [kube.io refraction derivation](https://kube.io/blog/liquid-glass-css-svg/), replace the earlier outward arbitrary displacement with a convex bevel cross-section and Snell-law ray bending (air to glass IOR 1.5, 26px bevel, 18px effective ray depth). The exact analytic capsule normal directs sampling inward, the slope goes smoothly to zero at the center, and blur remains zero. This is a simplified optical model, not Apple's implementation. LMB now always moves the lens (click elsewhere to reposition), MMB moves the window; arrow keys provide an additional way to move the lens. `HKS_GLASS_LAB_DEBUG=1` logs grab coordinates. The scene keeps polling Wayland while idle. No changes to the main UI.
+
+
+### Experimental upstream liquid-rust backend
+See [experiments/liquid-rust-lab/README.md](experiments/liquid-rust-lab/README.md). The experiment reuses the native lab scene and pointer handling, but passes the existing opaque background into the pinned upstream renderer with Clear/frost=0. The regular locked installation remains unchanged; no compositor integration is attempted.
