@@ -2234,7 +2234,7 @@ fn liquid_control_appearance(mut nodes:[LayerNode;2],phase:f32,liquid:bool)->[La
     if let Some(glass)=nodes[1].panel.as_mut(){
         // Preserve the accent-colored keyboard focus ring.
         if glass.outline_width==0.0{
-            glass.outline=[1.0,1.0,1.0,0.24*dark];
+            glass.outline=[1.0,1.0,1.0,0.14*dark];
             glass.outline_width=dark;
         }
     }
@@ -2488,7 +2488,7 @@ mod tests{
         assert_eq!(light[0].panel.unwrap().fill[3],0.024);
         assert_eq!(light[0].panel.unwrap().shadow_softness,9.0);
         assert_eq!(dark[0].panel.unwrap().fill[3],0.012);
-        assert_eq!(dark[1].panel.unwrap().outline,[1.0,1.0,1.0,0.24]);
+        assert_eq!(dark[1].panel.unwrap().outline,[1.0,1.0,1.0,0.14]);
         assert_eq!(dark[1].panel.unwrap().outline_width,1.0);
         assert_eq!(light[1].panel.unwrap().outline_width,0.0);
         assert_eq!(dark[1].panel.unwrap().fill,light[1].panel.unwrap().fill);
