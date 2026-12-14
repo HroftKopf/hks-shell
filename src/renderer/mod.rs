@@ -2003,7 +2003,7 @@ impl Renderer {
                             top:(TEXT_TOP*self.render_scale).round(),
                             scale:self.render_scale,
                             bounds:TextBounds{left:0,top:0,right:input_right,bottom:(BAR_H*self.render_scale) as i32},
-                            default_color:fade(Palette::color(if self.inline_hint_calculator {palette.foreground}else{palette.secondary},if self.inline_hint_calculator {255}else{165})),
+                            default_color:fade(Palette::color(if self.inline_hint_calculator {palette.foreground}else{palette.secondary},if self.inline_hint_calculator {255}else{230})),
                         }));
                     }
                     if let Some(ref glyph)=calc_header_glyph {
@@ -2043,7 +2043,7 @@ impl Renderer {
                             },
                             default_color: fade(Palette::color(palette.foreground,255)),
                         }));
-                        // Selected row's "↵ open": brightens (140→225) and slides up
+                        // Selected row's "↵ open": brightens (210→255) and slides up
                         // to 2px right as the selection lift ramps in.
                     result_areas.push(GlyphCommand::Text(TextLayer {
                             buffer: &self.sel_hint_buffer,
@@ -2058,7 +2058,7 @@ impl Renderer {
                             },
                             default_color: Palette::color(
                                 palette.on_accent,
-                                ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
+                                ((210.0 + 45.0 * self.sel_grow.clamp(0.0, 1.0))
                                     * (reveal_alpha(self.reveal_t,self.selected)*merge_alpha))
                                     as u8,
                             ),
@@ -2080,7 +2080,7 @@ impl Renderer {
                                 right: calc_right,
                                 bottom: calc_bottom,
                             },
-                            default_color: fade(Palette::color(palette.secondary,(225.0*result_alpha) as u8)),
+                            default_color: fade(Palette::color(palette.secondary,(255.0*result_alpha) as u8)),
                         }));
                         // Big calculator answer over the first row (empty otherwise).
                     result_areas.push(GlyphCommand::Text(TextLayer {
@@ -2160,7 +2160,7 @@ impl Renderer {
                             bounds:TextBounds{left:clip_left,top,right:title_right.min(clip_right).max(clip_left),bottom:band_bot},
                             default_color:Palette::color(
                                 if i==self.selected {palette.on_accent}else{palette.secondary},
-                                ((if i==self.selected {180.0}else{220.0})*a) as u8),
+                                ((if i==self.selected {255.0}else{245.0})*a) as u8),
                         }));
                     }
                     result_areas.push(GlyphCommand::Text(TextLayer {
@@ -2174,7 +2174,7 @@ impl Renderer {
                                 right: clip_right,
                                 bottom: band_bot,
                             },
-                            default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.secondary},(185.0*a) as u8),
+                            default_color: Palette::color(if i==self.selected && self.row_count>0.0 && !(self.has_answer && i==0) {palette.on_accent}else{palette.secondary},(240.0*a) as u8),
                         }));
                     }
                     (areas.into_areas(),result_areas.into_areas_with_result_clip(clip_top,&clip_bands))
