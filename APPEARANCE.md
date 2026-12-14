@@ -51,3 +51,7 @@ When the running compositor's validator supports the `background-effect { liquid
 
 ### Liquid header optics refinement
 The Liquid search and navigation capsules now have a low-density near-neutral tint (4–20%), no idle outline, and a lighter external shadow. Dark mode uses a backing-like tint instead of an elevated grey fill. The shader removes the broad white sheen and computes a narrow directional glint and opposing lowlight from the luminance of the actual sampled local background. Both blur axes use 16% of the Frosted radius and the refraction bevel narrows according to the control height. Focus styling and painter-order scrolling remain unchanged. The Frosted shader and material values remain unchanged. This targets the supplied light macOS reference without assuming the dark theme has identical colors.
+
+
+### Standalone Glass Lab
+Run `hks-shell --glass-lab` (or `cargo run --release -- --glass-lab`). A fixed-size 240 × 96 logical-pixel xdg-toplevel floats on Niri and displays only a white capsule at 28% opacity. No synthetic backdrop, blur, refraction, outline or shadow is requested. Drag anywhere inside it with the left button (native compositor move using the Wayland button serial); right click or Escape closes it. This mode is independent of Settings and launcher IPC. The optional shipped Niri fragment has a dedicated app-id rule to suppress compositor decorations and forced blur. No existing Niri configuration is modified by launching this test. Niri defaults to floating fixed-size windows; a user override may require the explicit rule.

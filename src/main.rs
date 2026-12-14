@@ -43,6 +43,7 @@ fn gpu_prewarm_enabled()->bool {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--glass-lab") {window::run_glass_lab();return;}
     if std::env::args().any(|arg| arg == "--notification-view") {window::run_notifications();return;}
     if std::env::args().any(|arg| arg == "--settings" || arg == "--notification-center") {
         window::run_settings();

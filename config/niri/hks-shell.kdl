@@ -42,3 +42,16 @@ layer-rule {
         xray false
     }
 }
+
+// Standalone optical test capsule, deliberately no compositor effects.
+window-rule {
+    match app-id="^hks-shell-glass-lab$"
+    open-floating true
+    focus-ring { off; }
+    border { off; }
+    shadow { off; }
+    background-effect {
+        blur false
+        xray false
+    }
+}
