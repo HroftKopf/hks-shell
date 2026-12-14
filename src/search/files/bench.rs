@@ -65,7 +65,7 @@ fn measure(label: &str, mut work: impl FnMut() -> Vec<SearchResult>) {
 fn file_index_latency() {
     let (provider, bytes) = fixture();
     println!(
-        "file payload + entry storage: {:.2} MiB",
+        "file payload + entry storage (excluding directories): {:.2} MiB",
         bytes as f64 / 1048576.0
     );
     measure("browse", || provider.all());
@@ -84,7 +84,7 @@ fn file_index_latency() {
 
 fn fixture() -> (FileProvider, usize) {
     let entries = paths().map(FileEntry::new).collect();
-    let index = Index::new(entries, HashSet::from([PathBuf::from(SCOPE)]));
+    let index = Index::new(entries, HashSet::from([directory(Path::new(SCOPE))]));
     let (payload, storage) = index.entry_bytes();
     (
         FileProvider {

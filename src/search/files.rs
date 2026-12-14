@@ -10,6 +10,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -43,8 +44,15 @@ struct FileEntry {
     mask: u64,
     name_lower: Box<str>,
     ext: Box<str>,
-    // Keep the original file name only in the path. Only the winning rows need it.
-    path: Box<Path>,
+    // Only keep a second spelling when lowercasing or lossy UTF-8 changed it.
+    original: Option<Box<OsStr>>,
+    parent: Arc<Path>,
+}
+
+/// Keep one allocation per directory, shared by its files and the scope set.
+/// A trailing separator lets the byte-prefix filter include direct children.
+fn directory(path: &Path) -> Arc<Path> {
+    Arc::from(path.join(""))
 }
 
 fn byte_mask(text: &str) -> u64 {
@@ -52,41 +60,44 @@ fn byte_mask(text: &str) -> u64 {
 }
 
 impl FileEntry {
-    fn new(path: PathBuf) -> Self {
-        let name_lower = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase()
-            .into_boxed_str();
-        let ext = path
+    fn from_name(parent: &Arc<Path>, name: OsString) -> Self {
+        let name_lower = name.to_string_lossy().to_lowercase().into_boxed_str();
+        let ext = Path::new(&name)
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase().into_boxed_str())
             .unwrap_or_default();
+        let original = (name != OsStr::new(&*name_lower)).then(|| name.into_boxed_os_str());
         Self {
             mask: byte_mask(&name_lower),
             name_lower,
             ext,
-            path: path.into_boxed_path(),
+            original,
+            parent: Arc::clone(parent),
         }
     }
 
+    #[cfg(test)]
+    fn new(path: PathBuf) -> Self {
+        Self::from_name(
+            &directory(path.parent().unwrap()),
+            path.file_name().unwrap().to_owned(),
+        )
+    }
+
     fn row(&self, score: i64) -> SearchResult {
-        let path = &self.path;
+        let name = self
+            .original
+            .as_deref()
+            .unwrap_or_else(|| OsStr::new(&*self.name_lower));
+        let path = self.parent.join(name);
         SearchResult {
             id: Some(format!("file:{}", path.display())),
             source: ResultSource::FileName,
-            title: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            subtitle: Some(file_details(path, &self.ext)),
+            title: name.to_string_lossy().into_owned(),
+            subtitle: Some(file_details(&path, &self.ext)),
             icon: Some(icon_for_ext(&self.ext).to_string()),
             score,
-            action: Action::Open {
-                path: path.to_path_buf(),
-            },
+            action: Action::Open { path },
         }
     }
 }
@@ -106,11 +117,11 @@ fn keep_best<T: Ord>(heap: &mut BinaryHeap<T>, item: T, limit: usize) {
 struct Index {
     entries: Box<[FileEntry]>,
     browse: Box<[usize]>,
-    dir_set: HashSet<PathBuf>,
+    dir_set: HashSet<Arc<Path>>,
 }
 
 impl Index {
-    fn new(entries: Vec<FileEntry>, dir_set: HashSet<PathBuf>) -> Self {
+    fn new(entries: Vec<FileEntry>, dir_set: HashSet<Arc<Path>>) -> Self {
         // Preserve the stable name sort (including duplicate basenames) without
         // sorting the full index or changing the traversal order used by ranking.
         let mut first = BinaryHeap::with_capacity(BROWSE_LIMIT);
@@ -133,7 +144,7 @@ impl Index {
         let payload = self
             .entries
             .iter()
-            .map(|e| e.name_lower.len() + e.ext.len() + e.path.as_os_str().len())
+            .map(|e| e.name_lower.len() + e.ext.len() + e.original.as_deref().map_or(0, OsStr::len))
             .sum();
         let storage = std::mem::size_of_val(&*self.entries) + std::mem::size_of_val(&*self.browse);
         (payload, storage)
@@ -310,7 +321,7 @@ impl SearchProvider for FileProvider {
                 let Some(index) = self.index.get() else {
                     return vec![indexing_row()];
                 };
-                if let Some(indexed_dir) = index.dir_set.get(dir) {
+                if let Some(indexed_dir) = index.dir_set.get(dir.as_path()) {
                     return score_entries(&index.entries, Some(indexed_dir), &needle, extension);
                 }
                 if !dir.is_dir() {
@@ -366,7 +377,7 @@ fn score_entries(
         }
         if let Some(prefix) = prefix
             && !entry
-                .path
+                .parent
                 .as_os_str()
                 .as_encoded_bytes()
                 .starts_with(prefix)
@@ -408,19 +419,19 @@ fn walk_scope_files(root: &Path) -> Vec<FileEntry> {
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
             continue;
         };
+        let parent = directory(&dir);
         for dir_entry in read_dir.flatten() {
             let Ok(file_type) = dir_entry.file_type() else {
                 continue;
             };
-            let path = dir_entry.path();
             if file_type.is_dir() {
                 if depth < SCOPE_WALK_DEPTH
                     && !SKIP_DIRS.contains(&dir_entry.file_name().to_string_lossy().as_ref())
                 {
-                    queue.push_back((path, depth + 1));
+                    queue.push_back((dir_entry.path(), depth + 1));
                 }
             } else if file_type.is_file() {
-                files.push(FileEntry::new(path));
+                files.push(FileEntry::from_name(&parent, dir_entry.file_name()));
                 if files.len() >= SCOPE_WALK_MAX {
                     return files;
                 }
@@ -521,9 +532,9 @@ fn build_index() -> Index {
     let mut dir_set = HashSet::new();
 
     if let Ok(home) = std::env::var("HOME") {
-        let home = PathBuf::from(home);
-        let mut queue: VecDeque<PathBuf> = VecDeque::new();
-        queue.push_back(home.clone());
+        let home = directory(Path::new(&home));
+        let mut queue = VecDeque::from([Arc::clone(&home)]);
+        dir_set.insert(home);
         'walk: while let Some(dir) = queue.pop_front() {
             let Ok(read_dir) = std::fs::read_dir(&dir) else {
                 continue;
@@ -538,29 +549,29 @@ fn build_index() -> Index {
                 let Ok(file_type) = dir_entry.file_type() else {
                     continue;
                 };
-                let path = dir_entry.path();
                 if file_type.is_dir() {
                     if !SKIP_DIRS.contains(&os_name.to_string_lossy().as_ref()) {
-                        dir_set.insert(path.clone());
-                        queue.push_back(path);
+                        let child = directory(&dir_entry.path());
+                        dir_set.insert(Arc::clone(&child));
+                        queue.push_back(child);
                     }
                 } else if file_type.is_file() {
-                    entries.push(FileEntry::new(path));
+                    entries.push(FileEntry::from_name(&dir, os_name));
                     if entries.len() >= MAX_FILES {
                         break 'walk;
                     }
                 }
             }
         }
-        // The home directory itself is a valid `in:~` scope.
-        dir_set.insert(home);
     }
 
     let index = Index::new(entries, dir_set);
     if std::env::var_os("HKS_MEMORY_PROFILE").is_some() {
         let (entry_payload, entry_storage) = index.entry_bytes();
-        let directory_payload: usize = index.dir_set.iter().map(|p| p.capacity()).sum();
-        let directory_storage = index.dir_set.capacity() * std::mem::size_of::<PathBuf>();
+        let directory_payload: usize = index.dir_set.iter().map(|p| p.as_os_str().len()).sum();
+        // Approximate hash table entries and the two reference counters per Arc.
+        let directory_storage = index.dir_set.capacity() * std::mem::size_of::<Arc<Path>>()
+            + index.dir_set.len() * 2 * std::mem::size_of::<usize>();
         eprintln!(
             "[memory] file-index files={} dirs={} entry_payload_bytes={} entry_storage_bytes={} dir_payload_bytes={} dir_storage_est_bytes={}",
             index.entries.len(),
@@ -640,6 +651,23 @@ mod tests {
     }
 
     #[test]
+    fn siblings_share_one_directory_and_preserve_distinct_spellings() {
+        let dir = directory(Path::new("/work/src"));
+        let dirs = HashSet::from([Arc::clone(&dir)]);
+        let lower = FileEntry::from_name(&dir, "март.txt".into());
+        let mixed = FileEntry::from_name(&dir, "Март.TXT".into());
+        assert!(Arc::ptr_eq(&lower.parent, &mixed.parent));
+        assert!(Arc::ptr_eq(
+            &mixed.parent,
+            dirs.get(Path::new("/work/src")).unwrap()
+        ));
+        assert!(lower.original.is_none());
+        assert_eq!(lower.name_lower, mixed.name_lower);
+        assert_eq!(lower.row(0).id.as_deref(), Some("file:/work/src/март.txt"));
+        assert_eq!(mixed.row(0).id.as_deref(), Some("file:/work/src/Март.TXT"));
+    }
+
+    #[test]
     fn result_keeps_raw_path_even_for_lossy_display_names() {
         use std::os::unix::ffi::OsStrExt;
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/Foo\xff.TXT"));
@@ -675,7 +703,7 @@ mod tests {
             let actual = score_entries(&files, Some(Path::new(scope)), "мрт", Some("txt"));
             let expected: Vec<_> = files
                 .iter()
-                .filter(|f| f.path.starts_with(scope) && &*f.ext == "txt")
+                .filter(|f| f.parent.starts_with(scope) && &*f.ext == "txt")
                 .map(|f| f.row(0).id)
                 .collect();
             assert_eq!(
