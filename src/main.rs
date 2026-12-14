@@ -1,22 +1,29 @@
 mod animation;
 mod app;
+#[cfg(not(feature = "launcher-only"))]
 mod audio;
 mod clipboard;
 mod config;
+#[cfg(not(feature = "launcher-only"))]
 mod displays;
 mod frame;
 mod geometry;
 mod ipc;
-#[cfg(hks_liquid_rust_lab)]
+#[cfg(all(feature = "lab", not(feature = "launcher-only"), hks_liquid_rust_lab))]
 mod liquid_lab;
+#[cfg(not(feature = "launcher-only"))]
 mod notifications;
 mod perf;
 mod reap;
 mod renderer;
 mod search;
+#[cfg(not(feature = "launcher-only"))]
 mod settings;
+#[cfg(not(feature = "launcher-only"))]
 mod system_glass;
+#[cfg(not(feature = "launcher-only"))]
 mod wallpaper;
+#[cfg(not(feature = "launcher-only"))]
 mod window;
 
 use smithay_client_toolkit::{
@@ -44,56 +51,53 @@ fn gpu_prewarm_enabled() -> bool {
     gpu_persistence_enabled() && std::env::var("HKS_GPU_PREWARM").as_deref() != Ok("0")
 }
 
-pub(crate) const fn full_shell_enabled() -> bool {
-    !cfg!(feature = "launcher-only")
+#[cfg(feature = "launcher-only")]
+fn run_component(_: &str) {
+    eprintln!("hks-shell: this component requires the Full Shell edition");
+    std::process::exit(2);
+}
+
+#[cfg(not(feature = "launcher-only"))]
+fn run_component(component: &str) {
+    match component {
+        "--settings" | "--notification-center" => window::run_settings(),
+        "--notification-view" => window::run_notifications(),
+        #[cfg(feature = "lab")]
+        _ => window::lab::run(component),
+        #[cfg(not(feature = "lab"))]
+        _ => {
+            eprintln!("hks-shell: {component} requires a build with --features lab");
+            std::process::exit(2);
+        }
+    }
 }
 
 fn main() {
     if std::env::args().any(|arg| arg == "--edition") {
         println!(
             "{}",
-            if full_shell_enabled() {
-                "full"
-            } else {
+            if cfg!(feature = "launcher-only") {
                 "launcher"
+            } else {
+                "full"
             }
         );
         return;
     }
-    // Guard entry points before opening Wayland or modifying system settings.
-    if !full_shell_enabled()
-        && std::env::args().any(|arg| {
-            matches!(
-                arg.as_str(),
-                "--settings"
-                    | "--notification-center"
-                    | "--notification-view"
-                    | "--glass-lab"
-                    | "--glass-lab-flat"
-                    | "--glass-lab-scene"
-                    | "--scene-preview"
-            )
-        })
-    {
-        eprintln!("hks-shell: this component requires the Full Shell edition");
-        std::process::exit(2);
-    }
-    if std::env::args()
-        .any(|arg| arg == "--glass-lab" || arg == "--glass-lab-flat" || arg == "--glass-lab-scene")
-    {
-        window::run_glass_lab();
-        return;
-    }
-    if std::env::args().any(|arg| arg == "--notification-view") {
-        window::run_notifications();
-        return;
-    }
-    if std::env::args().any(|arg| arg == "--settings" || arg == "--notification-center") {
-        window::run_settings();
-        return;
-    }
-    if std::env::args().any(|arg| arg == "--scene-preview") {
-        window::run_preview();
+    // Reject unavailable entry points before touching IPC, Wayland or the config.
+    if let Some(component) = std::env::args().find(|arg| {
+        matches!(
+            arg.as_str(),
+            "--settings"
+                | "--notification-center"
+                | "--notification-view"
+                | "--glass-lab"
+                | "--glass-lab-flat"
+                | "--glass-lab-scene"
+                | "--scene-preview"
+        )
+    }) {
+        run_component(&component);
         return;
     }
     // `--daemon` (used by spawn-at-startup) starts hidden; a bare invocation
@@ -176,7 +180,8 @@ fn main() {
         .expect("initial Wayland roundtrip failed");
 
     // The launcher owns the lifetime of the notification D-Bus bridge.
-    let mut notification_bridge = if full_shell_enabled() && !perf::scripted() {
+    #[cfg(not(feature = "launcher-only"))]
+    let mut notification_bridge = if !perf::scripted() {
         notifications::start_bridge()
     } else {
         None
@@ -291,6 +296,7 @@ fn main() {
             app.flush_render(&queue_handle);
         }
     }
+    #[cfg(not(feature = "launcher-only"))]
     if let Some(mut child) = notification_bridge.take() {
         drop(child.stdin.take());
         let _ = child.wait();

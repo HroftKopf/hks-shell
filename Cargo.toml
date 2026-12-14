@@ -5,8 +5,10 @@ edition = "2024"
 license = "MIT"
 
 [features]
-# Build a standalone launcher without starting or exposing shell components.
+# Build a standalone launcher without compiling shell components.
 launcher-only = []
+# Development-only preview windows. Launcher-only always takes precedence.
+lab = []
 
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }

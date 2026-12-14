@@ -166,6 +166,7 @@ fn kind_hint(source: ResultSource, icon: Option<&str>) -> String {
         ResultSource::Calculator => "calc".to_string(),
         ResultSource::FileContent => "content".to_string(),
         ResultSource::DirectorySuggestion => "folder".to_string(),
+        #[cfg(not(feature = "launcher-only"))]
         ResultSource::Settings => "setting".to_string(),
         ResultSource::FileName => {
             let key = icon.and_then(|s| s.strip_prefix("filetype:")).unwrap_or("");
@@ -637,10 +638,14 @@ impl App {
             return;
         }
         let first_present_start = crate::perf::opening_started();
-        let sound = self.reload_config_now().sound;
+        #[cfg(not(feature = "launcher-only"))]
+        let config = self.reload_config_now();
+        #[cfg(feature = "launcher-only")]
+        self.reload_config_now();
         self.window_phase = WindowPhase::Opening;
-        if sound.interface_sounds && !crate::perf::scripted() {
-            crate::audio::play(&sound);
+        #[cfg(not(feature = "launcher-only"))]
+        if config.sound.interface_sounds && !crate::perf::scripted() {
+            crate::audio::play(&config.sound);
         }
         self.dirty = false;
         self.held_key = None;

@@ -1,13 +1,17 @@
 //! Window layout contracts and the standalone xdg-toplevel host.
-#![allow(dead_code)]
+#[cfg(feature = "lab")]
+pub(crate) mod lab;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WindowRole {
-    LauncherOverlay,
+enum WindowRole {
     SettingsToplevel,
+    Notification,
+    #[cfg(feature = "lab")]
+    Lab(lab::Mode),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WindowSpec {
-    pub role: WindowRole,
+struct WindowSpec {
+    role: WindowRole,
     pub initial: [u32; 2],
     pub minimum: [u32; 2],
     pub resizable: bool,
@@ -16,8 +20,8 @@ impl WindowSpec {
     pub fn settings() -> Self {
         Self {
             role: WindowRole::SettingsToplevel,
-            initial: [900, 600],
-            minimum: [520, 320],
+            initial: crate::settings::INITIAL,
+            minimum: crate::settings::MINIMUM,
             resizable: true,
         }
     }
@@ -32,13 +36,7 @@ impl WindowSpec {
 
 // Standalone xdg-shell preview. Owns its connection and GPU surface; never
 // participates in launcher IPC and never changes launcher state.
-use crate::renderer::{
-    groups::GroupRenderer,
-    hierarchy::{Label, LayerNode, Rect, SceneIcon, Transform},
-    layout::{horizontal_split, vertical_rows},
-    panels::Panel,
-    scale::RenderContext,
-};
+use crate::renderer::{groups::GroupRenderer, scale::RenderContext};
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
@@ -89,15 +87,8 @@ struct Preview {
     closed: bool,
     blur_supported: bool,
     spec: WindowSpec,
-    glass_lab: bool,
-    lab_scene: bool,
-    lab_pos: [f32; 2],
-    lab_drag: Option<[f32; 2]>,
-    lab_bypass: bool,
-    #[cfg(hks_liquid_rust_lab)]
-    lab_refraction: u8,
-    move_seat: Option<wl_seat::WlSeat>,
-    move_top: Option<xdg_toplevel::XdgToplevel>,
+    #[cfg(feature = "lab")]
+    lab: Option<lab::State>,
     settings: Option<crate::settings::Settings>,
     notification: Option<crate::notifications::View>,
     layer: Option<LayerSurface>,
@@ -147,31 +138,9 @@ impl Preview {
     }
     fn hover(&mut self, p: Option<[f64; 2]>) {
         self.pointer_position = p;
-        if self.lab_scene {
-            if let (Some(pos), Some(grab)) = (p, self.lab_drag) {
-                self.lab_pos = clamp_lab_pos(
-                    self.size,
-                    [pos[0] as f32 - grab[0], pos[1] as f32 - grab[1]],
-                );
-                self.dirty = true;
-            }
-            if p.is_none() {
-                self.lab_drag = None;
-            }
-            if let (Some(_), Some(cursor)) = (p, &self.cursor) {
-                cursor.set_shape(
-                    self.pointer_serial,
-                    if self.lab_drag.is_some() {
-                        Shape::Grabbing
-                    } else {
-                        Shape::Grab
-                    },
-                );
-            }
-        } else if self.glass_lab && p.is_some() {
-            if let Some(cursor) = &self.cursor {
-                cursor.set_shape(self.pointer_serial, Shape::Grab);
-            }
+        #[cfg(feature = "lab")]
+        if let Some(lab) = &mut self.lab {
+            self.dirty |= lab.hover(p, self.size, self.cursor.as_ref(), self.pointer_serial);
         }
         if let Some(n) = self.notification.as_mut() {
             if n.pointer(p) {
@@ -309,9 +278,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Preview {
                 surface_x,
                 surface_y,
                 ..
-            } if s.pointer_position.is_some() || s.lab_drag.is_some() => {
-                s.hover(Some([surface_x, surface_y]))
-            }
+            } if s.pointer_position.is_some() => s.hover(Some([surface_x, surface_y])),
             wl_pointer::Event::Leave { surface, .. } if surface == s.surface => s.hover(None),
             wl_pointer::Event::Axis {
                 axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
@@ -328,34 +295,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Preview {
             wl_pointer::Event::Button {
                 button: 0x110,
                 state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                #[cfg(feature = "lab")]
                 serial,
                 ..
             } => {
-                if s.lab_scene {
-                    if let Some(pos) = s.pointer_position {
-                        // Never hand the primary-button grab to the compositor in
-                        // the test scene. Even a click outside the subtle lens
-                        // centers it under the cursor and starts dragging.
-                        if !lab_contains(s.lab_pos, pos) {
-                            s.lab_pos = clamp_lab_pos(
-                                s.size,
-                                [pos[0] as f32 - 120.0, pos[1] as f32 - 48.0],
-                            );
-                        }
-                        s.lab_drag =
-                            Some([pos[0] as f32 - s.lab_pos[0], pos[1] as f32 - s.lab_pos[1]]);
-                        s.dirty = true;
-                        if std::env::var_os("HKS_GLASS_LAB_DEBUG").is_some() {
-                            eprintln!("[glass-lab] press={pos:?} lens={:?}", s.lab_pos);
-                        }
-                    }
+                #[cfg(feature = "lab")]
+                if let Some(lab) = &mut s.lab {
+                    lab.press(s.pointer_position, s.size, serial);
+                    s.dirty = true;
                     s.hover(s.pointer_position);
-                    return;
-                }
-                if s.glass_lab {
-                    if let (Some(top), Some(seat)) = (&s.move_top, &s.move_seat) {
-                        top._move(seat, serial);
-                    }
                     return;
                 }
                 if let (Some(n), Some(pos)) = (s.notification.as_ref(), s.pointer_position) {
@@ -371,8 +319,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Preview {
                 state: WEnum::Value(wl_pointer::ButtonState::Released),
                 ..
             } => {
-                if s.lab_scene {
-                    s.lab_drag = None;
+                #[cfg(feature = "lab")]
+                if let Some(lab) = &mut s.lab {
+                    lab.release();
                     s.hover(s.pointer_position);
                 }
                 if let Some(settings) = s.settings.as_mut() {
@@ -382,18 +331,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Preview {
             wl_pointer::Event::Button {
                 button,
                 state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                #[cfg(feature = "lab")]
                 serial,
                 ..
             } => {
-                if s.lab_scene && button == 0x112 {
-                    s.lab_drag = None;
-                    if let (Some(top), Some(seat)) = (&s.move_top, &s.move_seat) {
-                        top._move(seat, serial);
-                    }
-                    return;
-                }
-                if s.glass_lab && button == 0x111 {
-                    s.closed = true;
+                #[cfg(feature = "lab")]
+                if let Some(lab) = &mut s.lab {
+                    s.closed |= lab.button(button, serial);
                     return;
                 }
                 // wl_pointer delivers button events for the focused surface;
@@ -525,31 +469,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Preview {
                     }
                 } else if key == 1 {
                     s.closed = true;
-                } else if s.lab_scene && key == 57 {
-                    s.lab_bypass = !s.lab_bypass;
-                    s.dirty = true;
-                } else if s.lab_scene {
-                    #[cfg(hks_liquid_rust_lab)]
-                    if (2..=4).contains(&key) {
-                        s.lab_refraction = (key - 1) as u8;
-                        s.lab_bypass = false;
-                        s.dirty = true;
-                        return;
-                    }
-                    let delta = match key {
-                        105 => [-12.0, 0.0],
-                        106 => [12.0, 0.0],
-                        103 => [0.0, -12.0],
-                        108 => [0.0, 12.0],
-                        _ => [0.0, 0.0],
-                    };
-                    if delta != [0.0, 0.0] {
-                        s.lab_pos = clamp_lab_pos(
-                            s.size,
-                            [s.lab_pos[0] + delta[0], s.lab_pos[1] + delta[1]],
-                        );
-                        s.dirty = true;
-                    }
+                }
+                #[cfg(feature = "lab")]
+                if let Some(lab) = &mut s.lab {
+                    s.dirty |= lab.key(key, s.size);
                 }
             }
             _ => {}
@@ -724,8 +647,9 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Preview {
         if let xdg_surface::Event::Configure { serial } = e {
             p.ack_configure(serial);
             s.size = s.spec.constrain(s.pending);
-            if s.lab_scene {
-                s.lab_pos = clamp_lab_pos(s.size, s.lab_pos);
+            #[cfg(feature = "lab")]
+            if let Some(lab) = &mut s.lab {
+                lab.constrain(s.size);
             }
             s.configured = true;
             if s.settings.is_some() {
@@ -782,284 +706,9 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for Preview {
     }
 }
 
-fn panel(rect: [f32; 4], fill: [f32; 4]) -> Panel {
-    Panel {
-        rect,
-        radius: 27.0,
-        transition: 1.0,
-        fill,
-        outline: [1.0, 1.0, 1.0, 0.22],
-        outline_width: 0.9,
-        opacity: 1.0,
-        shadow_softness: 0.0,
-        glass: 0.0,
-    }
-}
-fn preview_scene(size: [u32; 2]) -> LayerNode {
-    let [w, h] = size.map(|n| n as f32);
-    let mut root = LayerNode {
-        panel: Some(panel([0.0, 0.0, w, h], [0.06, 0.06, 0.07, 0.55])),
-        mask_to_panel: true,
-        ..Default::default()
-    };
-    if let Some(layout) = horizontal_split([w, h], 16.0, 12.0, 200.0, 1.0) {
-        let mut sidebar = LayerNode {
-            panel: Some(panel(layout.sidebar.0, [0.18, 0.18, 0.19, 0.48])),
-            mask_to_panel: true,
-            ..Default::default()
-        };
-        let rows = vertical_rows(layout.sidebar, 14.0, 32.0, 10.0, 5);
-        for ((r, name), icon) in rows
-            .into_iter()
-            .zip(["Settings", "Launcher", "Language", "Appearance", "About"])
-            .zip([
-                "preferences-system",
-                "system-search",
-                "preferences-desktop-locale",
-                "preferences-desktop-theme",
-                "help-about",
-            ])
-        {
-            let [x, y, w, h] = r.0;
-            sidebar.children.push(LayerNode {
-                clip: Some(r),
-                label: Some(Label {
-                    text: name.into(),
-                    rect: Rect([x + 28.0, y + 8.0, w - 28.0, h]),
-                    font_size: 16.0,
-                    color: [240, 240, 240, 255],
-                    input_caret: None,
-                    row_align: 0,
-                    align_right: false,
-                }),
-                icon: Some(SceneIcon {
-                    name: icon.into(),
-                    rect: Rect([x, y + 8.0, 18.0, 18.0]),
-                    opacity: 1.0,
-                }),
-                ..Default::default()
-            });
-        }
-        let [x, y, cw, ch] = layout.content.0;
-        let content = LayerNode {
-            transform: Transform {
-                origin: [x, y],
-                opacity: 0.85,
-                ..Default::default()
-            },
-            panel: Some(panel([0.0, 0.0, cw, ch], [0.18, 0.18, 0.19, 0.48])),
-            mask_to_panel: true,
-            children: vec![
-                LayerNode {
-                    label: Some(Label {
-                        text: "Scene composition".into(),
-                        rect: Rect([20.0, 22.0, (cw - 40.0).max(1.0), 32.0]),
-                        font_size: 18.0,
-                        color: [255; 4],
-                        input_caret: None,
-                        row_align: 0,
-                        align_right: false,
-                    }),
-                    ..Default::default()
-                },
-                LayerNode {
-                    panel: Some(panel(
-                        [cw * 0.12, ch * 0.15, cw * 0.55, ch * 0.55],
-                        [0.3, 0.45, 0.65, 0.8],
-                    )),
-                    ..Default::default()
-                },
-                LayerNode {
-                    panel: Some(panel(
-                        [cw * 0.37, ch * 0.35, cw * 0.73, ch * 0.75],
-                        [0.45, 0.3, 0.65, 0.8],
-                    )),
-                    ..Default::default()
-                },
-                LayerNode {
-                    label: Some(Label {
-                        text: "Clipped text inside group".into(),
-                        rect: Rect([cw * 0.65, ch * 0.60, 260.0, 40.0]),
-                        font_size: 20.0,
-                        color: [255; 4],
-                        input_caret: None,
-                        row_align: 0,
-                        align_right: false,
-                    }),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        root.children.extend([sidebar, content]);
-    }
-    root
-}
-
-const GLASS_LAB_SIZE: [u32; 2] = [240, 96];
-const LAB_SCENE_SIZE: [u32; 2] = [880, 520];
-fn clamp_lab_pos(size: [u32; 2], pos: [f32; 2]) -> [f32; 2] {
-    [
-        pos[0].clamp(0.0, (size[0] as f32 - 240.0).max(0.0)),
-        pos[1].clamp(0.0, (size[1] as f32 - 96.0).max(0.0)),
-    ]
-}
-fn lab_contains(pos: [f32; 2], point: [f64; 2]) -> bool {
-    let x = point[0] as f32 - pos[0] - 120.0;
-    let y = point[1] as f32 - pos[1] - 48.0;
-    (x.abs() - 72.0).max(0.0).powi(2) + y * y <= 48.0 * 48.0
-}
-fn lab_panel(rect: [f32; 4], radius: f32, fill: [f32; 4]) -> LayerNode {
-    LayerNode {
-        panel: Some(Panel {
-            rect,
-            radius,
-            transition: 0.0,
-            fill,
-            outline: [0.0; 4],
-            outline_width: 0.0,
-            opacity: 1.0,
-            shadow_softness: 0.0,
-            glass: 0.0,
-        }),
-        ..Default::default()
-    }
-}
-fn lab_text(rect: [f32; 4], text: &str, font_size: f32, color: [u8; 4]) -> LayerNode {
-    LayerNode {
-        label: Some(Label {
-            text: text.into(),
-            rect: Rect(rect),
-            font_size,
-            color,
-            input_caret: None,
-            row_align: 0,
-            align_right: false,
-        }),
-        ..Default::default()
-    }
-}
-fn lab_test_scene(size: [u32; 2], pos: [f32; 2], bypass: bool) -> LayerNode {
-    let [w, h] = size.map(|n| n as f32);
-    let mut root = lab_panel([0.0, 0.0, w, h], 0.0, [0.91, 0.92, 0.94, 1.0]);
-    // The isolated target contains the real painter-ordered background,
-    // including lines and text. Glass snapshots this target before drawing.
-    root.mask_to_panel = true;
-    let palette = [
-        [0.88, 0.22, 0.27, 1.0],
-        [0.98, 0.61, 0.16, 1.0],
-        [0.20, 0.66, 0.49, 1.0],
-        [0.12, 0.54, 0.87, 1.0],
-        [0.39, 0.29, 0.76, 1.0],
-    ];
-    let tile = w / 5.0;
-    for (i, color) in palette.into_iter().enumerate() {
-        root.children.push(lab_panel(
-            [i as f32 * tile, 0.0, tile, h * 0.33],
-            0.0,
-            color,
-        ));
-    }
-    root.children.push(lab_panel(
-        [0.0, h * 0.66, w, h * 0.34],
-        0.0,
-        [0.065, 0.075, 0.095, 1.0],
-    ));
-    // Fine ruler and regular grid reveal discontinuities and lens warping.
-    for i in 1..(w / 24.0) as usize {
-        root.children.push(lab_panel(
-            [i as f32 * 24.0, 0.0, 1.0, h * 0.66],
-            0.0,
-            [0.08, 0.12, 0.19, 0.30],
-        ));
-        root.children.push(lab_panel(
-            [i as f32 * 24.0, h * 0.66, 1.0, h * 0.34],
-            0.0,
-            [0.86, 0.90, 1.0, 0.22],
-        ));
-    }
-    for i in 1..(h / 24.0) as usize {
-        let y = i as f32 * 24.0;
-        root.children.push(lab_panel(
-            [0.0, y, w, 1.0],
-            0.0,
-            if y < h * 0.66 {
-                [0.08, 0.12, 0.19, 0.26]
-            } else {
-                [0.86, 0.90, 1.0, 0.22]
-            },
-        ));
-    }
-    root.children.push(lab_text(
-        [26.0, h * 0.40, w - 52.0, 58.0],
-        "Liquid Glass",
-        44.0,
-        [18, 22, 32, 255],
-    ));
-    root.children.push(lab_text(
-        [27.0, h * 0.53, w - 54.0, 32.0],
-        "ABCDEFGHIJKLM  0123456789  /  Refraction",
-        22.0,
-        [18, 22, 32, 255],
-    ));
-    root.children.push(lab_text(
-        [26.0, h * 0.73, w - 52.0, 46.0],
-        "Optical test / 0123456789",
-        32.0,
-        [245, 247, 255, 255],
-    ));
-    root.children.push(lab_text(
-        [26.0, h - 38.0, w - 52.0, 24.0],
-        if bypass {
-            "SPACE: refraction OFF   ·   LMB: lens   ·   MMB: window"
-        } else {
-            "SPACE: refraction ON   ·   LMB: lens   ·   MMB: window"
-        },
-        15.0,
-        [230, 235, 245, 255],
-    ));
-    let [x, y] = clamp_lab_pos(size, pos);
-    let mut lens = lab_panel([x, y, 240.0, 96.0], 48.0, [1.0, 1.0, 1.0, 0.035]);
-    if let Some(p) = lens.panel.as_mut() {
-        // 1.0 is reserved for the lab's zero-blur texture sampling path.
-        p.glass = if bypass { 0.0 } else { 1.0 };
-        if bypass {
-            p.outline = [1.0, 1.0, 1.0, 0.42];
-            p.outline_width = 0.8;
-        }
-    }
-    root.children.push(lens);
-    root
-}
-fn glass_lab_scene(size: [u32; 2], flat: bool, optical: bool) -> LayerNode {
-    let [w, h] = size.map(|n| n as f32);
-    // A clear lens, not an opaque grey sheet. The real backdrop is supplied
-    // by the compositor. Keep the original flat reference available.
-    let p = Panel {
-        rect: [0.0, 0.0, w, h],
-        radius: h * 0.5,
-        transition: 0.0,
-        fill: [1.0, 1.0, 1.0, if flat { 0.28 } else { 0.035 }],
-        outline: [0.0; 4],
-        outline_width: 0.0,
-        opacity: 1.0,
-        shadow_softness: 0.0,
-        glass: if !flat && !optical { 1.0 } else { 0.0 },
-    };
-    LayerNode {
-        panel: Some(p),
-        ..Default::default()
-    }
-}
-pub fn run_glass_lab() {
-    run_window(false, None, true);
-}
-pub fn run_preview() {
-    run_window(false, None, false);
-}
 pub fn run_settings() {
     eprintln!("hks-shell: settings glass revision continuous-scroll-v3");
-    run_window(true, None, false);
+    run_window(WindowSpec::settings(), None);
 }
 fn notification_anchor(p: &str) -> Anchor {
     match p {
@@ -1071,57 +720,24 @@ fn notification_anchor(p: &str) -> Anchor {
 }
 pub fn run_notifications() {
     if let Some(view) = crate::notifications::View::new() {
-        run_window(false, Some(view), false);
+        run_window(
+            WindowSpec {
+                role: WindowRole::Notification,
+                initial: view.size(),
+                minimum: [1, 1],
+                resizable: false,
+            },
+            Some(view),
+        );
     }
 }
-fn run_window(settings: bool, notification: Option<crate::notifications::View>, glass_lab: bool) {
+fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>) {
     let banner = notification.is_some();
-    let lab_scene = glass_lab && std::env::args().any(|a| a == "--glass-lab-scene");
-    let lab_flat = glass_lab && std::env::args().any(|a| a == "--glass-lab-flat");
-    let lab_optical = if glass_lab && !lab_flat && !lab_scene {
-        match crate::system_glass::apply_lab() {
-            Ok(true) => {
-                eprintln!(
-                    "[glass-lab] optical rule validated; blur=false, region=unset, real framebuffer refraction requested"
-                );
-                true
-            }
-            Ok(false) => {
-                eprintln!(
-                    "[glass-lab] Desktop refraction unavailable. Check that HKS_NIRI_BIN matches the running niri-lg or Niri-glass build."
-                );
-                false
-            }
-            Err(e) => {
-                eprintln!(
-                    "[glass-lab] scoped compositor rule unavailable: {e}; using client rim without blur"
-                );
-                false
-            }
-        }
-    } else {
-        false
-    };
-    let mut spec = WindowSpec::settings();
-    if let Some(n) = notification.as_ref() {
-        spec.initial = n.size();
-        spec.minimum = [1, 1];
-        spec.resizable = false;
-    }
-    if settings {
-        spec.initial = crate::settings::INITIAL;
-        spec.minimum = crate::settings::MINIMUM;
-    }
-    if glass_lab {
-        let size = if lab_scene {
-            LAB_SCENE_SIZE
-        } else {
-            GLASS_LAB_SIZE
-        };
-        spec.initial = size;
-        spec.minimum = size;
-        spec.resizable = false;
-    }
+    let settings = spec.role == WindowRole::SettingsToplevel;
+    #[cfg(feature = "lab")]
+    let interactive = spec.role != WindowRole::Lab(lab::Mode::Preview);
+    #[cfg(not(feature = "lab"))]
+    let interactive = true;
     let conn = Connection::connect_to_env().expect("Wayland connection");
     let (globals, mut events) = registry_queue_init::<Preview>(&conn).expect("registry");
     let qh = events.handle();
@@ -1151,37 +767,17 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
     let xdg = wm.as_ref().map(|wm| wm.get_xdg_surface(&surface, &qh, ()));
     let top = xdg.as_ref().map(|xdg| xdg.get_toplevel(&qh, ()));
     if let Some(top) = top.as_ref() {
-        top.set_title(
-            if lab_scene {
-                "hks-shell — Refraction Lab"
-            } else if glass_lab {
-                "hks-shell — Glass Lab"
-            } else if settings {
-                "hks-shell — Settings"
-            } else {
-                "hks-shell — Scene Preview"
-            }
-            .into(),
-        );
-        top.set_app_id(
-            if lab_scene {
-                "hks-shell-glass-lab-scene"
-            } else if glass_lab {
-                if lab_flat {
-                    "hks-shell-glass-lab"
-                } else {
-                    "hks-shell-glass-lab-liquid"
-                }
-            } else if settings {
-                "hks-shell-settings"
-            } else {
-                "hks-shell-scene-preview"
-            }
-            .into(),
-        );
+        let (title, app_id) = match spec.role {
+            WindowRole::SettingsToplevel => ("hks-shell — Settings", "hks-shell-settings"),
+            WindowRole::Notification => unreachable!("notifications use a layer surface"),
+            #[cfg(feature = "lab")]
+            WindowRole::Lab(mode) => mode.identity(),
+        };
+        top.set_title(title.into());
+        top.set_app_id(app_id.into());
         top.set_min_size(spec.minimum[0] as i32, spec.minimum[1] as i32);
         // Fixed-size xdg-toplevels open floating by default in Niri.
-        if glass_lab {
+        if !spec.resizable {
             top.set_max_size(spec.initial[0] as i32, spec.initial[1] as i32);
         }
     }
@@ -1202,12 +798,12 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
         layer.set_size(spec.initial[0], spec.initial[1]);
         layer
     });
-    let cursor_manager: Option<WpCursorShapeManagerV1> = if settings || banner || glass_lab {
+    let cursor_manager: Option<WpCursorShapeManagerV1> = if interactive {
         globals.bind(&qh, 1..=1, ()).ok()
     } else {
         None
     };
-    let _seat: Option<wl_seat::WlSeat> = if settings || banner || glass_lab {
+    let _seat: Option<wl_seat::WlSeat> = if interactive {
         globals.bind(&qh, 1..=8, ()).ok()
     } else {
         None
@@ -1221,15 +817,11 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
         closed: false,
         blur_supported: false,
         spec,
-        glass_lab,
-        lab_scene,
-        lab_pos: [310.0, 145.0],
-        lab_drag: None,
-        lab_bypass: false,
-        #[cfg(hks_liquid_rust_lab)]
-        lab_refraction: 3,
-        move_seat: if glass_lab { _seat.clone() } else { None },
-        move_top: if glass_lab { top.clone() } else { None },
+        #[cfg(feature = "lab")]
+        lab: match spec.role {
+            WindowRole::Lab(mode) => Some(lab::State::new(mode, _seat.clone(), top.clone())),
+            _ => None,
+        },
         settings: settings.then(|| {
             if std::env::args().any(|a| a == "--notification-center") {
                 crate::settings::Settings::notification_center()
@@ -1295,10 +887,11 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
     let mut limits = wgpu::Limits::downlevel_defaults();
     limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some(if settings {
-            "settings window"
-        } else {
-            "scene preview"
+        label: Some(match spec.role {
+            WindowRole::SettingsToplevel => "settings window",
+            WindowRole::Notification => "notification window",
+            #[cfg(feature = "lab")]
+            WindowRole::Lab(_) => "scene preview",
         }),
         required_features: wgpu::Features::empty(),
         required_limits: limits,
@@ -1320,8 +913,8 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
         })
         .unwrap_or(caps.formats[0]);
     // liquid-rust requires linear-colour sampling and an sRGB or float target.
-    #[cfg(hks_liquid_rust_lab)]
-    let format = if lab_scene {
+    #[cfg(all(feature = "lab", hks_liquid_rust_lab))]
+    let format = if spec.role == WindowRole::Lab(lab::Mode::Scene) {
         caps.formats
             .iter()
             .copied()
@@ -1347,30 +940,38 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
         );
         surface.set_opaque_region(None);
     }
-    if glass_lab {
+    #[cfg(feature = "lab")]
+    if state.lab.is_some() && interactive {
         surface.set_opaque_region(None);
         eprintln!("[glass-lab] drag with left mouse button; Esc or right click closes");
     }
     config.present_mode = wgpu::PresentMode::Fifo;
     let mut renderer = GroupRenderer::new(&device, &queue, format);
-    #[cfg(hks_liquid_rust_lab)]
-    let mut liquid_lab = lab_scene.then(|| crate::liquid_lab::LiquidLab::new(&device, format));
-    #[cfg(hks_liquid_rust_lab)]
-    if lab_scene {
+    #[cfg(all(feature = "lab", hks_liquid_rust_lab))]
+    let mut liquid_lab = (spec.role == WindowRole::Lab(lab::Mode::Scene)).then(|| {
         eprintln!(
             "[glass-lab] liquid-rust 0.2.6; strong refraction=1.0 depth=40 frost=1.8; continuous corners and SSAA 2x2 (if supported). Keys 1/2/3: strength; Space: bypass"
         );
-    }
+        crate::liquid_lab::LiquidLab::new(&device, format)
+    });
     let mut effect = None;
     let mut blur_size = None;
     let mut banner_regions: Option<(Vec<[i32; 4]>, Vec<[i32; 4]>)> = None;
     let mut applied = None;
+    #[cfg(feature = "lab")]
     let intro = crate::animation::Track::new(
         0.0,
         1.0,
         std::time::Instant::now(),
         std::time::Duration::from_millis(220),
     );
+    let idle_poll_ns = 100_000_000;
+    #[cfg(feature = "lab")]
+    let idle_poll_ns = if spec.role == WindowRole::Lab(lab::Mode::Scene) {
+        16_000_000
+    } else {
+        idle_poll_ns
+    };
     while !state.closed {
         let mut scrolled = false;
         if let Some(s) = state.settings.as_mut() {
@@ -1409,12 +1010,13 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                 }
             }
         }
-        let (opacity, settled) = if let Some(n) = state.notification.as_ref() {
-            n.opacity()
-        } else if settings || glass_lab {
-            (1.0, true)
-        } else {
-            intro.sample(std::time::Instant::now())
+        let (opacity, settled) = match state.notification.as_ref() {
+            Some(n) => n.opacity(),
+            #[cfg(feature = "lab")]
+            None if spec.role == WindowRole::Lab(lab::Mode::Preview) => {
+                intro.sample(std::time::Instant::now())
+            }
+            None => (1.0, true),
         };
         if !settled {
             state.dirty = true;
@@ -1427,7 +1029,7 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                 RenderContext::new(state.size[0], state.size[1], state.scale, raster_scale);
             if applied != Some(context.buffer) {
                 eprintln!(
-                    "scene preview: logical={}x{}, buffer={}x{}, output_scale={:.3}, raster_scale={:.3}, GPU limit={limit}",
+                    "window: logical={}x{}, buffer={}x{}, output_scale={:.3}, raster_scale={:.3}, GPU limit={limit}",
                     state.size[0],
                     state.size[1],
                     context.buffer.0,
@@ -1442,11 +1044,15 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                 gpu_surface.configure(&device, &config);
                 applied = Some(context.buffer);
             }
-            // Niri-glass treats an explicitly empty blur region as a veto
-            // on *all* backdrop processing, including refraction. When the
-            // validated optical rule is available, leave the region UNSET:
-            // the compositor clips its unblurred framebuffer to window geometry.
-            if state.blur_supported && effect.is_none() && !lab_optical {
+            let use_effect = state.blur_supported && effect.is_none();
+            // The optical lab leaves the blur region unset to allow refraction.
+            #[cfg(feature = "lab")]
+            let use_effect = use_effect
+                && !matches!(
+                    spec.role,
+                    WindowRole::Lab(lab::Mode::Lens { optical: true, .. })
+                );
+            if use_effect {
                 effect = bg_manager
                     .as_ref()
                     .map(|m| m.get_background_effect(&surface, &qh, ()));
@@ -1479,41 +1085,8 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                     banner_regions = Some(next);
                 }
             } else if blur_size != Some(state.size) {
-                let [w, h] = state.size;
                 let region = compositor.create_region(&qh, ());
-                if lab_scene {
-                    region.add(0, 0, w as i32, h as i32);
-                    surface.set_input_region(Some(&region));
-                    surface.set_opaque_region(Some(&region));
-                    if let Some(e) = effect.as_ref() {
-                        let empty = compositor.create_region(&qh, ());
-                        e.set_blur_region(Some(&empty));
-                        empty.destroy();
-                    }
-                } else if glass_lab {
-                    // Only the capsule intercepts input. Optical mode never
-                    // creates the background-effect protocol object; its KDL
-                    // rule disables blur but keeps the optical pass enabled.
-                    // Flat / unsupported fallback explicitly suppresses blur.
-                    let radius = h as f32 * 0.5;
-                    let curve = crate::geometry::Curve::for_rect(0.0, radius, w as f32, h as f32);
-                    for [x, y, rw, rh] in curve.region_at(
-                        (w as f32, h as f32),
-                        (w as i32, h as i32),
-                        (1.0, 1.0),
-                        radius,
-                        [w as f32 * 0.5, h as f32 * 0.5],
-                    ) {
-                        region.add(x, y, rw, rh);
-                    }
-                    surface.set_input_region(Some(&region));
-                    surface.set_opaque_region(None);
-                    if let Some(e) = effect.as_ref() {
-                        let empty = compositor.create_region(&qh, ());
-                        e.set_blur_region(Some(&empty));
-                        empty.destroy();
-                    }
-                } else if settings {
+                if settings {
                     // Input follows the entire rounded window, independent
                     // of the sidebar-only background effect.
                     let window = crate::settings::window_regions(state.size);
@@ -1532,20 +1105,17 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                         e.set_blur_region(Some(&blur));
                         blur.destroy();
                     }
-                } else {
-                    let curve = crate::geometry::Curve::for_height(1.0, 27.0, h as f32);
-                    for [x, y, w, h] in curve.region_padded_axes(
-                        (w as f32, h as f32),
-                        (w as i32, h as i32),
-                        (1.0, 1.0),
-                        27.0,
-                        [0.0, 0.0],
-                    ) {
-                        region.add(x, y, w, h);
-                    }
-                    if let Some(e) = effect.as_ref() {
-                        e.set_blur_region(Some(&region));
-                    }
+                }
+                #[cfg(feature = "lab")]
+                if let WindowRole::Lab(mode) = spec.role {
+                    mode.regions(
+                        state.size,
+                        &surface,
+                        &region,
+                        effect.as_ref(),
+                        &compositor,
+                        &qh,
+                    );
                 }
                 region.destroy();
                 blur_size = Some(state.size);
@@ -1559,40 +1129,22 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                 | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                     let view = frame.texture.create_view(&Default::default());
                     let mut encoder = device.create_command_encoder(&Default::default());
-                    let mut scene = if let Some(n) = state.notification.as_ref() {
-                        n.scene(effect.is_some() && n.wants_blur())
-                    } else if let Some(settings) = state.settings.as_ref() {
-                        settings.scene(state.size)
-                    } else if lab_scene {
-                        lab_test_scene(state.size, state.lab_pos, state.lab_bypass)
-                    } else if glass_lab {
-                        glass_lab_scene(state.size, lab_flat, lab_optical)
-                    } else {
-                        preview_scene(state.size)
+                    let mut scene = match spec.role {
+                        WindowRole::Notification => {
+                            let n = state.notification.as_ref().expect("notification view");
+                            n.scene(effect.is_some() && n.wants_blur())
+                        }
+                        WindowRole::SettingsToplevel => {
+                            state.settings.as_ref().expect("settings").scene(state.size)
+                        }
+                        #[cfg(feature = "lab")]
+                        WindowRole::Lab(_) => state.lab.as_ref().expect("lab").scene(state.size),
                     };
                     scene.transform.opacity = opacity;
-                    #[cfg(hks_liquid_rust_lab)]
+                    #[cfg(all(feature = "lab", hks_liquid_rust_lab))]
                     if let Some(lab) = liquid_lab.as_mut() {
-                        // Same existing grid and input handling; replace only the lens.
-                        scene.children.pop();
-                        // Replace the footer so the active renderer and settings
-                        // are unmistakable, including in screenshots.
-                        scene.children.pop();
-                        let [w, h] = state.size.map(|n| n as f32);
-                        let status = if state.lab_bypass {
-                            "liquid-rust | OFF | 1/2/3: strength | Space: compare".to_string()
-                        } else {
-                            format!(
-                                "liquid-rust | Refraction {}/3 | Light frost | 1/2/3: strength",
-                                state.lab_refraction
-                            )
-                        };
-                        scene.children.push(lab_text(
-                            [26.0, h - 38.0, w - 52.0, 24.0],
-                            &status,
-                            15.0,
-                            [230, 235, 245, 255],
-                        ));
+                        let lens = state.lab.as_ref().expect("scene lab");
+                        lens.update_footer(&mut scene, state.size);
                         lab.encode(
                             &device,
                             &queue,
@@ -1601,14 +1153,14 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                             &mut renderer,
                             &scene,
                             context,
-                            state.lab_pos,
-                            state.lab_bypass,
-                            state.lab_refraction,
+                            lens.pos,
+                            lens.bypass,
+                            lens.refraction,
                         );
                     } else {
                         renderer.encode(&device, &queue, &mut encoder, &view, &scene, context);
                     }
-                    #[cfg(not(hks_liquid_rust_lab))]
+                    #[cfg(not(all(feature = "lab", hks_liquid_rust_lab)))]
                     renderer.encode(&device, &queue, &mut encoder, &view, &scene, context);
                     queue.submit(Some(encoder.finish()));
                     queue.present(frame);
@@ -1639,7 +1191,10 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                 || s.system_theme_pending()
                 || s.theme_animating()
         });
-        if state.dirty || audio_active || banner || lab_scene {
+        let poll_window = state.dirty || audio_active || banner;
+        #[cfg(feature = "lab")]
+        let poll_window = poll_window || spec.role == WindowRole::Lab(lab::Mode::Scene);
+        if poll_window {
             events
                 .dispatch_pending(&mut state)
                 .expect("preview dispatch");
@@ -1671,8 +1226,6 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                         16_000_000
                     } else if banner {
                         40_000_000
-                    } else if lab_scene {
-                        16_000_000
                     } else if state
                         .settings
                         .as_ref()
@@ -1680,7 +1233,7 @@ fn run_window(settings: bool, notification: Option<crate::notifications::View>, 
                     {
                         250_000_000
                     } else {
-                        100_000_000
+                        idle_poll_ns
                     },
                 };
                 if poll(&mut fds, Some(&timeout)).is_ok()
@@ -1743,50 +1296,6 @@ fn preview_raster_scale(size: [u32; 2], preferred: f32, limit: u32) -> f32 {
 #[cfg(test)]
 mod preview_tests {
     use super::*;
-    #[test]
-    fn glass_lab_is_a_single_unblurred_translucent_capsule() {
-        let scene = glass_lab_scene(GLASS_LAB_SIZE, true, false);
-        let p = scene.panel.unwrap();
-        assert_eq!(p.rect, [0.0, 0.0, 240.0, 96.0]);
-        assert_eq!(p.radius, 48.0);
-        assert_eq!(p.glass, 0.0);
-        assert_eq!(p.shadow_softness, 0.0);
-        assert_eq!(p.outline_width, 0.0);
-        assert!(p.fill[3] > 0.0 && p.fill[3] < 1.0);
-        assert!(scene.children.is_empty());
-    }
-    #[test]
-    fn liquid_lab_has_no_fake_backdrop_or_wide_tint() {
-        let native = glass_lab_scene(GLASS_LAB_SIZE, false, true).panel.unwrap();
-        let fallback = glass_lab_scene(GLASS_LAB_SIZE, false, false).panel.unwrap();
-        assert!(native.fill[3] < 0.05);
-        assert_eq!(native.glass, 0.0);
-        assert_eq!(fallback.glass, 1.0);
-        assert_eq!(native.outline_width, 0.0);
-        assert_eq!(native.shadow_softness, 0.0);
-    }
-    #[test]
-    fn local_lab_lens_is_clamped_and_has_real_backdrop_group() {
-        assert_eq!(clamp_lab_pos(LAB_SCENE_SIZE, [900.0, -50.0]), [640.0, 0.0]);
-        assert!(lab_contains([0.0, 0.0], [120.0, 48.0]));
-        assert!(!lab_contains([0.0, 0.0], [0.0, 0.0]));
-        let scene = lab_test_scene(LAB_SCENE_SIZE, [100.0, 90.0], false);
-        assert!(scene.mask_to_panel);
-        assert!(scene.children.len() > 5);
-        let lens = scene.children.last().unwrap().panel.unwrap();
-        assert_eq!(lens.glass, 1.0);
-        assert_eq!(lens.rect, [100.0, 90.0, 240.0, 96.0]);
-        assert_eq!(
-            lab_test_scene(LAB_SCENE_SIZE, [100.0, 90.0], true)
-                .children
-                .last()
-                .unwrap()
-                .panel
-                .unwrap()
-                .glass,
-            0.0
-        );
-    }
     #[test]
     fn native_scale_for_desktop_target() {
         assert_eq!(preview_raster_scale([3440, 1440], 1.0, 8192), 1.0);

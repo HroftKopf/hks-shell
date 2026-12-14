@@ -43,6 +43,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "lab")]
 /// Fixed-height rows in a logical content rectangle, independent of raster scale.
 pub fn vertical_rows(
     bounds: Rect,
@@ -81,7 +82,7 @@ pub fn vertical_rows(
         })
         .collect()
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "lab"))]
 mod row_tests {
     use super::*;
     #[test]

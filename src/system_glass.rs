@@ -185,8 +185,11 @@ pub(crate) fn apply(liquid: bool) -> Result<Backend, String> {
 }
 
 // Separate include, scoped only to the test lens. Never alter global blur.
+#[cfg(feature = "lab")]
 const LAB_NAME: &str = "hks-shell-glass-lab.kdl";
+#[cfg(feature = "lab")]
 const LAB_HEADER: &str = "// Managed by hks-shell: Glass Lab only\n";
+#[cfg(feature = "lab")]
 fn lab_profile(backend: Backend) -> String {
     let optical = match backend {
         Backend::NiriLg => lg_material(0.0),
@@ -217,6 +220,7 @@ fn lab_profile(backend: Backend) -> String {
         "{LAB_HEADER}window-rule {{\n    match app-id=\"^hks-shell-glass-lab-liquid$\"\n    open-floating true\n    focus-ring {{ off; }}\n    border {{ off; }}\n    shadow {{ off; }}\n    geometry-corner-radius 48\n    background-effect {{\n        blur false\n        xray false\n        noise 0.0\n{optical}    }}\n}}\n"
     )
 }
+#[cfg(feature = "lab")]
 pub(crate) fn apply_lab() -> Result<bool, String> {
     if std::env::var_os("NIRI_SOCKET").is_none() {
         return Err("Niri session not detected".into());
@@ -381,6 +385,7 @@ mod tests {
         assert!(liquid.contains("hks-shell-settings"));
         assert!(!liquid.contains("blur true"));
     }
+    #[cfg(feature = "lab")]
     #[test]
     fn lab_profile_is_scoped() {
         let plain = lab_profile(Backend::Stock);

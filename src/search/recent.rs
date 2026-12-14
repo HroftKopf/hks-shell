@@ -22,6 +22,7 @@ const MAX_RECENT: usize = 20;
 pub fn record(result: &SearchResult) {
     // Built-in actions are resolved afresh by their provider, not stored as
     // executable paths that could point at an obsolete checkout after install.
+    #[cfg(not(feature = "launcher-only"))]
     if result.source == ResultSource::Settings {
         return;
     }

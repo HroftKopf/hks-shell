@@ -353,6 +353,7 @@ impl Curve {
     }
 
     /// Match the exact bounds used by PanelUniform for a full-surface mask.
+    #[cfg(not(feature = "launcher-only"))]
     pub(crate) fn rect_region(&self, [w, h]: [u32; 2]) -> Vec<[i32; 4]> {
         let bounds = self.rect_panel(w as f32, h as f32);
         self.raster_region(

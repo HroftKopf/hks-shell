@@ -9,6 +9,22 @@ use super::{
 use wgpu::util::DeviceExt;
 
 use super::composition::ColorTarget;
+
+#[cfg(not(feature = "lab"))]
+const CONTROL_SHADER: (&str, &str) = (
+    include_str!("../../assets/shaders/control_glass.wgsl"),
+    "fs_main",
+);
+#[cfg(feature = "lab")]
+const CONTROL_SHADER: (&str, &str) = (
+    concat!(
+        include_str!("../../assets/shaders/control_glass.wgsl"),
+        "\n",
+        include_str!("../../assets/shaders/lab_glass.wgsl")
+    ),
+    "fs_lab",
+);
+
 struct GroupSlot {
     buffer: wgpu::Buffer,
     bind: wgpu::BindGroup,
@@ -190,9 +206,7 @@ impl GroupRenderer {
         });
         let glass_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refractive control glass"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("../../assets/shaders/control_glass.wgsl").into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(CONTROL_SHADER.0.into()),
         });
         let glass_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("refractive control glass"),
@@ -205,7 +219,7 @@ impl GroupRenderer {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &glass_shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(CONTROL_SHADER.1),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: None,
@@ -733,4 +747,26 @@ mod glass_tests {
             [70, 80, 30, 20]
         );
     }
+}
+
+#[test]
+fn control_shader_is_valid_for_this_build() {
+    use wgpu::naga::{
+        ShaderStage,
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+    let (source, fragment) = CONTROL_SHADER;
+    let module = wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    Validator::new(ValidationFlags::all(), Capabilities::empty())
+        .validate(&module)
+        .unwrap();
+    let has_fragment = |name| {
+        module
+            .entry_points
+            .iter()
+            .any(|e| e.stage == ShaderStage::Fragment && e.name == name)
+    };
+    assert!(has_fragment(fragment));
+    assert_eq!(has_fragment("fs_lab"), cfg!(feature = "lab"));
 }

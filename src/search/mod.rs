@@ -8,6 +8,7 @@ mod files;
 mod query;
 mod ranking;
 mod recent;
+#[cfg(not(feature = "launcher-only"))]
 mod settings;
 mod usage;
 
@@ -89,7 +90,7 @@ impl Mode {
 /// Which provider/source produced a result. Drives the kind label on the right
 /// and (later) how ranking and the usage store treat the row. Renderer/behaviour
 /// keys off this, never off the `icon`/`title` strings.
-// Several variants (FileContent, DirectorySuggestion, Settings) are reserved for
+// Several variants (FileContent, DirectorySuggestion) are reserved for
 // providers not yet wired up; they're already routed through ranking/rendering.
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -101,6 +102,7 @@ pub enum ResultSource {
     Calculator,
     DirectorySuggestion,
     /// Built-in hks-shell settings, launched from the current executable.
+    #[cfg(not(feature = "launcher-only"))]
     Settings,
     /// A non-selectable divider between the "recent" and "all" browse sections.
     Separator,
@@ -238,6 +240,7 @@ impl Action {
 pub enum ProviderId {
     Apps,
     Files,
+    #[cfg(not(feature = "launcher-only"))]
     Settings,
 }
 
@@ -274,12 +277,12 @@ pub struct Search {
 
 impl Search {
     pub fn new() -> Self {
-        let mut providers: Vec<Box<dyn SearchProvider>> = Vec::new();
-        if crate::full_shell_enabled() {
-            providers.push(Box::new(settings::SettingsProvider::new()));
-        }
-        providers.push(Box::new(DesktopAppProvider::load()));
-        providers.push(Box::new(FileProvider::new()));
+        let providers: Vec<Box<dyn SearchProvider>> = vec![
+            #[cfg(not(feature = "launcher-only"))]
+            Box::new(settings::SettingsProvider::new()),
+            Box::new(DesktopAppProvider::load()),
+            Box::new(FileProvider::new()),
+        ];
         Self {
             providers,
             usage: usage::UsageStore::load(),

@@ -9,6 +9,11 @@ publish = false
 name = "hks-shell-liquid-lab"
 path = "../../src/main.rs"
 
+[features]
+default = ["lab"]
+lab = []
+launcher-only = []
+
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
 freedesktop-desktop-entry = "0.8.1"
@@ -17,6 +22,7 @@ fuzzy-matcher = "0.3.7"
 glyphon = "0.12.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 fasteval = "0.2"
+memchr = "2.8"
 percent-encoding = "2"
 pollster = "1.0.1"
 quick-xml = "0.39"

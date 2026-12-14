@@ -269,6 +269,8 @@ mod root_tests {
 /// Shared isolated render target, used by both root effects and nested groups.
 /// Color format and dimensions are fixed for the lifetime of a target.
 pub(super) struct ColorTarget {
+    // Only the shell copies from the texture. The launcher retains its view.
+    #[cfg(not(feature = "launcher-only"))]
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
 }
@@ -296,7 +298,11 @@ impl ColorTarget {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        Self { texture, view }
+        Self {
+            #[cfg(not(feature = "launcher-only"))]
+            texture,
+            view,
+        }
     }
 }
 /// Whole-scene transform and blur. Owns the root target and its binding;

@@ -41,3 +41,21 @@ fn launcher_rejects_shell_entry_points_before_startup() {
         );
     }
 }
+
+#[cfg(not(any(feature = "launcher-only", feature = "lab")))]
+#[test]
+fn full_rejects_lab_before_startup() {
+    for flag in [
+        "--glass-lab",
+        "--glass-lab-flat",
+        "--glass-lab-scene",
+        "--scene-preview",
+    ] {
+        let output = run_headless(flag);
+        assert_eq!(output.status.code(), Some(2), "{flag}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("--features lab"),
+            "{flag}: {output:?}"
+        );
+    }
+}
