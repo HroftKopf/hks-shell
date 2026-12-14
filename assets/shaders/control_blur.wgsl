@@ -14,7 +14,7 @@ const GAUSS_WEIGHTS = array<f32,13>(0.044615000,0.087867331,0.082623172,0.073959
 }
 @fragment fn fs_main(@builtin(position) frag:vec4<f32>)->@location(0) vec4<f32>{
     let dims=vec2<f32>(textureDimensions(source));let uv=frag.xy/dims;
-    let blur_scale=select(1.0,0.18,u.raster.z>0.6);
+    let blur_scale=select(1.0,0.22,u.raster.z>0.6);
     var result=textureSampleLevel(source,linear_sampler,uv,0.0)*GAUSS_WEIGHTS[0];
     for(var i=1u;i<13u;i+=1u){
         let delta=vec2<f32>(GAUSS_OFFSETS[i]*blur_scale/dims.x,0.0);

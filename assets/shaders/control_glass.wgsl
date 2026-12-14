@@ -81,7 +81,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var alpha = oa + fa * (1.0 - oa);
     // Glass lighting is analytic, like the launcher's material. It does not
     // sample desktop pixels; the compositor owns the actual backdrop blur.
-    if (u.raster.z > 0.0 && u.style.z < 0.5) {
+    // Frosted is strictly blur + tint. Only Liquid adds optical lighting.
+    let liquid = u.raster.z > 0.6;
+    if (liquid && u.style.z < 0.5) {
         let scale = max(u.raster.w, 0.001);
         let depth = max(-d / scale, 0.0);
         let vertical = clamp(p.y / max(u.rect.w * 0.5, 0.001), -1.0, 1.0);
@@ -102,9 +104,13 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Replace the covered pixels instead of blending a second copy of them.
     let scale = max(u.raster.w, 0.001);
     let depth = max(-d / scale, 0.0);
-    let blur_scale = select(1.0, 0.18, u.raster.z > 0.6);
-    let lens = exp(-depth * depth / 45.0) * smoothstep(0.0, 1.0, depth);
-    let displacement = normal * (9.0 * scale * u.raster.z * lens) * u.raster.xy / dims;
+    let blur_scale = select(1.0, 0.22, liquid);
+    // Smooth displacement on the inside of the rim, exactly zero in Frosted.
+    // The center stays stable; the bevel bends lines without shifting the
+    // entire pane. Units are design pixels, independent of output scale.
+    let lens = exp(-depth * depth / 52.0) * smoothstep(0.0, 2.0, depth);
+    let refraction = select(0.0, 12.0, liquid);
+    let displacement = normal * (refraction * scale * lens) * u.raster.xy / dims;
     let sample_uv = uv + displacement;
     // The horizontal pass has already convolved the original image.
     // Convolve the vertical axis at the refracted position, not a grid

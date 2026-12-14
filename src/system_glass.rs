@@ -7,7 +7,7 @@ const INCLUDE:&str="include \"hks-shell-system-glass.kdl\"";
 const HEADER:&str="// Managed by hks-shell: system glass style\n";
 
 fn profile(liquid:bool)->String{
-    let (passes,offset)=if liquid{(1,"1.0")}else{(3,"3.0")};
+    let (passes,offset)=if liquid{(1,"1.5")}else{(3,"3.0")};
     format!("{HEADER}blur {{\n    off false\n    passes {passes}\n    offset {offset}\n    noise 0.0\n    saturation 1.0\n}}\n")
 }
 fn main_path()->Result<PathBuf,String>{
@@ -99,7 +99,7 @@ fn apply_to(main:&Path,liquid:bool)->Result<(),String>{
 mod tests{
     use super::*;
     #[test]fn both_profiles_enable_blur(){
-        assert!(profile(true).contains("passes 1\n    offset 1.0"));
+        assert!(profile(true).contains("passes 1\n    offset 1.5"));
         assert!(profile(false).contains("passes 3\n    offset 3.0"));
         assert!(profile(true).contains("off false"));
     }

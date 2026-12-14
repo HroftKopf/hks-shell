@@ -101,7 +101,7 @@ impl AnimatedCard{
 }
 pub struct View{
     rx:Receiver<Snapshot>,cards:Vec<AnimatedCard>,initial:Option<Vec<Card>>,disconnected:bool,
-    now:Instant,was_animating:bool,surface_height:u32,reduced:bool,opaque:bool,
+    now:Instant,was_animating:bool,surface_height:u32,reduced:bool,opaque:bool,liquid:bool,
     outline:[f32;4],outline_width:f32,position:String,dark:bool,
     pub hover:Option<(u32,i32)>,
 }
@@ -126,7 +126,7 @@ impl View{
         // Start animation only after the GPU/window is ready, not during cold startup.
         Some(Self{rx,cards:Vec::new(),initial:Some(first.cards),disconnected:false,now:Instant::now(),
             was_animating:false,surface_height,reduced:first.reduced.unwrap_or(prefs.notifications.reduce_motion),
-            opaque:prefs.glass.reduce_transparency,outline,outline_width:material.outline_width,position:first.position,dark,hover:None})
+            opaque:prefs.glass.reduce_transparency,liquid:prefs.glass.liquid_glass_enabled,outline,outline_width:material.outline_width,position:first.position,dark,hover:None})
     }
     pub fn position(&self)->&str{&self.position}
     pub fn size(&self)->[u32;2]{[WIDTH,self.surface_height]}
@@ -158,6 +158,9 @@ impl View{
                 if s.sound&&!s.cards.is_empty(){play_sound();}
                 if self.position!=s.position{self.position=s.position.clone();dirty=true;}
                 if let Some(reduced)=s.reduced{self.reduced=reduced;}
+                let prefs=crate::config::Config::load();
+                let liquid=prefs.glass.liquid_glass_enabled;
+                if self.liquid!=liquid{self.liquid=liquid;dirty=true;}
                 let unchanged=self.cards.iter().filter(|a|!a.leaving).map(|a|&a.card).eq(s.cards.iter());
                 if !unchanged{self.reconcile(s.cards,now);dirty=true;}
             }
@@ -230,7 +233,7 @@ impl View{
             // Nearly invisible single soft shadow; the rim defines the edge.
             let mut shadow=panel(Rect([x,y+1.0,w,h]),RADIUS,[0.0,0.0,0.0,0.018]);shadow.shadow_softness=28.0;
             group.children.push(LayerNode{panel:Some(shadow),..Default::default()});
-            let alpha=if backdrop&&!self.opaque{0.81}else{0.98};
+            let alpha=if backdrop&&!self.opaque{if self.liquid{0.65}else{0.81}}else{0.98};
             let mut bg=panel(r,RADIUS,if self.dark{[0.13,0.13,0.15,alpha]}else{[0.98,0.98,0.985,alpha]});
             bg.outline=self.outline;bg.outline_width=self.outline_width;
             let mut card=LayerNode{panel:Some(bg),mask_to_panel:true,..Default::default()};

@@ -2177,10 +2177,11 @@ fn plate(rect:Rect,radius:f32,fill:[f32;4])->Panel{
 fn glass_control(rect:Rect,focused:bool,level:u32,liquid:bool)->[LayerNode;2]{
     let radius=rect.0[3]*0.5;
     let density=level.min(100) as f32/100.0;
-    let tint=if liquid{0.10+0.36*density}else{0.20+0.52*density};
+    let tint=if liquid{0.08+0.30*density}else{0.20+0.52*density};
     let mut glass=plate(rect,radius,[1.0,1.0,1.0,tint]);
     glass.transition=0.0;
-    // Also selects the optical profile in both local glass passes.
+    // Nonzero opts into the two-pass backdrop renderer. Values above 0.6
+    // select the Liquid optical path; Frosted performs only Gaussian blur.
     glass.glass=if liquid{0.88}else{0.35};
     glass.outline=if focused{ACCENT}else{[0.0,0.0,0.0,0.12]};
     glass.outline_width=if focused{1.0}else{0.7};

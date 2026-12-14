@@ -198,7 +198,8 @@ impl Config {
         // A wide, visible material range rather than the old 12-point change.
         params.base_alpha=if self.glass.liquid_glass_level.is_none()&&!self.glass.liquid_glass_tinted{0.82}
             else if density>=1.0{0.94}else{0.46+0.48*density};
-        params.highlight_strength=0.22-0.14*density;
+        // Frosted is a diffusive material, not a weak refractive lens.
+        params.highlight_strength=0.0;
         if self.glass.liquid_glass_enabled {
             // Keep text readable over detailed backgrounds even with light blur.
             params.base_alpha=0.42+0.36*density;
@@ -491,7 +492,11 @@ mod notification_tests{
         let tinted:Config=toml::from_str(&liquid_glass_level_text("",100).unwrap()).unwrap();
         let a=clear.glass_params();let b=tinted.glass_params();
         assert_eq!(a.base_alpha,0.46);assert_eq!(b.base_alpha,0.94);
-        assert!(a.highlight_strength>b.highlight_strength);
+        assert_eq!(a.highlight_strength,0.0);assert_eq!(b.highlight_strength,0.0);
+        let clear_liquid:Config=toml::from_str("[glass]\nliquid_glass_enabled=true\nliquid_glass_level=0\n").unwrap();
+        let tinted_liquid:Config=toml::from_str("[glass]\nliquid_glass_enabled=true\nliquid_glass_level=100\n").unwrap();
+        assert!(clear_liquid.glass_params().highlight_strength>tinted_liquid.glass_params().highlight_strength);
+        assert!(tinted_liquid.glass_params().highlight_strength>0.0);
         let reduced:Config=toml::from_str("[glass]\nliquid_glass_level=0\nreduce_transparency=true\n").unwrap();
         assert_eq!(reduced.glass_params().base_alpha,1.0);
         assert_eq!(reduced.glass_params().highlight_strength,0.0);
