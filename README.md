@@ -129,6 +129,8 @@ fragment and runtime options.
 
 ## Rendering and performance
 
+See [launcher performance](docs/launcher-performance.md) for the file index benchmark, result icon measurements and hidden daemon behavior.
+
 The launcher uses wgpu with Vulkan by default, Glyphon for text and icons,
 a specialized analytic glass material, and reusable GPU composition resources.
 A separate experimental scene preview exercises a more general rendering
