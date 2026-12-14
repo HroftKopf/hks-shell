@@ -23,6 +23,9 @@ const ACCENT: [f32; 4] = [44.0 / 255.0, 111.0 / 255.0, 225.0 / 255.0, 1.0];
 const ACCENT_TEXT: [u8; 4] = [0, 92, 190, 255];
 const WINDOW_FILL: [f32; 4] = [250.0 / 255.0, 250.0 / 255.0, 250.0 / 255.0, 1.0];
 const SIDEBAR_OPACITY: f32 = 0.90;
+// Cover the independently antialiased shared edge at fractional scales.
+// Only the backing overlaps; the sidebar hit/scroll/blur geometry stays put.
+const BACKING_OVERLAP: f32 = 1.5 / UI_SCALE;
 const SIDEBAR_FILL: [f32; 4] = [237.0 / 255.0, 237.0 / 255.0, 238.0 / 255.0, 1.0];
 const GROUP_FILL: [f32; 4] = [246.0 / 255.0, 246.0 / 255.0, 247.0 / 255.0, 1.0];
 const ROW_H: f32 = 36.0;
@@ -3873,6 +3876,8 @@ impl Settings {
         let Some(l) = layout(size) else {
             return LayerNode::default();
         };
+        let phase = self.theme_phase(std::time::Instant::now());
+        let liquid = self.config.glass.liquid_glass_enabled;
         let mut sidebar = sidebar_surface(l.sidebar);
         let [sx, sy, sw, _] = l.sidebar.0;
         let view = sidebar_view(l.sidebar);
@@ -3967,11 +3972,10 @@ impl Settings {
         }
 
         let [x, y, _, h] = search.0;
-        let [shadow, glass] = search_glass_surface(
-            search,
-            self.search_focused,
-            self.material_level(),
-            self.config.glass.liquid_glass_enabled,
+        let [shadow, glass] = liquid_control_appearance(
+            search_glass_surface(search, self.search_focused, self.material_level(), liquid),
+            phase,
+            liquid,
         );
         sidebar.children.push(shadow);
         sidebar.children.push(glass);
@@ -4012,10 +4016,10 @@ impl Settings {
         let back = nav_rect(l.content, false);
         let forward = nav_rect(l.content, true);
         let nav = Rect([back.0[0], back.0[1], 60.0, 32.0]);
-        content.children.extend(nav_surface(
-            nav,
-            self.material_level(),
-            self.config.glass.liquid_glass_enabled,
+        content.children.extend(liquid_control_appearance(
+            nav_surface(nav, self.material_level(), liquid),
+            phase,
+            liquid,
         ));
         for (r, target, enabled) in [
             (back, Hit::Back, self.can_back()),
@@ -4452,9 +4456,10 @@ impl Settings {
                 ));
             }
         }
-        // A transparent outer mask clips two adjacent, non-overlapping
-        // backings. An opaque full-window plate behind the sidebar would
-        // prevent its alpha from revealing the desktop.
+        // A transparent outer mask clips the two backings. The opaque
+        // right backing extends slightly beneath the sidebar seam to avoid
+        // a fractional-pixel transparent line. The rest of the sidebar
+        // remains translucent and reveals the desktop.
         let mut background = plate(
             Rect([0.0, 0.0, size[0] as f32, size[1] as f32]),
             CORNER_RADIUS,
@@ -4485,7 +4490,6 @@ impl Settings {
             child.transform.scale = UI_SCALE;
         }
         let dark = self.config.theme.is_dark();
-        let phase = self.theme_phase(std::time::Instant::now());
         crate::renderer::theme::settings_scene_palette(&mut root, phase);
         // Set only the sidebar backing alpha after palette conversion.
         // Keep sidebar labels, icons, controls and right pane fully opaque.
@@ -6458,6 +6462,31 @@ fn search_glass_surface(rect: Rect, focused: bool, level: u32, liquid: bool) -> 
 fn nav_surface(rect: Rect, level: u32, liquid: bool) -> [LayerNode; 2] {
     glass_control(rect, false, level, liquid)
 }
+// Keep the glass material itself unchanged. The dark rim is painted by the
+// existing outline pass; light controls get a modestly stronger soft shadow.
+// Use the same animated theme phase as the rest of the settings scene.
+fn liquid_control_appearance(
+    mut nodes: [LayerNode; 2],
+    phase: f32,
+    liquid: bool,
+) -> [LayerNode; 2] {
+    if !liquid {
+        return nodes;
+    }
+    let dark = phase.clamp(0.0, 1.0);
+    if let Some(shadow) = nodes[0].panel.as_mut() {
+        shadow.fill[3] = 0.012 + 0.012 * (1.0 - dark);
+        shadow.shadow_softness = 7.0 + 2.0 * (1.0 - dark);
+    }
+    if let Some(glass) = nodes[1].panel.as_mut() {
+        // Preserve the accent-colored keyboard focus ring.
+        if glass.outline_width == 0.0 {
+            glass.outline = [1.0, 1.0, 1.0, 0.07 * dark];
+            glass.outline_width = dark;
+        }
+    }
+    nodes
+}
 fn control_shadow(rect: Rect, radius: f32) -> LayerNode {
     let [x, y, w, h] = rect.0;
     let mut shadow = plate(Rect([x, y + 1.0, w, h]), radius, [0.0, 0.0, 0.0, 0.03213]);
@@ -6519,7 +6548,7 @@ fn sidebar_backing(rect: Rect) -> Rect {
     Rect([0.0, 0.0, x + w, h + 2.0 * y])
 }
 fn content_backing(size: [u32; 2], side: Rect) -> Rect {
-    let right = sidebar_backing(side).0[2];
+    let right = (sidebar_backing(side).0[2] - BACKING_OVERLAP).max(0.0);
     let [w, h] = size.map(|v| v as f32 / UI_SCALE);
     Rect([right, 0.0, (w - right).max(0.0), h])
 }
@@ -6873,7 +6902,9 @@ mod tests {
                 SIDEBAR_OPACITY
             ]
         );
-        assert_eq!(right.rect[0], sidebar.rect[0] + sidebar.rect[2]);
+        assert!(
+            ((sidebar.rect[0] + sidebar.rect[2] - right.rect[0]) * UI_SCALE - 1.5).abs() < 0.001
+        );
         assert_eq!(
             right.rect,
             content_backing(INITIAL, layout(INITIAL).unwrap().sidebar).0
@@ -6964,6 +6995,27 @@ mod tests {
                 .composition(Rect([0.0, 0.0, INITIAL[0] as f32, INITIAL[1] as f32]));
         assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Text(label,_) if label.text=="Wi-Fi" && (label.font_size-15.0*UI_SCALE).abs()<0.001)));
         assert!(commands.iter().any(|c|matches!(c,CompositeCommand::Icon(icon,_) if icon.name==Page::Wifi.icon() && (icon.rect.0[2]-24.75*UI_SCALE).abs()<0.001)));
+    }
+    #[test]
+    fn liquid_header_controls_have_theme_specific_edges() {
+        let l = layout(INITIAL).unwrap();
+        let rect = search_rect(l.sidebar);
+        let light =
+            liquid_control_appearance(search_glass_surface(rect, false, 0, true), 0.0, true);
+        let dark = liquid_control_appearance(search_glass_surface(rect, false, 0, true), 1.0, true);
+        assert_eq!(light[0].panel.unwrap().fill[3], 0.024);
+        assert_eq!(light[0].panel.unwrap().shadow_softness, 9.0);
+        assert_eq!(dark[0].panel.unwrap().fill[3], 0.012);
+        assert_eq!(dark[1].panel.unwrap().outline, [1.0, 1.0, 1.0, 0.07]);
+        assert_eq!(dark[1].panel.unwrap().outline_width, 1.0);
+        assert_eq!(light[1].panel.unwrap().outline_width, 0.0);
+        assert_eq!(dark[1].panel.unwrap().fill, light[1].panel.unwrap().fill);
+        let focused =
+            liquid_control_appearance(search_glass_surface(rect, true, 0, true), 1.0, true);
+        assert_eq!(focused[1].panel.unwrap().outline, ACCENT);
+        let frosted = liquid_control_appearance(nav_surface(rect, 0, false), 1.0, false);
+        assert_eq!(frosted[0].panel.unwrap().fill[3], 0.022);
+        assert_eq!(frosted[1].panel.unwrap().outline, [0.0, 0.0, 0.0, 0.12]);
     }
     #[test]
     fn navigation_capsule_has_independent_shadow_and_glass_material() {

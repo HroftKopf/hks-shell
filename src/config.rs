@@ -574,7 +574,7 @@ mod tests {
         assert_eq!(p.radius, 27.0);
         assert_eq!(c.launcher_width(), 540);
         assert_eq!(c.vertical_anchor(), 0.45);
-        assert_eq!(p.palette.foreground, [34, 48, 57]);
+        assert_eq!(p.palette.foreground, [24, 33, 40]);
     }
     #[test]
     fn light_theme_accepts_old_name() {

@@ -2803,7 +2803,7 @@ impl Renderer {
                             right: input_right,
                             bottom: self.panel_px.1 as i32,
                         },
-                        default_color: fade(Palette::color(palette.foreground, 255)),
+                        default_color: fade(Palette::inline_plate_color(true)),
                     }));
                 }
                 if inline_hint[1] > 0.0 && self.inline_hint_key.is_some() {
@@ -2818,17 +2818,8 @@ impl Renderer {
                             right: input_right,
                             bottom: (BAR_H * self.render_scale) as i32,
                         },
-                        default_color: fade(Palette::color(
-                            if self.inline_hint_calculator {
-                                palette.foreground
-                            } else {
-                                palette.secondary
-                            },
-                            if self.inline_hint_calculator {
-                                255
-                            } else {
-                                165
-                            },
+                        default_color: fade(Palette::inline_plate_color(
+                            self.inline_hint_calculator,
                         )),
                     }));
                 }
@@ -2877,7 +2868,7 @@ impl Renderer {
                     },
                     default_color: fade(Palette::color(palette.foreground, 255)),
                 }));
-                // Selected row's "↵ open": brightens (140→225) and slides up
+                // Selected row's "↵ open": brightens (210→255) and slides up
                 // to 2px right as the selection lift ramps in.
                 result_areas.push(GlyphCommand::Text(TextLayer {
                     buffer: &self.sel_hint_buffer,
@@ -2892,7 +2883,7 @@ impl Renderer {
                     },
                     default_color: Palette::color(
                         palette.on_accent,
-                        ((140.0 + 85.0 * self.sel_grow.clamp(0.0, 1.0))
+                        ((210.0 + 45.0 * self.sel_grow.clamp(0.0, 1.0))
                             * (reveal_alpha(self.reveal_t, self.selected) * merge_alpha))
                             as u8,
                     ),
@@ -2925,7 +2916,7 @@ impl Renderer {
                     },
                     default_color: fade(Palette::color(
                         palette.secondary,
-                        (225.0 * result_alpha) as u8,
+                        (255.0 * result_alpha) as u8,
                     )),
                 }));
                 // Big calculator answer over the first row (empty otherwise).
@@ -3044,7 +3035,7 @@ impl Renderer {
                                 } else {
                                     palette.secondary
                                 },
-                                ((if i == self.selected { 180.0 } else { 220.0 }) * a) as u8,
+                                ((if i == self.selected { 255.0 } else { 245.0 }) * a) as u8,
                             ),
                         }));
                     }
@@ -3068,7 +3059,7 @@ impl Renderer {
                             } else {
                                 palette.secondary
                             },
-                            (185.0 * a) as u8,
+                            (240.0 * a) as u8,
                         ),
                     }));
                 }

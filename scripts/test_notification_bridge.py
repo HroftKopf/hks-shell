@@ -4,11 +4,36 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("bridge", Path(__file__).with_name("notification-bridge.py"))
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
+
+class Shutdown(unittest.TestCase):
+    def test_ctrl_c_still_cleans_up_renderer(self):
+        server = bridge.Server.__new__(bridge.Server)
+        server.bus = Mock()
+        server.loop = Mock()
+        server.loop.run.side_effect = KeyboardInterrupt
+        server.view = Mock()
+        with patch.object(bridge.GLib, "io_add_watch"), patch.object(bridge.GLib, "timeout_add"):
+            server.run()
+        server.view.terminate.assert_called_once_with()
+        server.view.wait.assert_called_once_with(timeout=2)
+
+    def test_unexpected_error_is_not_swallowed(self):
+        server = bridge.Server.__new__(bridge.Server)
+        server.bus = Mock()
+        server.loop = Mock()
+        server.loop.run.side_effect = RuntimeError("unexpected failure")
+        server.view = Mock()
+        with patch.object(bridge.GLib, "io_add_watch"), patch.object(bridge.GLib, "timeout_add"):
+            with self.assertRaisesRegex(RuntimeError, "unexpected failure"):
+                server.run()
+        server.view.terminate.assert_called_once_with()
+        server.view.wait.assert_called_once_with(timeout=2)
+
 
 class Policies(unittest.TestCase):
     def server(self, prefs):

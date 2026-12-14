@@ -25,23 +25,35 @@ pub struct Palette {
 }
 impl Palette {
     pub const LIGHT: Self = Self {
-        foreground: [34, 48, 57],
-        secondary: [75, 94, 105],
-        symbol: [69, 84, 93],
+        foreground: [24, 33, 40],
+        secondary: [56, 68, 78],
+        symbol: [55, 67, 76],
         accent: [57, 111, 200],
         on_accent: [255, 255, 255],
         icon_tile: [255, 255, 255],
         icon_tile_shadow: 0.07,
     };
     pub const DARK: Self = Self {
-        foreground: [235, 235, 240],
-        secondary: [174, 177, 186],
-        symbol: [202, 205, 214],
+        foreground: [245, 245, 248],
+        secondary: [205, 208, 216],
+        symbol: [222, 225, 232],
         accent: [44, 111, 225],
         on_accent: [255, 255, 255],
         icon_tile: [58, 59, 65],
         icon_tile_shadow: 0.15,
     };
+    // The inline completion/action plate has a light fill in both themes.
+    // Its labels must follow the plate's background, not the launcher tint.
+    pub fn inline_plate_color(primary: bool) -> Color {
+        Self::color(
+            if primary {
+                Self::LIGHT.foreground
+            } else {
+                Self::LIGHT.secondary
+            },
+            if primary { 255 } else { 230 },
+        )
+    }
     pub fn color(rgb: [u8; 3], alpha: u8) -> Color {
         Color::rgba(rgb[0], rgb[1], rgb[2], alpha)
     }
@@ -77,13 +89,13 @@ impl Theme {
         match self {
             Self::Light => {
                 p.palette = Palette::LIGHT;
-                p.tint_rgb = [1.0; 3];
+                p.tint_rgb = [236.0 / 255.0, 236.0 / 255.0, 239.0 / 255.0];
                 p.base_alpha = 0.82;
                 p.edge_alpha_scale = 1.0;
                 p.highlight_strength = 0.0;
                 p.outline_width = 0.8;
                 p.outline_opacity = 0.52;
-                p.outline_rgb = [118.0 / 255.0; 3];
+                p.outline_rgb = [100.0 / 255.0; 3];
                 p.shadow_opacity = 0.23;
                 p.shadow_softness = 9.0;
                 p.shadow_offset_y = 4.0;
@@ -95,8 +107,8 @@ impl Theme {
                 p.edge_alpha_scale = 1.0;
                 p.highlight_strength = 0.0;
                 p.outline_width = 0.8;
-                p.outline_opacity = 0.26;
-                p.outline_rgb = [0.72, 0.72, 0.76];
+                p.outline_opacity = 0.36;
+                p.outline_rgb = [0.84, 0.84, 0.88];
                 p.shadow_opacity = 0.26;
                 p.shadow_softness = 9.0;
                 p.shadow_offset_y = 4.0;
@@ -110,9 +122,9 @@ impl Theme {
 mod tests {
     use super::*;
     #[test]
-    fn light_material_is_neutral_white() {
+    fn light_material_is_soft_gray() {
         let p = Theme::Light.apply(GlassParams::default());
-        assert_eq!(p.tint_rgb, [1.0; 3]);
+        assert_eq!(p.tint_rgb, [236.0 / 255.0, 236.0 / 255.0, 239.0 / 255.0]);
         assert_eq!(p.base_alpha, 0.82);
         assert_eq!(p.outline_rgb[0], p.outline_rgb[2]);
     }
@@ -340,5 +352,37 @@ mod dark_tests {
         let p = Theme::Dark.apply(GlassParams::default());
         assert!(p.tint_rgb[0] < 0.2);
         assert_eq!(p.palette, Palette::DARK);
+    }
+}
+
+// Contrast is a semantic palette choice, independent of geometry or opacity.
+#[cfg(test)]
+mod launcher_contrast_tests {
+    use super::*;
+    #[test]
+    fn rim_and_labels_follow_appearance() {
+        let light = Theme::Light.apply(GlassParams::default());
+        let dark = Theme::Dark.apply(GlassParams::default());
+        assert_eq!(light.outline_width, dark.outline_width);
+        assert!(light.outline_rgb[0] < 0.42);
+        assert!(dark.outline_rgb[0] > 0.8);
+        assert!(dark.outline_opacity > 0.3);
+        assert!(light.palette.foreground[0] < light.palette.secondary[0]);
+        assert!(dark.palette.foreground[0] > dark.palette.secondary[0]);
+        assert_eq!(light.palette.on_accent, [255; 3]);
+        assert_eq!(dark.palette.on_accent, [255; 3]);
+    }
+}
+
+#[cfg(test)]
+mod inline_plate_tests {
+    use super::*;
+    #[test]
+    fn light_plate_uses_dark_text_in_both_themes() {
+        let primary = Palette::inline_plate_color(true);
+        let secondary = Palette::inline_plate_color(false);
+        assert_eq!(primary, Palette::color(Palette::LIGHT.foreground, 255));
+        assert_eq!(secondary, Palette::color(Palette::LIGHT.secondary, 230));
+        assert!(primary.r() < 64 && secondary.r() < 100);
     }
 }
