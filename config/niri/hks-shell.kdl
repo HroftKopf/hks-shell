@@ -55,3 +55,18 @@ window-rule {
         xray false
     }
 }
+
+// Liquid Glass Lab variant; optional optical rules use a separate include.
+window-rule {
+    match app-id="^hks-shell-glass-lab-liquid$"
+    open-floating true
+    focus-ring { off; }
+    border { off; }
+    shadow { off; }
+    geometry-corner-radius 48
+    background-effect {
+        blur true
+        xray false
+        noise 0.0
+    }
+}

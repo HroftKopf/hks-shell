@@ -311,13 +311,13 @@ fn preview_scene(size:[u32;2])->LayerNode {
 }
 
 const GLASS_LAB_SIZE:[u32;2]=[240,96];
-fn glass_lab_scene(size:[u32;2])->LayerNode{
+fn glass_lab_scene(size:[u32;2],flat:bool,optical:bool)->LayerNode{
     let [w,h]=size.map(|n|n as f32);
-    // One neutral translucent capsule, no backing artwork, blur, refraction,
-    // outline, label, rim lighting or shadow. Start from a clean baseline.
+    // A clear lens, not an opaque grey sheet. The real backdrop is supplied
+    // by the compositor. Keep the original flat reference available.
     let p=Panel{rect:[0.0,0.0,w,h],radius:h*0.5,transition:0.0,
-        fill:[1.0,1.0,1.0,0.28],outline:[0.0;4],outline_width:0.0,
-        opacity:1.0,shadow_softness:0.0,glass:0.0};
+        fill:[1.0,1.0,1.0,if flat{0.28}else{0.035}],outline:[0.0;4],outline_width:0.0,
+        opacity:1.0,shadow_softness:0.0,glass:if !flat&&!optical{1.0}else{0.0}};
     LayerNode{panel:Some(p),..Default::default()}
 }
 pub fn run_glass_lab(){run_window(false,None,true);}
@@ -327,6 +327,14 @@ fn notification_anchor(p:&str)->Anchor{match p{"top-left"=>Anchor::TOP|Anchor::L
 pub fn run_notifications(){if let Some(view)=crate::notifications::View::new(){run_window(false,Some(view),false);}}
 fn run_window(settings:bool,notification:Option<crate::notifications::View>,glass_lab:bool) {
     let banner=notification.is_some();
+    let lab_flat=glass_lab&&std::env::args().any(|a|a=="--glass-lab-flat");
+    let lab_optical=if glass_lab&&!lab_flat{
+        match crate::system_glass::apply_lab(){
+            Ok(true)=>{eprintln!("[glass-lab] compositor optical rule validated; real refraction requested");true},
+            Ok(false)=>{eprintln!("[glass-lab] stock Niri: backdrop blur only, no desktop refraction");false},
+            Err(e)=>{eprintln!("[glass-lab] scoped compositor rule unavailable: {e}; using client rim and blur request");false},
+        }
+    }else{false};
     let mut spec=WindowSpec::settings();
     if let Some(n)=notification.as_ref(){spec.initial=n.size();spec.minimum=[1,1];spec.resizable=false;}
     if settings{spec.initial=crate::settings::INITIAL;spec.minimum=crate::settings::MINIMUM;}
@@ -348,7 +356,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
     let top=xdg.as_ref().map(|xdg|xdg.get_toplevel(&qh,()));
     if let Some(top)=top.as_ref(){
         top.set_title(if glass_lab{"hks-shell — Glass Lab"}else if settings{"hks-shell — Settings"}else{"hks-shell — Scene Preview"}.into());
-        top.set_app_id(if glass_lab{"hks-shell-glass-lab"}else if settings{"hks-shell-settings"}else{"hks-shell-scene-preview"}.into());
+        top.set_app_id(if glass_lab{if lab_flat{"hks-shell-glass-lab"}else{"hks-shell-glass-lab-liquid"}}else if settings{"hks-shell-settings"}else{"hks-shell-scene-preview"}.into());
         top.set_min_size(spec.minimum[0] as i32,spec.minimum[1] as i32);
         // Fixed-size xdg-toplevels open floating by default in Niri.
         if glass_lab{top.set_max_size(spec.initial[0] as i32,spec.initial[1] as i32);}
@@ -448,13 +456,16 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                 let [w,h]=state.size;
                 let region=compositor.create_region(&qh,());
                 if glass_lab{
-                    // Only the capsule intercepts pointer input. Explicitly
-                    // request an empty blur region, even if a manager exists.
+                    // Only the capsule intercepts input. Baseline requests
+                    // no blur; Liquid requests actual compositor blur.
                     let radius=h as f32*0.5;
                     let curve=crate::geometry::Curve::for_rect(0.0,radius,w as f32,h as f32);
                     for [x,y,rw,rh] in curve.region_at((w as f32,h as f32),(w as i32,h as i32),(1.0,1.0),radius,[w as f32*0.5,h as f32*0.5]){region.add(x,y,rw,rh);}
                     surface.set_input_region(Some(&region));surface.set_opaque_region(None);
-                    if let Some(e)=effect.as_ref(){let empty=compositor.create_region(&qh,());e.set_blur_region(Some(&empty));empty.destroy();}
+                    if let Some(e)=effect.as_ref(){
+                        if lab_flat{let empty=compositor.create_region(&qh,());e.set_blur_region(Some(&empty));empty.destroy();}
+                        else{e.set_blur_region(Some(&region));}
+                    }
                 }else if settings {
                     // Input follows the entire rounded window, independent
                     // of the sidebar-only background effect.
@@ -482,7 +493,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                 wgpu::CurrentSurfaceTexture::Success(frame)|wgpu::CurrentSurfaceTexture::Suboptimal(frame)=>{
                     let view=frame.texture.create_view(&Default::default());
                     let mut encoder=device.create_command_encoder(&Default::default());
-                    let mut scene=if let Some(n)=state.notification.as_ref(){n.scene(effect.is_some()&&n.wants_blur())}else if let Some(settings)=state.settings.as_ref(){settings.scene(state.size)}else if glass_lab{glass_lab_scene(state.size)}else{preview_scene(state.size)};
+                    let mut scene=if let Some(n)=state.notification.as_ref(){n.scene(effect.is_some()&&n.wants_blur())}else if let Some(settings)=state.settings.as_ref(){settings.scene(state.size)}else if glass_lab{glass_lab_scene(state.size,lab_flat,lab_optical)}else{preview_scene(state.size)};
                     scene.transform.opacity=opacity;
                     renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);
                     queue.submit(Some(encoder.finish()));
@@ -537,10 +548,17 @@ mod preview_tests {
     use super::*;
     #[test]
     fn glass_lab_is_a_single_unblurred_translucent_capsule(){
-        let scene=glass_lab_scene(GLASS_LAB_SIZE);let p=scene.panel.unwrap();
+        let scene=glass_lab_scene(GLASS_LAB_SIZE,true,false);let p=scene.panel.unwrap();
         assert_eq!(p.rect,[0.0,0.0,240.0,96.0]);assert_eq!(p.radius,48.0);
         assert_eq!(p.glass,0.0);assert_eq!(p.shadow_softness,0.0);assert_eq!(p.outline_width,0.0);
         assert!(p.fill[3]>0.0&&p.fill[3]<1.0);assert!(scene.children.is_empty());
+    }
+    #[test]
+    fn liquid_lab_has_no_fake_backdrop_or_wide_tint(){
+        let native=glass_lab_scene(GLASS_LAB_SIZE,false,true).panel.unwrap();
+        let fallback=glass_lab_scene(GLASS_LAB_SIZE,false,false).panel.unwrap();
+        assert!(native.fill[3]<0.05);assert_eq!(native.glass,0.0);assert_eq!(fallback.glass,1.0);
+        assert_eq!(native.outline_width,0.0);assert_eq!(native.shadow_softness,0.0);
     }
     #[test]
     fn native_scale_for_desktop_target() {

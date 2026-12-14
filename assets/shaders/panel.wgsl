@@ -72,7 +72,20 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     var alpha = oa + fa * (1.0 - oa);
     // Glass lighting is analytic, like the launcher's material. It does not
     // sample desktop pixels; the compositor owns the actual backdrop blur.
-    if (u.raster.z > 0.0 && u.style.z < 0.5) {
+    // Glass Lab fallback only (reserved strength 1.0). No synthetic
+    // refraction: a transparent client cannot sample the desktop.
+    if (u.raster.z >= 0.99 && u.style.z < 0.5) {
+        let depth = max(-d / max(u.raster.w,0.001),0.0);
+        let facing = clamp(dot(normal,vec2<f32>(-0.60,-0.80)),-1.0,1.0);
+        let rim_pos = (depth-0.65)/0.70;
+        let rim = exp(-rim_pos*rim_pos);
+        let glint = coverage*rim*(0.012+0.32*pow(max(facing,0.0),2.0)+0.23*pow(max(-facing,0.0),3.0));
+        let shade = coverage*exp(-depth*depth/3.5)*0.035*(1.0-abs(facing));
+        rgb *= 1.0-shade;
+        alpha = shade+alpha*(1.0-shade);
+        rgb = vec3<f32>(glint)+rgb*(1.0-glint);
+        alpha = glint+alpha*(1.0-glint);
+    } else if (u.raster.z > 0.0 && u.style.z < 0.5) {
         let scale = max(u.raster.w, 0.001);
         let depth = max(-d / scale, 0.0);
         let vertical = clamp(p.y / max(u.rect.w * 0.5, 0.001), -1.0, 1.0);

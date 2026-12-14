@@ -39,47 +39,80 @@ fn stage(path:&Path,data:&str,permissions:Option<fs::Permissions>)->io::Result<(
     if result.is_err(){let _=fs::remove_file(path);}
     result
 }
-fn install_main(original:&str,include:&str)->String{
+fn install_main(original:&str,include:&str,managed:&str)->String{
     // Remove only our exact managed directive, not arbitrary includes or comments.
     let mut result=String::new();
     for line in original.split_inclusive('\n'){
-        if line.trim()!=INCLUDE{result.push_str(line);}
+        if line.trim()!=managed{result.push_str(line);}
     }
     if !result.ends_with('\n'){result.push('\n');}
     result.push_str(include);result.push('\n');result
 }
 pub(crate) fn apply(liquid:bool)->Result<bool,String>{
     if std::env::var_os("NIRI_SOCKET").is_none(){return Err("Niri session not detected".into());}
-    apply_to(&main_path()?,liquid)
+    let next=profile(liquid);
+    let enhanced=format!("{next}{}",optical_profile(liquid));
+    apply_profile(&main_path()?,NAME,HEADER,&next,&enhanced)
 }
-fn apply_to(main:&Path,liquid:bool)->Result<bool,String>{
+
+// Separate include, scoped only to the test lens. Never alter global blur.
+const LAB_NAME:&str="hks-shell-glass-lab.kdl";
+const LAB_HEADER:&str="// Managed by hks-shell: Glass Lab only\n";
+fn lab_profile(optics:bool)->String{
+    let optical=if optics{r#"        liquid-glass {
+            refraction-strength 6.0
+            power-factor 3.0
+            refraction-power 1.0
+            physical-refraction 0.0
+            lens-distortion 0.0
+            fringing 0.0
+            glow-weight 0.025
+            glow-bias 0.0
+            edge-lighting 0.14
+            edge-thickness 0.15
+            edge-padding 0.0
+            brightness 1.0
+            contrast 1.0
+            saturation 1.0
+            vibrancy 0.0
+            adaptive-dim 0.0
+            adaptive-boost 0.0
+        }
+"#}else{""};
+    format!("{LAB_HEADER}window-rule {{\n    match app-id=\"^hks-shell-glass-lab-liquid$\"\n    open-floating true\n    focus-ring {{ off; }}\n    border {{ off; }}\n    shadow {{ off; }}\n    geometry-corner-radius 48\n    background-effect {{\n        blur true\n        xray false\n        noise 0.0\n{optical}    }}\n}}\n")
+}
+pub(crate) fn apply_lab()->Result<bool,String>{
+    if std::env::var_os("NIRI_SOCKET").is_none(){return Err("Niri session not detected".into());}
+    apply_profile(&main_path()?,LAB_NAME,LAB_HEADER,&lab_profile(false),&lab_profile(true))
+}
+fn apply_profile(main:&Path,name:&str,header:&str,next:&str,enhanced:&str)->Result<bool,String>{
     let err=|e:io::Error|e.to_string();
     let meta=fs::symlink_metadata(main).map_err(err)?;
     if !meta.file_type().is_file(){return Err("Niri config is not a regular file; set HKS_NIRI_CONFIG to the real config".into());}
     let parent=main.parent().filter(|p|!p.as_os_str().is_empty()).ok_or("Use an absolute Niri config path")?;
     let original=fs::read_to_string(main).map_err(err)?;
-    let target=parent.join(NAME);
+    let target=parent.join(name);
+    let include=format!("include \"{name}\"");
     let old_profile=match fs::symlink_metadata(&target){
         Ok(m) if m.file_type().is_file()=>{
             let s=fs::read_to_string(&target).map_err(err)?;
-            if !s.starts_with(HEADER){return Err("Existing glass profile is not managed by hks-shell".into());}
+            if !s.starts_with(header){return Err("Existing glass profile is not managed by hks-shell".into());}
             Some(s)
         },
         Ok(_)=>return Err("Glass profile is not a regular file".into()),
         Err(e) if e.kind()==io::ErrorKind::NotFound=>None,
         Err(e)=>return Err(e.to_string()),
     };
-    let next=profile(liquid);
-    let next_main=install_main(&original,INCLUDE);
+    let next_main=install_main(&original,&include,&include);
     let suffix=format!("{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
     let tmp_name=format!(".hks-glass-{suffix}.kdl");
     let tmp_profile=parent.join(&tmp_name);
     let tmp_main=parent.join(format!(".hks-niri-{suffix}.kdl"));
-    stage(&tmp_profile,&next,None).map_err(err)?;
+    stage(&tmp_profile,next,None).map_err(err)?;
     let result=(||->Result<bool,String>{
         // Validate the full candidate config, including its original relative
         // includes, before touching the live config or managed profile.
-        let candidate=install_main(&original,&format!("include \"{tmp_name}\""));
+        let candidate=install_main(&original,&format!("include \"{tmp_name}\""),&include);
         stage(&tmp_main,&candidate,Some(meta.permissions())).map_err(err)?;
         let checked=validator(&tmp_main)?;
         if !checked.status.success(){
@@ -89,13 +122,12 @@ fn apply_to(main:&Path,liquid:bool)->Result<bool,String>{
         // Probe the optional compositor extension by validating a complete
         // candidate. A stock Niri rejects the unknown node; in that case
         // retain the already-validated blur-only profile.
-        let enhanced=format!("{next}{}",optical_profile(liquid));
         fs::remove_file(&tmp_profile).map_err(err)?;
-        stage(&tmp_profile,&enhanced,None).map_err(err)?;
+        stage(&tmp_profile,enhanced,None).map_err(err)?;
         let optical=validator(&tmp_main)?.status.success();
         if !optical{
             fs::remove_file(&tmp_profile).map_err(err)?;
-            stage(&tmp_profile,&next,None).map_err(err)?;
+            stage(&tmp_profile,next,None).map_err(err)?;
         }
         if fs::read_to_string(main).map_err(err)?!=original{return Err("Niri config changed externally; retry".into());}
         if fs::read_to_string(&target).ok()!=old_profile{return Err("Glass profile changed externally; retry".into());}
@@ -134,11 +166,19 @@ mod tests{
         assert!(liquid.contains("refraction-strength 3.0"));
         assert!(liquid.contains("hks-shell-settings"));assert!(!liquid.contains("blur true"));
     }
+    #[test]fn lab_profile_is_scoped(){
+        let plain=lab_profile(false);let optical=lab_profile(true);
+        assert!(plain.contains("hks-shell-glass-lab-liquid"));assert!(plain.contains("blur true"));
+        assert!(!plain.contains("liquid-glass {"));assert!(optical.contains("refraction-strength 6.0"));
+        assert!(!optical.contains("passes "));assert!(!optical.contains("offset "));
+        let source=format!("{INCLUDE}\n");let lab_include=format!("include \"{LAB_NAME}\"");
+        assert!(install_main(&source,&lab_include,&lab_include).starts_with(&source));
+    }
     #[test]fn managed_include_is_last_and_idempotent(){
         let src="// keep\nblur {\n    passes 5\n}\ninclude \"other.kdl\"\n";
-        let result=install_main(src,INCLUDE);
+        let result=install_main(src,INCLUDE,INCLUDE);
         assert!(result.starts_with(src));assert!(result.ends_with(&format!("{INCLUDE}\n")));
-        assert_eq!(install_main(&result,INCLUDE),result);
-        assert_eq!(install_main(&format!("{INCLUDE}\n{src}"),INCLUDE),result);
+        assert_eq!(install_main(&result,INCLUDE,INCLUDE),result);
+        assert_eq!(install_main(&format!("{INCLUDE}\n{src}"),INCLUDE,INCLUDE),result);
     }
 }
