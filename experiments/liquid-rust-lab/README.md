@@ -15,3 +15,7 @@ The first experimental build must resolve dependencies online; the root install.
 ## Attribution
 
 [liquid-rust](https://github.com/al1h3n/liquid-rust) by al1h3n, licensed MIT OR Apache-2.0. See the upstream [MIT](https://github.com/al1h3n/liquid-rust/blob/e5558cea5c52d5c73ab4a3e01056868ab4a0d1f4/LICENSE-MIT) and [Apache-2.0](https://github.com/al1h3n/liquid-rust/blob/e5558cea5c52d5c73ab4a3e01056868ab4a0d1f4/LICENSE-APACHE) license files. This is a dependency, not a source/history import. Retain the applicable upstream license notices in any distributed binary package containing it.
+
+## Refraction tuning
+
+The lens starts at strength 3 (refraction 1.0, bevel depth 44 points), using upstream Clear with frost=0. Keys 1, 2 and 3 select 0.7/30, 0.85/36 and 1.0/44 respectively. Space compares with identity. The footer identifies the upstream renderer and active strength. No custom displacement shader is substituted. The effect remains local to the test window.

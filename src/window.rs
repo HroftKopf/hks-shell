@@ -38,6 +38,8 @@ struct Preview {
     lab_pos:[f32;2],
     lab_drag:Option<[f32;2]>,
     lab_bypass:bool,
+    #[cfg(hks_liquid_rust_lab)]
+    lab_refraction:u8,
     move_seat:Option<wl_seat::WlSeat>,
     move_top:Option<xdg_toplevel::XdgToplevel>,
     settings:Option<crate::settings::Settings>,
@@ -207,6 +209,8 @@ impl Dispatch<wl_keyboard::WlKeyboard,()> for Preview{
                 }else if key==1{s.closed=true;}
                 else if s.lab_scene&&key==57{s.lab_bypass=!s.lab_bypass;s.dirty=true;}
                 else if s.lab_scene{
+                    #[cfg(hks_liquid_rust_lab)]
+                    if (2..=4).contains(&key){s.lab_refraction=(key-1) as u8;s.lab_bypass=false;s.dirty=true;return;}
                     let delta=match key{105=>[-12.0,0.0],106=>[12.0,0.0],103=>[0.0,-12.0],108=>[0.0,12.0],_=>[0.0,0.0]};
                     if delta!=[0.0,0.0]{s.lab_pos=clamp_lab_pos(s.size,[s.lab_pos[0]+delta[0],s.lab_pos[1]+delta[1]]);s.dirty=true;}
                 }
@@ -458,7 +462,10 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
     let cursor_manager:Option<WpCursorShapeManagerV1>=if settings||banner||glass_lab{globals.bind(&qh,1..=1,()).ok()}else{None};
     let _seat:Option<wl_seat::WlSeat>=if settings||banner||glass_lab{globals.bind(&qh,1..=8,()).ok()}else{None};
     let mut state=Preview{size:spec.initial,pending:spec.initial,scale:1.0,configured:false,dirty:false,closed:false,blur_supported:false,spec,
-        glass_lab,lab_scene,lab_pos:[310.0,145.0],lab_drag:None,lab_bypass:false,move_seat:if glass_lab{_seat.clone()}else{None},move_top:if glass_lab{top.clone()}else{None},
+        glass_lab,lab_scene,lab_pos:[310.0,145.0],lab_drag:None,lab_bypass:false,
+        #[cfg(hks_liquid_rust_lab)]
+        lab_refraction:3,
+        move_seat:if glass_lab{_seat.clone()}else{None},move_top:if glass_lab{top.clone()}else{None},
         settings:settings.then(||if std::env::args().any(|a|a=="--notification-center"){crate::settings::Settings::notification_center()}else{crate::settings::Settings::default()}),notification,layer,surface:surface.clone(),pointer:None,keyboard:None,cursor_manager,cursor:None,pointer_position:None,pointer_serial:0,keymap:None,monitors:Default::default(),entered_outputs:Vec::new()};
     for g in globals.contents().clone_list(){if g.interface=="wl_output"{state.bind_monitor(globals.registry(),g.name,g.version,&qh);}}
     if let Some(layer)=state.layer.as_ref(){layer.commit();}else{surface.commit();}
@@ -498,7 +505,7 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
     #[cfg(hks_liquid_rust_lab)]
     let mut liquid_lab=lab_scene.then(||crate::liquid_lab::LiquidLab::new(&device,format));
     #[cfg(hks_liquid_rust_lab)]
-    if lab_scene{eprintln!("[glass-lab] using liquid-rust 0.2.6, Clear material, frost=0; original hks-shell shader bypassed");}
+    if lab_scene{eprintln!("[glass-lab] liquid-rust 0.2.6; strong refraction=1.0 depth=44 frost=0. Keys 1/2/3: strength; Space: bypass");}
     let mut effect=None;
     let mut blur_size=None;
     let mut banner_regions:Option<(Vec<[i32;4]>,Vec<[i32;4]>)>=None;
@@ -601,7 +608,14 @@ fn run_window(settings:bool,notification:Option<crate::notifications::View>,glas
                     if let Some(lab)=liquid_lab.as_mut(){
                         // Same existing grid and input handling; replace only the lens.
                         scene.children.pop();
-                        lab.encode(&device,&queue,&mut encoder,&view,&mut renderer,&scene,context,state.lab_pos,state.lab_bypass);
+                        // Replace the footer so the active renderer and settings
+                        // are unmistakable, including in screenshots.
+                        scene.children.pop();
+                        let [w,h]=state.size.map(|n|n as f32);
+                        let status=if state.lab_bypass{"liquid-rust | OFF | 1/2/3: strength | Space: compare".to_string()}
+                            else{format!("liquid-rust | Refraction {}/3 | Blur 0 | 1/2/3: strength",state.lab_refraction)};
+                        scene.children.push(lab_text([26.0,h-38.0,w-52.0,24.0],&status,15.0,[230,235,245,255]));
+                        lab.encode(&device,&queue,&mut encoder,&view,&mut renderer,&scene,context,state.lab_pos,state.lab_bypass,state.lab_refraction);
                     }else{renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);}
                     #[cfg(not(hks_liquid_rust_lab))]
                     renderer.encode(&device,&queue,&mut encoder,&view,&scene,context);
