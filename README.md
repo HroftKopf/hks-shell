@@ -151,8 +151,7 @@ The longest recorded submission interval was 32.482 ms; physical presentation
 timing and compatibility across compositors have not been independently verified.
 Fixed canvas is enabled by default when client-defined blur is supported.
 Frame callbacks and GPU prewarming remain opt-in. The latest surface-lifecycle
-fix passed a local stress test of roughly 100 rapid open/close actions; the
-full automated test suite and cross-compositor validation remain outstanding.
+fix passed a local stress test of roughly 100 rapid open/close actions.
 
 See [scene architecture and performance notes](docs/scene-architecture.md)
 for implementation details, diagnostics and known limitations.
@@ -170,14 +169,27 @@ references from your compositor configuration, stop the daemon and run
 
 ## Development
 
+Run the headless checks with stable Rust, rustfmt, Clippy and the
+[build dependencies](INSTALL.md). The Python bridge tests require Python 3.11+
+with PyGObject. The IPC tests need permission to create local Unix sockets.
+
 ```bash
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets
+cargo clippy --locked --all-targets --features launcher-only
 cargo test --locked
-cargo build --release --locked
+cargo test --locked --features launcher-only
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-On NixOS, run these commands inside the included `nix-shell`.
+The integration tests launch each binary with `--edition`. The launcher build
+also checks that shell-only commands exit with code 2 before opening Wayland.
+
+To try the scene preview, build the full edition. On NixOS, use the included
+`nix-shell` for the Rust build.
 
 ```bash
+cargo build --release --locked
 ./target/release/hks-shell --scene-preview
 ```
 
@@ -186,8 +198,8 @@ The scene preview is experimental. It requires a working Wayland session and GPU
 ## Project status
 
 The launcher is actively developed and tested on Arch Linux with Niri.
-Cross-compositor compatibility and full automated test-suite verification
-remain follow-up work.
+Visual behavior and cross-compositor compatibility still require a live
+Wayland session.
 
 ## License
 
