@@ -44,7 +44,23 @@ fn gpu_prewarm_enabled()->bool {
     gpu_persistence_enabled() && std::env::var("HKS_GPU_PREWARM").as_deref()!=Ok("0")
 }
 
+pub(crate) const fn full_shell_enabled() -> bool {
+    !cfg!(feature = "launcher-only")
+}
+
 fn main() {
+    if std::env::args().any(|arg| arg == "--edition") {
+        println!("{}", if full_shell_enabled() { "full" } else { "launcher" });
+        return;
+    }
+    // Guard entry points before opening Wayland or modifying system settings.
+    if !full_shell_enabled() && std::env::args().any(|arg| matches!(arg.as_str(),
+        "--settings" | "--notification-center" | "--notification-view" |
+        "--glass-lab" | "--glass-lab-flat" | "--glass-lab-scene" | "--scene-preview"))
+    {
+        eprintln!("hks-shell: this component requires the Full Shell edition");
+        std::process::exit(2);
+    }
     if std::env::args().any(|arg| arg == "--glass-lab" || arg == "--glass-lab-flat" || arg == "--glass-lab-scene") {window::run_glass_lab();return;}
     if std::env::args().any(|arg| arg == "--notification-view") {window::run_notifications();return;}
     if std::env::args().any(|arg| arg == "--settings" || arg == "--notification-center") {
@@ -131,7 +147,11 @@ fn main() {
         .expect("initial Wayland roundtrip failed");
 
     // The launcher owns the lifetime of the notification D-Bus bridge.
-    let mut notification_bridge=notifications::start_bridge();
+    let mut notification_bridge = if full_shell_enabled() {
+        notifications::start_bridge()
+    } else {
+        None
+    };
 
     // Only the autostart daemon prewarms. A direct hotkey launch would simply
     // move the cold cost earlier on the same critical path.

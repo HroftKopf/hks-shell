@@ -42,8 +42,34 @@ on every distribution. The reported development environment is Arch Linux.
 ```bash
 git clone https://github.com/HroftKopf/hks-shell.git
 cd hks-shell
-bash install.sh
+bash install.sh --launcher
+# Or:
+bash install.sh --full
 ```
+
+| Component | Launcher | Full Shell |
+| --- | --- | --- |
+| App/file search, calculator, clipboard, launcher animations | Yes | Yes |
+| Launcher configuration via TOML | Yes | Yes |
+| Native settings / notification center | No | Yes |
+| Notification D-Bus service and banners | No | Yes |
+| Existing display, wallpaper, sound and appearance integrations | No UI | Yes |
+| Installs or replaces Niri | No | No |
+
+The launcher edition is built with Cargo's `launcher-only` feature, removes
+the built-in Settings search provider, refuses shell-only entry points and
+does not start the notification bridge. Shared Rust dependencies are retained;
+this is a functional separation, not a promise of a smaller binary.
+The full edition retains existing behavior. Its notification runtime needs
+Python 3 and PyGObject to be available.
+Use `hks-shell --edition` to identify the installed executable without
+starting a Wayland session. Both editions share the same config and history.
+Without flags, the installer preserves the selected edition using
+`$XDG_DATA_HOME/hks-shell/install-profile` (defaults to full on first install
+or migration from the old installer). The launcher fragment has only scoped
+layer rules, no global blur block. The full fragment retains its existing rules.
+Changing editions requires restarting the old daemon. Previously added user
+compositor rules, system settings and includes are not reverted automatically.
 
 Run as your regular user. The installer does not invoke sudo or change
 compositor configuration. It installs the executable or NixOS wrapper to
@@ -72,7 +98,7 @@ Inside your existing `binds` block:
 Mod+R { spawn "/home/USER/.local/bin/hks-shell"; }
 ```
 
-Review the included fragment before adding it. In particular, its global
+Review the included fragment before adding it. In Full Shell edition, its global
 `blur` block affects other windows. If your configuration already defines
 global blur, merge the relevant settings rather than defining it twice.
 Remove conflicting forced blur/shadow rules for the

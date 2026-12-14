@@ -4,7 +4,34 @@ repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 bin="$HOME/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}/hks-shell"
 config="${XDG_CONFIG_HOME:-$HOME/.config}/hks-shell"
+usage() {
+    printf '%s\n' 'Usage: bash install.sh [--launcher | --full]' \
+        '  --launcher  Standalone launcher; no notification service or system settings UI.' \
+        '  --full      Launcher and all currently available shell components.' \
+        '  No flag     Keep the installed edition, or use full for a new installation.'
+}
+if (( $# > 1 )); then usage >&2; exit 2; fi
+case "${1:-}" in
+    --help|-h) usage; exit 0 ;;
+    --launcher) profile=launcher ;;
+    --full) profile=full ;;
+    '') 
+        profile=full
+        if [[ -f "$data/install-profile" ]]; then
+            read -r profile < "$data/install-profile"
+            case "$profile" in launcher|full) ;; *) echo 'Invalid installed edition; choose --launcher or --full.' >&2; exit 2 ;; esac
+        fi
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
 [[ $EUID != 0 ]] || { echo 'Run as your regular user, not root.' >&2; exit 1; }
+build_args=(--release --locked)
+build_cmd='cargo build --release --locked'
+if [[ $profile == launcher ]]; then
+    build_args+=(--features launcher-only)
+    build_cmd+=' --features launcher-only'
+fi
+printf 'Installing hks-shell edition: %s\n' "$profile"
 id=unknown
 family=
 if [[ -r /etc/os-release ]]; then
@@ -22,7 +49,7 @@ esac
 cd "$repo"
 if [[ $platform == nix ]]; then
     command -v nix-shell >/dev/null || { echo 'nix-shell is required on NixOS.' >&2; exit 1; }
-    nix-shell "$repo/shell.nix" --run 'cargo build --release --locked'
+    nix-shell "$repo/shell.nix" --run "$build_cmd"
 else
     missing=0
     for tool in cargo rustc cc pkg-config; do
@@ -49,7 +76,7 @@ else
         echo 'A current Rust toolchain may be needed via https://rustup.rs/.'
         exit 1
     fi
-    cargo build --release --locked
+    cargo build "${build_args[@]}"
 fi
 mkdir -p "$bin" "$data" "$config"
 # Copy to a temporary file before renaming: replacing a running executable is safe.
@@ -68,15 +95,25 @@ if [[ $platform == nix ]]; then
 else
     put 755 target/release/hks-shell "$bin/hks-shell"
 fi
-put 644 config/niri/hks-shell.kdl "$data/niri.kdl"
-put 644 scripts/notification-bridge.py "$data/notification-bridge.py"
-if ! python3 -c 'from gi.repository import Gio, GLib' >/dev/null 2>&1; then
-    echo 'Optional notification runtime missing: install python-gobject (Arch), python3-gi (Debian), or python3-gobject (Fedora).'
+if [[ $profile == launcher ]]; then
+    put 644 config/niri/launcher.kdl "$data/niri.kdl"
+    # Remove only the previously installed helper, not user state/history.
+    rm -f -- "$data/notification-bridge.py"
+else
+    put 644 config/niri/hks-shell.kdl "$data/niri.kdl"
+    put 644 scripts/notification-bridge.py "$data/notification-bridge.py"
+    if ! python3 -c 'from gi.repository import Gio, GLib' >/dev/null 2>&1; then
+        echo 'Optional notification runtime missing: install python-gobject (Arch), python3-gi (Debian), or python3-gobject (Fedora).'
+    fi
 fi
+profile_tmp=$(mktemp "$data/install-profile.XXXXXX")
+printf '%s\n' "$profile" > "$profile_tmp"
+chmod 644 "$profile_tmp"
+mv -fT -- "$profile_tmp" "$data/install-profile"
 if [[ ! -e "$config/config.toml" && ! -L "$config/config.toml" ]]; then
     (set -o noclobber; cat config/default.toml > "$config/config.toml")
 fi
-printf 'Installed: %s/hks-shell\n' "$bin"
+printf 'Installed: %s/hks-shell (%s edition)\n' "$bin" "$profile"
 case ":$PATH:" in
     *":$bin:"*) ;;
     *) printf 'Add to your login environment: export PATH="$HOME/.local/bin:$PATH"\n' ;;
@@ -84,4 +121,6 @@ esac
 printf 'Start: %s/hks-shell --daemon\n' "$bin"
 printf 'Niri visual fragment: %s/niri.kdl\n' "$data"
 echo 'Compositor configuration was not modified. See INSTALL.md.'
+echo 'Switch editions by rerunning install.sh --launcher or --full, then restart the old daemon.'
+echo 'The installer never installs or replaces your compositor.'
 echo 'After an update, stop the old daemon and restart the installed binary with --daemon (GPU prewarm is enabled by default).'

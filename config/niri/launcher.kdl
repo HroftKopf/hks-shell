@@ -1,0 +1,26 @@
+// Launcher Edition: scoped rules only; leave global compositor appearance unchanged.
+layer-rule {
+    match namespace="^hks-shell-continuous$"
+    // Client draws its own contour-matched shadow in a transparent margin.
+    // Do not add a circular compositor shadow or forced blur here.
+    shadow { off; }
+    background-effect {
+        xray false
+    }
+}
+
+layer-rule {
+    match namespace="^hks-shell$"
+    geometry-corner-radius 25
+    shadow {
+        on
+        softness 34
+        spread 1
+        offset x=0 y=9
+        color "#00000066"
+    }
+    background-effect {
+        blur true
+        xray false
+    }
+}

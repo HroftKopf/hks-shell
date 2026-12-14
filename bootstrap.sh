@@ -11,4 +11,4 @@ if [[ -d "$dest/.git" ]]; then
 else
     git clone -- "$url" "$dest"
 fi
-exec bash "$dest/install.sh"
+exec bash "$dest/install.sh" "$@"

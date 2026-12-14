@@ -271,12 +271,14 @@ pub struct Search {
 
 impl Search {
     pub fn new() -> Self {
+        let mut providers: Vec<Box<dyn SearchProvider>> = Vec::new();
+        if crate::full_shell_enabled() {
+            providers.push(Box::new(settings::SettingsProvider::new()));
+        }
+        providers.push(Box::new(DesktopAppProvider::load()));
+        providers.push(Box::new(FileProvider::new()));
         Self {
-            providers: vec![
-                Box::new(settings::SettingsProvider::new()),
-                Box::new(DesktopAppProvider::load()),
-                Box::new(FileProvider::new()),
-            ],
+            providers,
             usage: usage::UsageStore::load(),
         }
     }

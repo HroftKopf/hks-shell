@@ -64,8 +64,18 @@ Install the platform-specific prerequisites in [INSTALL.md](INSTALL.md), then:
 ```bash
 git clone https://github.com/HroftKopf/hks-shell.git
 cd hks-shell
-bash install.sh
+bash install.sh --launcher
+# Or install the complete shell:
+bash install.sh --full
 ```
+
+Choose one edition: **Launcher** keeps search, calculator, clipboard and launcher
+appearance via TOML, without starting a notification service or exposing the
+native system settings window. **Full Shell** includes the launcher plus the
+currently implemented settings, notifications and their system integrations.
+Both use the same source and executable name. Reinstall with the other flag
+to switch; without a flag, updates keep the selected edition (new installs
+default to Full for backward compatibility). The compositor is not replaced.
 
 The installer builds from the checked-in Cargo lockfile, installs into
 `~/.local/bin`, preserves existing configuration and never edits compositor
@@ -83,7 +93,7 @@ Run `~/.local/bin/hks-shell` again to toggle the launcher. Bind this command
 to a compositor shortcut (for example Mod+R). If the daemon is not already
 running, a bare invocation starts it and opens the launcher.
 
-Search for **Settings** (or `hks-shell settings`, `preferences`, `настройки`)
+In Full Shell edition, search for **Settings** (or `hks-shell settings`, `preferences`, `настройки`)
 in All or Apps mode and press Enter to open the native settings window.
 It can also be started with `~/.local/bin/hks-shell --settings`.
 Close it using the compositor's usual close-window shortcut.
