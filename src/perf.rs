@@ -29,8 +29,9 @@ pub enum Stage {
     SlowConfig,
     SlowUsage,
     SlowClipboard,
+    FirstPresent,
 }
-const STAGES: [Stage; 22] = [
+const STAGES: [Stage; 23] = [
     Stage::Configure,
     Stage::Resize,
     Stage::Refresh,
@@ -53,12 +54,35 @@ const STAGES: [Stage; 22] = [
     Stage::SlowConfig,
     Stage::SlowUsage,
     Stage::SlowClipboard,
+    Stage::FirstPresent,
 ];
 struct Samples {
-    values: [Vec<f64>; 22],
+    values: [Vec<f64>; STAGES.len()],
     last: Instant,
 }
 thread_local! {static SAMPLES:RefCell<Samples>=RefCell::new(Samples{values:std::array::from_fn(|_|Vec::new()),last:Instant::now()});}
+/// Only the isolated process started by scripts/profile_launcher.py opts in.
+pub fn scripted() -> bool {
+    static SCRIPTED: OnceLock<bool> = OnceLock::new();
+    *SCRIPTED.get_or_init(|| std::env::var("HKS_PROFILE_SESSION").as_deref() == Ok("1"))
+}
+
+pub fn opening_started() -> Option<Instant> {
+    enabled().then(Instant::now)
+}
+
+/// Start at show(), stop on the first successful queue.present(). Failed
+/// acquisitions leave the timer armed. No sample if the surface goes away.
+pub fn presented(start: &mut Option<Instant>, now: Instant) {
+    if let Some(start) = start.take() {
+        record(
+            Stage::FirstPresent,
+            now.saturating_duration_since(start),
+            now,
+        );
+    }
+}
+
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("HKS_PROFILE").is_some())
@@ -130,6 +154,11 @@ fn report_samples(s: &mut Samples) {
         if v.is_empty() {
             continue;
         }
+        // Preserve the actual distribution across openings, rather than
+        // averaging per-opening percentiles. Flush only in an idle report.
+        if scripted() {
+            eprintln!("[profile] samples {stage:?} {v:?}");
+        }
         v.sort_by(f64::total_cmp);
         let n = v.len();
         let avg = v.iter().sum::<f64>() / n as f64;
@@ -173,6 +202,9 @@ fn gpu_report(s: &mut GpuSamples) {
         if v.is_empty() {
             continue;
         }
+        if scripted() {
+            eprintln!("[profile] samples Gpu{name} {v:?}");
+        }
         v.sort_by(f64::total_cmp);
         let n = v.len();
         let avg = v.iter().sum::<f64>() / n as f64;
@@ -207,20 +239,39 @@ pub fn frame_interval(stage: Stage, last: &mut Option<Instant>, now: Instant, an
     if let Some(previous) = last.replace(now) {
         let dt = now.saturating_duration_since(previous);
         let stage = interval_stage(stage, dt);
-        SAMPLES.with(|s| {
-            let mut s = s.borrow_mut();
-            let v = &mut s.values[stage as usize];
-            if v.len() < LIMIT {
-                v.push(dt.as_secs_f64() * 1000.0);
-            }
-            s.last = now;
-        });
+        record(stage, dt, now);
     }
+}
+
+fn record(stage: Stage, dt: Duration, now: Instant) {
+    SAMPLES.with(|s| {
+        let mut s = s.borrow_mut();
+        let v = &mut s.values[stage as usize];
+        if v.len() < LIMIT {
+            v.push(dt.as_secs_f64() * 1000.0);
+        }
+        s.last = now;
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_present_is_recorded_once_per_opening() {
+        let start = Instant::now();
+        let mut timer = Some(start);
+        presented(&mut timer, start + Duration::from_millis(8));
+        presented(&mut timer, start + Duration::from_millis(14));
+        assert!(timer.is_none());
+        SAMPLES.with(|s| {
+            let mut s = s.borrow_mut();
+            let samples = &mut s.values[Stage::FirstPresent as usize];
+            assert_eq!(samples.as_slice(), &[8.0]);
+            samples.clear();
+        });
+    }
+
     #[test]
     fn long_intervals_are_retained_separately() {
         for (normal, gap) in [

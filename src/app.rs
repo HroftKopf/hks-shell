@@ -227,6 +227,7 @@ struct Ui {
     frame_callback: Option<wayland_client::protocol::wl_callback::WlCallback>,
     frame_gate: crate::frame::FrameGate,
     frame_pacing: bool,
+    first_present_start: Option<Instant>,
     last_anim_present: Option<Instant>,
     last_anim_callback: Option<Instant>,
     layer_surface: LayerSurface,
@@ -630,9 +631,10 @@ impl App {
         if self.window_phase != WindowPhase::Hidden || self.ui.is_some() {
             return;
         }
+        let first_present_start = crate::perf::opening_started();
         let sound = self.reload_config_now().sound;
         self.window_phase = WindowPhase::Opening;
-        if sound.interface_sounds {
+        if sound.interface_sounds && !crate::perf::scripted() {
             crate::audio::play(&sound);
         }
         self.dirty = false;
@@ -734,7 +736,15 @@ impl App {
 
         layer_surface.set_size(on_w as u32, on_h as u32);
         layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        if crate::perf::scripted() {
+            // The benchmark overlays the desktop without capturing input.
+            layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
+            let empty = self.compositor.create_region(queue_handle, ());
+            layer_surface.wl_surface().set_input_region(Some(&empty));
+            empty.destroy();
+        } else {
+            layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        }
         let left = ((self.output_width - on_w) / 2).max(0);
         // Fixed top edge at `vertical_anchor` of the screen; the panel grows down.
         let top = ((self.output_height as f32) * self.vertical_anchor) as i32;
@@ -755,6 +765,7 @@ impl App {
             frame_callback: None,
             frame_gate: Default::default(),
             frame_pacing: std::env::var_os("HKS_FRAME_CALLBACKS").is_some(),
+            first_present_start,
             last_anim_present: None,
             last_anim_callback: None,
             layer_surface,
@@ -821,6 +832,9 @@ impl App {
         self.render_rows.clear();
         self.window_phase = WindowPhase::Hidden;
         self.icon_cache.borrow().report_memory("hidden");
+        if crate::perf::scripted() {
+            eprintln!("[profile] hidden");
+        }
     }
 
     /// A failed presentation surface is never parked for reuse. The daemon
@@ -2542,9 +2556,11 @@ impl App {
                         // shadow and unused fixed canvas outside the material.
                         effect.set_blur_region(Some(&region));
                         // Shadow margin is transparent to pointer input.
-                        ui.layer_surface
-                            .wl_surface()
-                            .set_input_region(Some(&region));
+                        if !crate::perf::scripted() {
+                            ui.layer_surface
+                                .wl_surface()
+                                .set_input_region(Some(&region));
+                        }
                         // Commit with the next wgpu Wayland buffer, not separately.
                         region.destroy();
                         ui.blur_rects = rects;
@@ -2564,6 +2580,7 @@ impl App {
                 }
                 crate::renderer::RenderOutcome::Presented => {
                     let now = Instant::now();
+                    crate::perf::presented(&mut ui.first_present_start, now);
                     crate::perf::frame_interval(
                         crate::perf::Stage::PresentInterval,
                         &mut ui.last_anim_present,
@@ -2578,6 +2595,13 @@ impl App {
                     }
                     if self.window_phase == WindowPhase::Opening && !self.intro_active {
                         self.window_phase = WindowPhase::Visible;
+                        if crate::perf::scripted() {
+                            drop(_frame);
+                            eprintln!(
+                                "[profile] visible scale={}",
+                                self.preferred_scale.unwrap_or(1.0)
+                            );
+                        }
                     }
                 }
                 crate::renderer::RenderOutcome::SurfaceInvalid => {

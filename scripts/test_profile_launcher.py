@@ -1,0 +1,87 @@
+import io
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import profile_launcher as profile
+
+
+class ProfileTests(unittest.TestCase):
+    def test_isolated_runtime_keeps_original_display(self):
+        env = {"WAYLAND_DISPLAY": "wayland-7", "XDG_RUNTIME_DIR": "/run/user/1000",
+               "WAYLAND_SOCKET": "5", "HKS_PERSIST_GPU": "0"}
+        for display in ("wayland-7", "/run/user/1000/wayland-7"):
+            env["WAYLAND_DISPLAY"] = display
+            with patch.dict(os.environ, env, clear=True), patch.object(Path, "is_socket", return_value=True):
+                child = profile.profile_env(profile.display_path(os.environ), Path("/tmp/private"))
+                self.assertEqual(os.environ["XDG_RUNTIME_DIR"], "/run/user/1000")
+            self.assertEqual(child["WAYLAND_DISPLAY"], "/run/user/1000/wayland-7")
+            self.assertEqual(child["XDG_RUNTIME_DIR"], "/tmp/private")
+            self.assertNotIn("WAYLAND_SOCKET", child)
+            self.assertEqual(child["HKS_PROFILE_SESSION"], "1")
+            self.assertEqual(child["HKS_PERSIST_GPU"], "0")
+
+    def test_missing_display_fails_before_build(self):
+        with self.assertRaises(RuntimeError):
+            profile.display_path({})
+
+    def test_tick_count_handles_spaces_and_parentheses(self):
+        self.assertEqual(profile.cpu_ticks(
+            "501 (launcher ) worker) S 4 5 6 7 8 9 10 11 12 13 60 15 16 17"
+        ), 75)
+
+    def test_memory_snapshot_and_unavailable_gpu(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(profile, "vram", return_value=None):
+            proc = Path(folder)
+            (proc / "fd").mkdir()
+            (proc / "smaps_rollup").write_text("map\nRss: 4096 kB\nPss: 1536 kB\nSwapPss: 21 kB\n")
+            row = profile.memory(proc, "hidden", 77)
+            self.assertEqual(row["pss_mib"], 1.5)
+            self.assertEqual(row["rss_mib"], 4)
+            self.assertIsNone(row["gpu_mib"])
+
+    def test_nvidia_graphics_records_are_pid_scoped(self):
+        xml = """<nvidia_smi_log><gpu><processes>
+        <process_info><pid>71</pid><type>G</type><used_memory>16 MiB</used_memory></process_info>
+        <process_info><pid>7</pid><type>C</type><used_memory>80 MiB</used_memory></process_info>
+        </processes></gpu><gpu><processes>
+        <process_info><pid>71</pid><type>G</type><used_memory>4 MiB</used_memory></process_info>
+        </processes></gpu></nvidia_smi_log>"""
+        self.assertEqual(profile.nvidia_mib(xml, 71), 20)
+        self.assertIsNone(profile.nvidia_mib(xml, 17))
+        self.assertIsNone(profile.nvidia_mib(xml.replace("16 MiB", "N/A"), 71))
+
+    def test_all_samples_are_pooled_even_if_index_is_late(self):
+        events = profile.Events(io.StringIO(
+            "[profile] ready\n[memory] file-index files=0 dirs=1\n"
+            "[profile] visible scale=1.2\n[profile] samples Frame [5.0, 7.0]\n"
+            "[profile] samples Frame [150.0]\n[profile] samples FirstPresent [18.0]\n"
+            "[profile] samples GpuEffectTotal [0.42]\n[memory] hidden icons png_bytes=1234\n"
+            "[profile] hidden\n"
+        ))
+        for phase in ["ready", "visible", "hidden"]:
+            events.wait(phase)
+        self.assertEqual(events.scales, {1.2})
+        self.assertEqual(events.index, {"files": 0, "dirs": 1})
+        self.assertEqual(events.icons, {"png_bytes": 1234})
+        self.assertEqual(events.samples["GpuEffectTotal"], [0.42])
+        self.assertEqual(profile.distribution(events.samples["Frame"]),
+                         dict(n=3, median=7, p95=150, p99=150, max=150))
+
+    def test_abort_on_early_exit_or_out_of_order_event(self):
+        for log in ["[profile] ready\n", "[profile] hidden\n", "failed\n"]:
+            with self.assertRaises(RuntimeError):
+                profile.Events(io.StringIO(log)).wait("visible")
+
+    def test_failure_terminates_only_the_profile_child(self):
+        with patch.object(profile.subprocess, "check_output", return_value="full"), \
+                patch.object(profile.subprocess, "Popen") as popen, \
+                patch.object(profile, "measure", side_effect=RuntimeError("test")):
+            with self.assertRaisesRegex(RuntimeError, "test"):
+                profile.run(Path("/sample"), Path("/run/user/123/wayland-0"), 1, 1)
+            child = popen.return_value.__enter__.return_value
+            child.terminate.assert_called_once()
+            child.wait.assert_called_once_with(timeout=5)
+            self.assertFalse(Path(popen.call_args.kwargs["env"]["XDG_RUNTIME_DIR"]).exists())

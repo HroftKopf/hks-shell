@@ -1,0 +1,303 @@
+"""Profile one isolated hks-shell daemon on a Linux Wayland desktop."""
+
+import argparse
+import collections
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import re
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build(launcher_only):
+    cmd = ["cargo", "build", "--release", "--locked", "--bin", "hks-shell",
+           "--message-format=json-render-diagnostics"]
+    if launcher_only:
+        cmd.extend(["--features", "launcher-only"])
+    output = subprocess.check_output(cmd, cwd=ROOT, text=True)
+    for line in output.splitlines():
+        item = json.loads(line)
+        if item.get("executable") and item["target"]["name"] == "hks-shell":
+            return Path(item["executable"])
+    raise RuntimeError("Cargo did not report a launcher binary")
+
+
+def display_path(env):
+    display = Path(env.get("WAYLAND_DISPLAY", "wayland-0"))
+    if not display.is_absolute():
+        runtime = env.get("XDG_RUNTIME_DIR", "")
+        if not Path(runtime).is_absolute():
+            raise RuntimeError("Run from the target Wayland session (missing XDG_RUNTIME_DIR)")
+        display = Path(runtime) / display
+    if not display.is_socket():
+        raise RuntimeError("Wayland display not found. Run from a terminal inside the desktop.")
+    return display
+
+
+def profile_env(display, runtime):
+    # Resolve the original display before isolating the daemon socket.
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY=str(display),
+               HKS_PROFILE_SESSION="1", HKS_PROFILE="1", HKS_GPU_PROFILE="1",
+               HKS_MEMORY_PROFILE="1")
+    env.pop("WAYLAND_SOCKET", None)
+    return env
+
+
+def cpu_ticks(stat):
+    # comm is parenthesized and can contain whitespace and closing parentheses.
+    fields = stat.rsplit(")", 1)[1].split()
+    return int(fields[11]) + int(fields[12])
+
+
+def idle_cpu(proc, seconds):
+    stat = proc / "stat"
+    hz = os.sysconf("SC_CLK_TCK")
+    ticks = cpu_ticks(stat.read_text())
+    start = time.monotonic()
+    time.sleep(seconds)
+    used = cpu_ticks(stat.read_text()) - ticks
+    elapsed = time.monotonic() - start
+    step = 100 / (hz * elapsed)
+    return {"seconds": round(elapsed, 3), "cpu_percent": round(used * step, 4),
+            "tick_percent": round(step, 4)}
+
+
+def nvidia_mib(xml, pid):
+    # The compute-only query misses Vulkan graphics clients. Count only this PID.
+    values = []
+    for process in ET.fromstring(xml).iter("process_info"):
+        if process.findtext("pid", "").strip() == str(pid):
+            value = re.fullmatch(r"([0-9]+)\s*MiB", process.findtext("used_memory", "").strip())
+            if not value:
+                return None
+            values.append(int(value[1]))
+    return sum(values) if values else None
+
+
+def vram(pid):
+    try:
+        data = subprocess.check_output(["nvidia-smi", "-q", "-x"], timeout=4,
+                                       stderr=subprocess.DEVNULL)
+        return nvidia_mib(data, pid)
+    except (OSError, subprocess.SubprocessError, ET.ParseError):
+        return None
+
+
+def memory(proc, phase, cycle):
+    lines = (proc / "smaps_rollup").read_text().splitlines()
+    kb = {line.split(":")[0]: int(line.split()[1]) for line in lines if line.endswith(" kB")}
+    return {"phase": phase, "cycle": cycle, "pss_mib": round(kb["Pss"] / 1024, 3),
+            "rss_mib": round(kb["Rss"] / 1024, 3),
+            "fds": len(list((proc / "fd").iterdir())), "gpu_mib": vram(proc.name)}
+
+
+def distribution(values):
+    ordered = sorted(values)
+    n = len(ordered)
+    return {"n": n, "median": round(statistics.median(ordered), 4),
+            "p95": round(ordered[math.ceil(0.95 * n) - 1], 4),
+            "p99": round(ordered[math.ceil(0.99 * n) - 1], 4),
+            "max": round(ordered[-1], 4)}
+
+
+class Events:
+    """Drain stderr continuously. Retain numeric metrics, never the full log."""
+
+    def __init__(self, stream):
+        self.lines = queue.Queue()
+        self.samples = collections.defaultdict(list)
+        self.index = {}
+        self.icons = {}
+        self.scales = set()
+        self.reused = 0
+        self.ready = False
+        self.tail = collections.deque(maxlen=6)
+        threading.Thread(target=self.read, args=(stream,), daemon=True).start()
+
+    def read(self, stream):
+        for line in stream:
+            self.lines.put(line.strip())
+        self.lines.put(None)
+
+    def parse(self, line):
+        if line.startswith("[profile] samples "):
+            _, _, stage, raw = line.split(" ", 3)
+            self.samples[stage].extend(json.loads(raw))
+        elif line.startswith("[memory] file-index "):
+            self.index = counters(line)
+        elif line.startswith("[memory] hidden icons "):
+            self.icons = counters(line)
+        elif line.startswith("[gpu-lifetime] reused renderer"):
+            self.reused += 1
+        elif line == "[profile] ready":
+            self.ready = True
+        elif line.startswith("[profile] visible scale="):
+            self.scales.add(float(line.split("=")[1]))
+            return "visible"
+        elif line == "[profile] hidden":
+            return "hidden"
+        elif line and not line.startswith(("[perf]", "[memory]", "[gpu]")):
+            self.tail.append(line[:240])
+        return None
+
+    def wait(self, expected, timeout=15):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                line = self.lines.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise RuntimeError(f"Timed out waiting for {expected}. " + "\n".join(self.tail)) from None
+            if line is None:
+                raise RuntimeError(f"Launcher exited before {expected}. " + "\n".join(self.tail))
+            event = self.parse(line)
+            if expected == "ready" and self.ready and self.index:
+                return
+            if event:
+                if event != expected:
+                    raise RuntimeError(f"Expected {expected}, got {event}")
+                return
+
+
+def counters(line):
+    return {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
+
+
+def toggle(path):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(3)
+        sock.connect(str(path))
+        sock.sendall(b"toggle\n")
+
+
+def measure(child, path, cycles, idle_seconds):
+    events = Events(child.stderr)
+    events.wait("ready", timeout=120)
+    proc = Path("/proc") / str(child.pid)
+    samples = [memory(proc, "startup", 0)]
+    checkpoints = {1, 10, cycles // 4, cycles // 2, cycles * 3 // 4, cycles}
+    for i in range(1, cycles + 1):
+        toggle(path)
+        events.wait("visible")
+        if i == 1:
+            samples.append(memory(proc, "visible", i))
+        toggle(path)
+        events.wait("hidden")
+        if len(events.samples["FirstPresent"]) != i:
+            raise RuntimeError(f"Missing or duplicate first presentation on cycle {i}")
+        if i in checkpoints:
+            # Give the parked renderer a maintenance tick to retire submitted work.
+            time.sleep(1.05)
+            samples.append(memory(proc, "hidden", i))
+            print(f"Closed {i}/{cycles}   PSS {samples[-1]['pss_mib']:.2f} MiB",
+                  file=sys.stderr, flush=True)
+        else:
+            time.sleep(0.1)
+    idle = idle_cpu(proc, idle_seconds)
+    samples.append(memory(proc, "idle", cycles))
+    if child.poll() is not None:
+        raise RuntimeError("Launcher exited during idle measurement")
+    # Include the last asynchronous timestamp reports without waking the daemon.
+    while not events.lines.empty():
+        line = events.lines.get_nowait()
+        if line is None or events.parse(line):
+            raise RuntimeError("Unexpected change in launcher state while idle")
+    first = events.samples["FirstPresent"]
+    if len(first) > 1:
+        events.samples["Reopen"] = first[1:]
+    return {"cycles": cycles, "scales": sorted(events.scales), "idle": idle, "memory": samples,
+            "first_open_ms": round(first[0], 4), "renderer_reuses": events.reused,
+            "timings_ms": {k: distribution(v) for k, v in events.samples.items() if v},
+            "index": events.index, "icons": events.icons}
+
+
+def run(binary, display, cycles, idle_seconds):
+    edition = subprocess.check_output([binary, "--edition"], text=True, timeout=5).strip()
+    if edition not in {"full", "launcher"}:
+        raise RuntimeError("Unexpected --edition response")
+    with tempfile.TemporaryDirectory(prefix="hks-profile-", dir="/tmp") as directory:
+        runtime = Path(directory)
+        env = profile_env(display, runtime)
+        with subprocess.Popen([binary, "--daemon"], env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              text=True, errors="replace") as child:
+            try:
+                result = measure(child, runtime / "hks-shell.sock", cycles, idle_seconds)
+            finally:
+                # The desktop's own daemon and socket are never targeted.
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+    result["edition"] = edition
+    result["settings"] = {key: env.get(key) for key in
+                          ("HKS_FIXED_CANVAS", "HKS_FRAME_CALLBACKS", "HKS_PERSIST_GPU",
+                           "HKS_GPU_PREWARM", "HKS_LOW_MEMORY", "WGPU_BACKEND")}
+    return result
+
+
+def summarize(report):
+    print(f"Edition {report['edition']}   Scale {report['scales']}   "
+          f"Renderer reused {report['renderer_reuses']}/{report['cycles']}")
+    idle = report["idle"]
+    print(f"Idle CPU {idle['cpu_percent']:.3f}%   One tick {idle['tick_percent']:.3f}%")
+    print("Phase       Cycle     PSS MiB     RSS MiB     GPU MiB      FDs")
+    for row in report["memory"]:
+        gpu = row["gpu_mib"] if row["gpu_mib"] is not None else "n/a"
+        print(f"{row['phase']:<11} {row['cycle']:>5} {row['pss_mib']:11.2f}"
+              f" {row['rss_mib']:11.2f} {gpu:>11} {row['fds']:8}")
+    print(f"First open to client present {report['first_open_ms']:.3f} ms")
+    print("Client timings (ms)          n     median        p95        p99        max")
+    for name in ("Reopen", "Frame", "Acquire", "Glyphs", "Submit", "PresentInterval",
+                 "PresentGap", "CallbackInterval", "CallbackGap", "GpuDirectTotal",
+                 "GpuEffectTotal"):
+        d = report["timings_ms"].get(name)
+        if d:
+            print(f"{name:<22} {d['n']:7} {d['median']:10.3f} {d['p95']:10.3f}"
+                  f" {d['p99']:10.3f} {d['max']:10.3f}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--binary", type=Path, help="already built executable from this checkout")
+    source.add_argument("--launcher-only", action="store_true", help="build the launcher edition")
+    parser.add_argument("--cycles", type=int, default=100, help="visible open/close cycles (100)")
+    parser.add_argument("--idle-seconds", type=int, default=20, help="hidden CPU sample length (20)")
+    parser.add_argument("--output", type=Path, help="new report file, default /tmp/hks-profile-*.json")
+    args = parser.parse_args()
+    if not 1 <= args.cycles <= 1000 or not 1 <= args.idle_seconds <= 3600:
+        parser.error("Use 1–1000 cycles and 1–3600 idle seconds")
+    if args.output and args.output.exists():
+        parser.error("Use a new report filename")
+    display = display_path(os.environ)
+    binary = args.binary.resolve() if args.binary else build(args.launcher_only)
+    print(f"Running {args.cycles} visible open/close cycles in an isolated daemon.",
+          file=sys.stderr, flush=True)
+    report = run(binary, display, args.cycles, args.idle_seconds)
+    summarize(report)
+    with (args.output.open("x") if args.output else tempfile.NamedTemporaryFile(
+            mode="w", prefix="hks-profile-", suffix=".json", dir="/tmp", delete=False)) as output:
+        json.dump(report, output, indent=2, allow_nan=False)
+        output.write("\n")
+        print(f"Report saved to {output.name}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(f"Profile failed. {error}")

@@ -19,7 +19,7 @@ env:
 
 jobs:
   checks:
-    name: Formatting and Python bridges
+    name: Formatting and Python tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -30,7 +30,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
           cargo fmt --all -- --check
-      - name: Test display and notification bridges
+      - name: Test bridges and launcher profiler
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0
@@ -56,7 +56,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1
+            build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1 \
+            sway mesa-vulkan-drivers fonts-dejavu-core
       - name: Install Rust and Clippy
         run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
       - name: Clippy
@@ -64,3 +65,39 @@ jobs:
       - name: Unit and edition tests
         # Skip the expensive local dev optimization of dependencies on fresh runners.
         run: cargo test --locked --config 'profile.dev.package."*".opt-level=0' ${{ matrix.args }}
+      - name: Smoke test launcher lifecycle on headless Wayland
+        timeout-minutes: 3
+        env:
+          WLR_BACKENDS: headless
+          WLR_RENDERER: pixman
+          WLR_LIBINPUT_NO_DEVICES: "1"
+          WGPU_BACKEND: vulkan
+        run: |
+          runtime=$(mktemp -d)
+          export XDG_RUNTIME_DIR="$runtime" HOME="$runtime/home"
+          mkdir "$HOME"
+          touch "$runtime/sway.conf"
+          sway -c "$runtime/sway.conf" > "$runtime/sway.log" 2>&1 &
+          compositor=$!
+          cleanup() {
+            kill "$compositor" 2>/dev/null || true
+            wait "$compositor" || true
+            rm -rf "$runtime"
+          }
+          trap cleanup EXIT
+          for _ in {1..100}
+          do
+            display=$(find "$runtime" -maxdepth 1 -type s -name 'wayland-*' -print -quit)
+            if [[ -n "$display" ]]
+            then
+              break
+            fi
+            sleep 0.1
+          done
+          if [[ -z "$display" ]]
+          then
+            cat "$runtime/sway.log"
+            exit 1
+          fi
+          WAYLAND_DISPLAY="$display" python3 -B scripts/profile_launcher.py \
+            --binary target/debug/hks-shell --cycles 2 --idle-seconds 1 --output "$runtime/report.json"

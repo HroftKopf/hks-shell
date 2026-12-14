@@ -174,7 +174,7 @@ fn main() {
         .expect("initial Wayland roundtrip failed");
 
     // The launcher owns the lifetime of the notification D-Bus bridge.
-    let mut notification_bridge = if full_shell_enabled() {
+    let mut notification_bridge = if full_shell_enabled() && !perf::scripted() {
         notifications::start_bridge()
     } else {
         None
@@ -194,6 +194,9 @@ fn main() {
 
     let clipboard_updates = clipboard::monitor();
     let mut last_tick = Instant::now();
+    if perf::scripted() {
+        eprintln!("[profile] ready");
+    }
 
     while app.running() {
         let _ = connection.flush();
