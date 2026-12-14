@@ -69,10 +69,9 @@ bash install.sh --launcher
 bash install.sh --full
 ```
 
-Choose one edition: **Launcher** keeps search, calculator, clipboard and launcher
-appearance via TOML, without starting a notification service or exposing the
-native system settings window. **Full Shell** includes the launcher plus the
-currently implemented settings, notifications and their system integrations.
+**Launcher** compiles search, calculator, clipboard and launcher appearance
+via TOML. **Full Shell** also compiles native settings, audio, notifications
+and their system integrations. Both production builds exclude the lab windows.
 Both use the same source and executable name. Reinstall with the other flag
 to switch; without a flag, updates keep the selected edition (new installs
 default to Full for backward compatibility). The compositor is not replaced.
@@ -181,21 +180,28 @@ cargo clippy --locked --all-targets
 cargo clippy --locked --all-targets --features launcher-only
 cargo test --locked
 cargo test --locked --features launcher-only
+cargo test --locked --features lab
+cargo test --locked --all-features
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-The integration tests launch each binary with `--edition`. The launcher build
-also checks that shell-only commands exit with code 2 before opening Wayland.
+The integration tests launch each binary with `--edition` and check that
+unavailable windows exit with code 2 before opening Wayland. CI runs
+`scripts/check_edition.py` against Cargo's dependency file to verify which
+modules and assets each binary actually compiled.
 
-To try the scene preview, build the full edition. On NixOS, use the included
-`nix-shell` for the Rust build.
+Build Full Shell with `lab` to enable the developer windows. On NixOS, use
+the included `nix-shell` for the Rust build.
 
 ```bash
-cargo build --release --locked
+cargo build --release --locked --features lab
 ./target/release/hks-shell --scene-preview
+./target/release/hks-shell --glass-lab-scene
 ```
 
-The scene preview is experimental. It requires a working Wayland session and GPU.
+These windows need a Wayland session and GPU. `launcher-only` takes precedence
+over `lab`, so `--all-features` still builds the standalone launcher.
+See [Glass Lab](APPEARANCE.md#standalone-glass-lab) for the other modes.
 
 ## Project status
 

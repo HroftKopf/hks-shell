@@ -53,15 +53,19 @@ bash install.sh --full
 | Launcher configuration via TOML | Yes | Yes |
 | Native settings / notification center | No | Yes |
 | Notification D-Bus service and banners | No | Yes |
-| Existing display, wallpaper, sound and appearance integrations | No UI | Yes |
+| Display, wallpaper and sound integrations | No | Yes |
 | Installs or replaces Niri | No | No |
 
-The launcher edition is built with Cargo's `launcher-only` feature, removes
-the built-in Settings search provider, refuses shell-only entry points and
-does not start the notification bridge. Shared Rust dependencies are retained;
-this is a functional separation, not a promise of a smaller binary.
-The full edition retains existing behavior. Its notification runtime needs
-Python 3 and PyGObject to be available.
+The `launcher-only` Cargo feature excludes the settings window, settings search
+provider, audio, notifications, display and wallpaper integrations, and their
+dedicated rendering code and assets. Launcher still reads the shared config.
+It skips the `sound` and `notifications` tables. Full Shell needs Python 3 and
+PyGObject for its notification service.
+
+Both installer profiles exclude developer windows. To use one, build from
+the repository root with `cargo build --release --locked --features lab`.
+The `launcher-only` feature takes precedence if both features are enabled.
+
 Use `hks-shell --edition` to identify the installed executable without
 starting a Wayland session. Both editions share the same config and history.
 Without flags, the installer preserves the selected edition using
@@ -210,9 +214,9 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-On NixOS use the included nix-shell environment. The experimental
-`--scene-preview` mode opens a separate Wayland toplevel. Use `--settings`
-for the native settings window, or find Settings in the launcher.
+On NixOS use the included nix-shell environment. Full Shell provides
+`--settings` and the Settings search result. For `--scene-preview` or
+`--glass-lab`, follow the [developer build instructions](README.md#development).
 
 For rendering history and the current performance checkpoint see
 [docs/scene-architecture.md](docs/scene-architecture.md). Earlier contour

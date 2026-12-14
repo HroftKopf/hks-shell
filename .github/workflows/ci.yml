@@ -62,9 +62,22 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
       - name: Clippy
         run: cargo clippy --locked --all-targets ${{ matrix.args }}
-      - name: Unit and edition tests
-        # Skip the expensive local dev optimization of dependencies on fresh runners.
-        run: cargo test --locked --config 'profile.dev.package."*".opt-level=0' ${{ matrix.args }}
+      - name: Test production and lab feature combinations
+        env:
+          EDITION: ${{ matrix.edition }}
+        run: |
+          # Reuse the same unoptimized dependencies across both feature sets.
+          common=(--locked --config 'profile.dev.package."*".opt-level=0' ${{ matrix.args }})
+          cargo test "${common[@]}" --features lab
+          cargo build "${common[@]}" --features lab
+          python3 -B scripts/check_edition.py "$EDITION" --lab
+          if [[ "$EDITION" == full ]]
+          then
+            cp target/debug/hks-shell target/debug/hks-shell-lab
+          fi
+          cargo test "${common[@]}"
+          cargo build "${common[@]}"
+          python3 -B scripts/check_edition.py "$EDITION"
       - name: Check launcher lifecycle on headless Wayland
         timeout-minutes: 5
         env:
@@ -111,4 +124,35 @@ jobs:
             HKS_GPU_PREWARM=0 MESA_SHADER_CACHE_DIR="$runtime/cold" \
               python3 -B scripts/profile_launcher.py --binary target/debug/hks-shell \
               --cycles 2 --idle-seconds 1 --output "$runtime/cold.json"
+          fi
+          if [[ -x target/debug/hks-shell-lab ]]
+          then
+            # A mapped xdg-toplevel proves the first frame reached the compositor.
+            export SWAYSOCK
+            SWAYSOCK=$(find "$runtime" -type s -name 'sway-ipc.*.sock' -print -quit)
+            check_window() {
+              local binary=$1 flag=$2 app_id=$3
+              "$binary" "$flag" > "$runtime/window.log" 2>&1 &
+              local window_pid=$!
+              for _ in {1..200}
+              do
+                if ! kill -0 "$window_pid" 2>/dev/null
+                then
+                  break
+                fi
+                if swaymsg -r -t get_tree | grep -E "\"app_id\"[[:space:]]*:[[:space:]]*\"$app_id\"" > /dev/null
+                then
+                  echo "Mapped $app_id"
+                  swaymsg "[app_id=\"^$app_id$\"] kill"
+                  wait "$window_pid"
+                  return
+                fi
+                sleep 0.1
+              done
+              cat "$runtime/window.log"
+              kill "$window_pid" 2>/dev/null || true
+              return 1
+            }
+            check_window target/debug/hks-shell --settings hks-shell-settings
+            check_window target/debug/hks-shell-lab --glass-lab-scene hks-shell-glass-lab-scene
           fi

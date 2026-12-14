@@ -113,7 +113,7 @@ uniforms, no glyph interleaving, no GPU performance measurements yet.
 
 ## Tenth increment: real xdg-shell scene preview
 
-Run `hks-shell --scene-preview` to exercise GroupRenderer in a separate
+Run `cargo run --locked --features lab -- --scene-preview` to exercise GroupRenderer in a separate
 resizable Wayland toplevel. It bypasses launcher IPC, acknowledges configure,
 uses fractional-scale events and a viewport, and redraws only when dirty.
 A fixed 200-logical-pixel sidebar and resizing content pane test the layout;

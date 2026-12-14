@@ -66,12 +66,15 @@ The Liquid search and navigation capsules now have a low-density near-neutral ti
 
 ### Standalone Glass Lab
 
-In the full edition, run `hks-shell --glass-lab` to move a 240 × 96 lens over real windows. Drag with the left mouse button. Right-click or press Escape to close. Use `--glass-lab-flat` for the plain 28% opacity reference.
+The four developer commands require Full Shell with the `lab` feature.
+The installer omits them from both editions. Build the developer binary
+from the repository root with `cargo build --release --locked --features lab`.
+Run `./target/release/hks-shell --glass-lab` to move a 240 × 96 lens over real windows. Drag with the left mouse button. Right-click or press Escape to close. Use `--glass-lab-flat` for the plain 28% opacity reference.
 
 The optical lab refreshes a separate validated include, `hks-shell-glass-lab.kdl`, scoped to `hks-shell-glass-lab-liquid`. It leaves the global blur profile alone. The Wayland blur region stays unset because an explicitly empty region can suppress the entire background effect. On niri-lg the lens uses the launcher optics with zero frost so the bend is easy to inspect. Niri-glass uses its own optical rule. Stock Niri shows a clear capsule with a client-side rim and logs that desktop refraction is unavailable.
 
 ### Local refraction test scene (stock Niri)
-`hks-shell --glass-lab-scene` opens a separate 880×520 logical-pixel window containing a 240×96 draggable lens over color bands, a grid and light/dark text. The WGPU renderer snapshots the actual painter-ordered local background and samples it with an analytic circular capsule SDF and smooth 14px bevel displacement (18px coefficient). The lab samples the unblurred texture directly, with thin directional rim highlights and 3.5% tint. Space toggles refraction for A/B comparison; drag the capsule with the left button, drag outside it to move the window, Escape or right click closes. No compositor modification or desktop capture; the effect applies only inside this test window. Existing launcher, settings and desktop glass modes remain unchanged.
+`./target/release/hks-shell --glass-lab-scene` opens a separate 880×520 logical-pixel window containing a 240×96 draggable lens over color bands, a grid and light/dark text. The WGPU renderer snapshots the actual painter-ordered local background and samples it with an analytic circular capsule SDF and smooth 14px bevel displacement (18px coefficient). The lab samples the unblurred texture directly, with thin directional rim highlights and 3.5% tint. Space toggles refraction for A/B comparison; drag the capsule with the left button, drag outside it to move the window, Escape or right click closes. No compositor modification or desktop capture; the effect applies only inside this test window. Existing launcher, settings and desktop glass modes remain unchanged.
 
 
 ### Refraction Lab v2: convex optical bevel
