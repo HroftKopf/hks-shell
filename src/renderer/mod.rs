@@ -1993,7 +1993,7 @@ impl Renderer {
                                 right: input_right,
                                 bottom: self.panel_px.1 as i32,
                             },
-                            default_color: fade(Palette::color(palette.foreground,255)),
+                            default_color: fade(Palette::inline_plate_color(true)),
                         }));
                     }
                     if inline_hint[1]>0.0 && self.inline_hint_key.is_some() {
@@ -2003,7 +2003,7 @@ impl Renderer {
                             top:(TEXT_TOP*self.render_scale).round(),
                             scale:self.render_scale,
                             bounds:TextBounds{left:0,top:0,right:input_right,bottom:(BAR_H*self.render_scale) as i32},
-                            default_color:fade(Palette::color(if self.inline_hint_calculator {palette.foreground}else{palette.secondary},if self.inline_hint_calculator {255}else{230})),
+                            default_color:fade(Palette::inline_plate_color(self.inline_hint_calculator)),
                         }));
                     }
                     if let Some(ref glyph)=calc_header_glyph {

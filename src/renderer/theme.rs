@@ -37,6 +37,11 @@ impl Palette {
         foreground:[245,245,248],secondary:[205,208,216],symbol:[222,225,232],
         accent:[44,111,225],on_accent:[255,255,255],icon_tile:[58,59,65],icon_tile_shadow:0.15,
     };
+    // The inline completion/action plate is opaque white in both themes.
+    // Its labels must follow the plate's background, not the launcher tint.
+    pub fn inline_plate_color(primary:bool)->Color{
+        Self::color(if primary {Self::LIGHT.foreground}else{Self::LIGHT.secondary},if primary {255}else{230})
+    }
     pub fn color(rgb:[u8;3],alpha:u8)->Color{Color::rgba(rgb[0],rgb[1],rgb[2],alpha)}
     pub fn uniforms(self)->[[f32;4];5]{
         let pack=|v:[u8;3],a:f32|[v[0] as f32/255.0,v[1] as f32/255.0,v[2] as f32/255.0,a];
@@ -240,5 +245,18 @@ mod launcher_contrast_tests {
         assert!(dark.palette.foreground[0] > dark.palette.secondary[0]);
         assert_eq!(light.palette.on_accent, [255; 3]);
         assert_eq!(dark.palette.on_accent, [255; 3]);
+    }
+}
+
+#[cfg(test)]
+mod inline_plate_tests {
+    use super::*;
+    #[test]
+    fn white_plate_uses_dark_text_in_both_themes() {
+        let primary = Palette::inline_plate_color(true);
+        let secondary = Palette::inline_plate_color(false);
+        assert_eq!(primary, Palette::color(Palette::LIGHT.foreground, 255));
+        assert_eq!(secondary, Palette::color(Palette::LIGHT.secondary, 230));
+        assert!(primary.r() < 64 && secondary.r() < 100);
     }
 }
