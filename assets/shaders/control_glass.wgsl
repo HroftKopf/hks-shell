@@ -48,7 +48,12 @@ fn sd_continuous_panel(p: vec2<f32>) -> f32 {
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let p = frag.xy / u.raster.xy - u.rect.xy - u.rect.zw * 0.5;
-    let d = sd_continuous_panel(p);
+    let lab = u.raster.z >= 0.99;
+    // Exact circular capsule signed distance for the experiment.
+    let half_height=u.rect.w*0.5;
+    let straight=max(u.rect.z*0.5-half_height,0.0);
+    let capsule_q=vec2<f32>(max(abs(p.x)-straight,0.0),p.y);
+    let d = select(sd_continuous_panel(p),length(capsule_q)-half_height,lab);
     let gradient = vec2<f32>(dpdx(d), dpdy(d));
     let aa = max(0.5 * length(gradient), 0.0001);
     // Convert to logical coordinates so the rim direction is scale invariant.
@@ -96,6 +101,33 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let refraction = select(0.0, 9.0, liquid);
     let displacement = normal * (refraction * scale * lens) * u.raster.xy / dims;
     let sample_uv = uv + displacement;
+    // Dedicated lab path: refract the original, unblurred source. A rounded
+    // bevel normal produces smooth, directional displacement, strongest
+    // near the rim and zero in the middle. No Gaussian samples are used.
+    if (lab) {
+        if (coverage <= 0.0001) { return original; }
+        let bevel=14.0;
+        let t=clamp(depth/bevel,0.0,1.0);
+        let profile=(1.0-smoothstep(0.0,1.0,t))*smoothstep(0.0,1.4,depth);
+        let offset=normal*(18.0*scale*profile)*u.raster.xy/dims;
+        let sample_pos=clamp(uv+offset,vec2<f32>(0.5)/dims,vec2<f32>(1.0)-vec2<f32>(0.5)/dims);
+        let refracted=textureSampleLevel(backdrop,backdrop_sampler,sample_pos,0.0);
+        let behind=mix(original,refracted,coverage);
+        let tint=clamp(u.fill.a,0.0,1.0)*coverage;
+        var rgb_lab=mix(behind.rgb,u.fill.rgb,tint);
+        // Two opposing, narrow specular arcs; adapt to local luminance.
+        let luma=dot(refracted.rgb,vec3<f32>(0.2126,0.7152,0.0722));
+        let axis=vec2<f32>(-0.60,-0.80);
+        let facing=clamp(dot(normal,axis),-1.0,1.0);
+        let edge_pos=(depth-0.65)/0.70;
+        let rim=exp(-edge_pos*edge_pos)*coverage;
+        let light=pow(max(facing,0.0),2.0)+0.65*pow(max(-facing,0.0),3.0);
+        let shine=rim*light*mix(0.42,0.62,smoothstep(0.15,0.85,luma));
+        let lowlight=rim*(1.0-abs(facing))*0.16;
+        rgb_lab=mix(rgb_lab,vec3<f32>(0.0),lowlight);
+        rgb_lab=mix(rgb_lab,vec3<f32>(1.0),shine);
+        return vec4<f32>(rgb_lab,1.0);
+    }
     // The horizontal pass has already convolved the original image.
     // Convolve the vertical axis at the refracted position, not a grid
     // of sparse copies. Refraction is smooth and confined to the rim.

@@ -67,3 +67,7 @@ The lab now explicitly disables blur in both the Wayland request and the scoped 
 
 ### Glass Lab: refraction with no blur
 The Niri-glass `render_params_for_tile` path returns early for `Some(empty_region)`, suppressing the entire background effect. A valid optical lab now leaves the Wayland background-effect object uncreated (region unset); its dedicated rule still sets `blur false`. This allows the compositor to sample the original unblurred framebuffer and refract it, clipped by the 48px geometry radius. The initial refraction-strength coefficient is increased to 12 for a visible test. Stock Niri still cannot refract desktop pixels; the startup log explicitly distinguishes that fallback from a validated optical rule. No global blur or other windows are changed.
+
+
+### Local refraction test scene (stock Niri)
+`hks-shell --glass-lab-scene` opens a separate 880×520 logical-pixel window containing a 240×96 draggable lens over color bands, a grid and light/dark text. The WGPU renderer snapshots the actual painter-ordered local background and samples it with an analytic circular capsule SDF and smooth 14px bevel displacement (18px coefficient). The lab samples the unblurred texture directly, with thin directional rim highlights and 3.5% tint. Space toggles refraction for A/B comparison; drag the capsule with the left button, drag outside it to move the window, Escape or right click closes. No compositor modification or desktop capture; the effect applies only inside this test window. Existing launcher, settings and desktop glass modes remain unchanged.
