@@ -80,3 +80,12 @@ read window titles into the catalog or enumerate uninstalled Steam games.
 Installed and running entries do not consume the 128-entry observed-app history
 limit. Settings controls only notifications received through the standard D-Bus
 interface, not in-game or app-internal popups.
+
+### Notification image hints
+
+The bridge supports `image-path` and the standard RGB/RGBA `image-data` tuple.
+Raw images are validated (8-bit, up to 1024×1024, at most 4 MiB), reduced to
+128 px thumbnails, and kept in a private temporary directory while banners are
+active. The cache is capped at 64 distinct images per active banner session;
+if it is full or the image is invalid, the application icon is used instead.
+Raw images are not stored in notification history.

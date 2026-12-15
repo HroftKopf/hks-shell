@@ -3,6 +3,8 @@ import importlib.util
 import os
 from pathlib import Path
 import tempfile
+import struct
+import zlib
 import unittest
 from unittest.mock import Mock, patch
 
@@ -34,6 +36,39 @@ class Shutdown(unittest.TestCase):
         server.view.terminate.assert_called_once_with()
         server.view.wait.assert_called_once_with(timeout=2)
 
+
+class ImageData(unittest.TestCase):
+    def test_rgb_with_row_padding_and_rgba(self):
+        for channels in (3, 4):
+            raw = bytes(range(2 * channels)) + b"\0\0" + bytes(range(2 * channels))
+            png = bridge.image_data_png((2, 2, 2 * channels + 2, channels == 4, 8, channels, raw))
+            self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(struct.unpack(">II", png[16:24]), (2, 2))
+            length = struct.unpack(">I", png[33:37])[0]
+            self.assertEqual(png[37:41], b"IDAT")
+            self.assertEqual(zlib.decompress(png[41:41 + length]),
+                             (b"\0" + bytes(range(2 * channels))) * 2)
+
+    def test_malformed_and_oversized_data_are_rejected(self):
+        for value in (None, (1, 1, 4, True, 8, 4, b"abc"),
+                      (1025, 1, 4100, True, 8, 4, b""),
+                      (1, 1, 4, True, 16, 4, b"abcd"),
+                      (1, 1, 3, True, 8, 3, b"abc"),
+                      (1, 1, 3, False, 8, 3, [0, 1, 999])):
+            self.assertIsNone(bridge.image_data_png(value))
+
+    def test_cache_is_bounded_and_private(self):
+        images = bridge.BannerImages()
+        images.LIMIT = 1
+        self.addCleanup(images.clear)
+        hints = {"image-data": (1, 1, 3, False, 8, 3, [1, 2, 3])}
+        first = images.image(hints)
+        self.assertTrue(Path(first).is_file())
+        self.assertEqual(Path(first).parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(first, images.image(hints))
+        self.assertIsNone(images.image({"image-data": (1, 1, 3, False, 8, 3, [4, 5, 6])}))
+        images.clear()
+        self.assertFalse(Path(first).exists())
 
 class Policies(unittest.TestCase):
     def server(self, prefs):

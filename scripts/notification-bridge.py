@@ -12,6 +12,9 @@ import tempfile
 import json
 import queue
 import threading
+import hashlib
+import struct
+import zlib
 
 try:
     from gi.repository import Gio, GLib
@@ -72,6 +75,85 @@ def icon_hint(app, icon, hints):
     if not icon and re.fullmatch(r"[a-zA-Z0-9._ -]{1,160}", desktop):
         icon = desktop
     return icon
+
+def image_data_png(value):
+    """Decode the spec's (iiibiiay) RGB(A) tuple into a bounded thumbnail."""
+    if not isinstance(value, (tuple, list)) or len(value) != 7:
+        return None
+    width, height, stride, alpha, bits, channels, raw = value
+    if any(type(n) is not int for n in (width, height, stride, bits, channels)):
+        return None
+    if (type(alpha) is not bool or not 1 <= width <= 1024 or not 1 <= height <= 1024
+            or bits != 8 or channels != (4 if alpha else 3)
+            or not width * channels <= stride <= 4096):
+        return None
+    if not isinstance(raw, (bytes, bytearray, list, tuple)):
+        return None
+    minimum = stride * (height - 1) + width * channels
+    if not minimum <= len(raw) <= stride * height or len(raw) > 4 * 1024 * 1024:
+        return None
+    try:
+        raw = bytes(raw)
+    except (ValueError, TypeError):
+        return None
+    # Notification icons occupy a small tile. Bound decoded raster memory too.
+    scale = max(width, height, 128)
+    out_w, out_h = max(1, width * 128 // scale), max(1, height * 128 // scale)
+    pixels = bytearray()
+    for y in range(out_h):
+        pixels.append(0)  # PNG filter: none
+        row = (y * height // out_h) * stride
+        for x in range(out_w):
+            offset = row + (x * width // out_w) * channels
+            pixels.extend(raw[offset:offset + channels])
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+
+    header = struct.pack(">IIBBBBB", out_w, out_h, 8, 6 if alpha else 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+class BannerImages:
+    """Private, bounded cache kept until the current renderer exits.
+
+    Unique files are never overwritten while an animation may reference them.
+    At the limit, use the normal app icon rather than grow the renderer cache.
+    Raw notification images never enter the SQLite history.
+    """
+    LIMIT = 64
+
+    def __init__(self):
+        self.directory = None
+        self.paths = {}
+
+    def image(self, hints):
+        value = hints.get("image-data", hints.get("image_data", hints.get("icon_data")))
+        png = image_data_png(value)
+        if png is None:
+            return None
+        key = hashlib.sha256(png).hexdigest()
+        if key in self.paths:
+            return self.paths[key]
+        if len(self.paths) >= self.LIMIT:
+            return None
+        try:
+            if self.directory is None:
+                self.directory = tempfile.TemporaryDirectory(prefix="hks-notification-images-")
+            path = os.path.join(self.directory.name, key + ".png")
+            with open(path, "xb") as file:
+                file.write(png)
+            self.paths[key] = path
+            return path
+        except OSError:
+            return None
+
+    def clear(self):
+        if self.directory is not None:
+            self.directory.cleanup()
+            self.directory = None
+        self.paths.clear()
 
 def identity(value):
     return clean(value.strip(), 80).lower().removesuffix(".desktop") if isinstance(value,str) else ""
@@ -286,6 +368,7 @@ class Server:
         self.bus = bus
         self.loop = GLib.MainLoop()
         self.items = {}
+        self.images = BannerImages()
         self.next_id = 1
         self.view = None
         self.view_retry = 0.0
@@ -400,6 +483,7 @@ class Server:
             self.last_snapshot = None
             self.view_retry = now + 0.5
         if not self.items and self.view is None:
+            self.images.clear()
             return
         if self.view is None:
             if now < self.view_retry:
@@ -490,7 +574,7 @@ class Server:
     def method(self, connection, sender, path, interface, method, params, invocation):
         try:
             if method == "GetCapabilities":
-                invocation.return_value(GLib.Variant("(as)", (["body", "actions"],)))
+                invocation.return_value(GLib.Variant("(as)", (["body", "actions", "icon-static"],)))
                 return
             if method == "GetServerInformation":
                 invocation.return_value(GLib.Variant("(ssss)", ("hks-shell", "hks-shell", "0.1.0", "1.2")))
@@ -532,6 +616,7 @@ class Server:
                 except (OSError,sqlite3.Error) as e:
                     print(f"hks-shell notification history: {e}",file=sys.stderr)
             if self.banners(canonical):
+                item["icon"] = self.images.image(hints) or item["icon"]
                 self.put_banner(ident,item)
             else:
                 self.items.pop(ident,None)
@@ -585,6 +670,8 @@ class Server:
                 except subprocess.TimeoutExpired:
                     self.view.kill()
                     self.view.wait()
+            if hasattr(self, "images"):
+                self.images.clear()
 
 def main():
     if len(sys.argv) != 2:

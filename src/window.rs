@@ -895,22 +895,23 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
     // Request the adapter's actual 2D limit while retaining other defaults.
     let mut limits = wgpu::Limits::downlevel_defaults();
     limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
-    let (device, queue) = match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some(match spec.role {
-            WindowRole::SettingsToplevel => "settings window",
-            WindowRole::Notification => "notification window",
-            #[cfg(feature = "lab")]
-            WindowRole::Lab(_) => "scene preview",
-        }),
-        required_features: wgpu::Features::empty(),
-        required_limits: limits,
-        experimental_features: Default::default(),
-        memory_hints: crate::renderer::memory_hints(),
-        trace: wgpu::Trace::Off,
-    })) {
-        Ok(device) => device,
-        Err(error) => gpu_startup_error(error),
-    };
+    let (device, queue) =
+        match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some(match spec.role {
+                WindowRole::SettingsToplevel => "settings window",
+                WindowRole::Notification => "notification window",
+                #[cfg(feature = "lab")]
+                WindowRole::Lab(_) => "scene preview",
+            }),
+            required_features: wgpu::Features::empty(),
+            required_limits: limits,
+            experimental_features: Default::default(),
+            memory_hints: crate::renderer::memory_hints(),
+            trace: wgpu::Trace::Off,
+        })) {
+            Ok(device) => device,
+            Err(error) => gpu_startup_error(error),
+        };
     let caps = gpu_surface.get_capabilities(&adapter);
     let format = caps
         .formats
