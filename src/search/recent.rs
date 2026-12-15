@@ -198,7 +198,11 @@ fn bookmark_entry(e: &BytesStart) -> Option<(String, PathBuf)> {
     let mut visited = None;
     let mut modified = None;
     for attr in e.attributes().flatten() {
-        let value = || attr.unescape_value().ok().map(|v| v.into_owned());
+        let value = || {
+            attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .ok()
+                .map(|v| v.into_owned())
+        };
         match attr.key.as_ref() {
             b"href" => href = value(),
             b"visited" => visited = value(),
