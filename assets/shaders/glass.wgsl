@@ -459,7 +459,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // own bordered plate below).
         let sel_ok = select(1.0, 0.0, u.misc.y > 0.5 && sel_row < 0.5);
         let selected_alpha=hl_cov*sel_ok;
-        rgb = mix(rgb, u.palette[3].rgb, selected_alpha);
+        rgb = mix(rgb, u.palette[3].rgb * 0.90, selected_alpha);
         a = mix(a,0.96,selected_alpha);
     }
 
