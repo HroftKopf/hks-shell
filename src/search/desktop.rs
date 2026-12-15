@@ -111,6 +111,10 @@ impl AppEntry {
                 program,
                 args,
                 terminal: entry.terminal(),
+                working_dir: entry
+                    .path()
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from),
             },
         })
     }
@@ -433,6 +437,7 @@ mod tests {
                 program,
                 args,
                 terminal,
+                ..
             } = app.action
             else {
                 panic!()
@@ -452,6 +457,21 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn desktop_working_directory_is_preserved() {
+        let item = entry_with(&[
+            "Type=Application",
+            "Name=Test",
+            "Exec=app",
+            "Path=/some directory",
+        ]);
+        let app = AppEntry::from_desktop(&item, &[]).unwrap();
+        assert!(matches!(
+            app.action,
+            Action::Launch { working_dir: Some(path), .. } if path == Path::new("/some directory")
+        ));
     }
 
     #[test]

@@ -247,6 +247,7 @@ mod tests {
                 program: "editor".into(),
                 args: vec![profile.into()],
                 terminal,
+                working_dir: None,
             },
         };
         let catalogue = [app("gui", "--gui", false), app("tui", "--tui", true)];

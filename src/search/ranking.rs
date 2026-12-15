@@ -116,6 +116,7 @@ mod tests {
             action: Action::Launch {
                 program: title.to_string(),
                 terminal: false,
+                working_dir: None,
                 args: vec![],
             },
         }

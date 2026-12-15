@@ -18,7 +18,12 @@ pub fn open(path: &Path) -> io::Result<()> {
     spawn(Command::new("xdg-open").arg(path))
 }
 
-pub fn application(program: &str, args: &[String], terminal: bool) -> io::Result<()> {
+pub fn application(
+    program: &str,
+    args: &[String],
+    terminal: bool,
+    working_dir: Option<&Path>,
+) -> io::Result<()> {
     let mut command = if terminal {
         let mut term = terminal_command(env::var_os("TERMINAL"), executable_exists)?;
         term.arg(program);
@@ -26,18 +31,34 @@ pub fn application(program: &str, args: &[String], terminal: bool) -> io::Result
     } else {
         Command::new(program)
     };
+    if let Some(dir) = working_dir {
+        command.current_dir(dir);
+    }
     spawn(command.args(args))
 }
 
 fn spawn(command: &Command) -> io::Result<()> {
-    if !executable_exists(command.get_program()) {
+    let program = Path::new(command.get_program());
+    let resolved = command
+        .get_current_dir()
+        .filter(|_| program.is_relative() && program.as_os_str().as_encoded_bytes().contains(&b'/'))
+        .map(|dir| dir.join(program));
+    if !executable_exists(
+        resolved
+            .as_deref()
+            .map_or(command.get_program(), Path::as_os_str),
+    ) {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("cannot execute {}", command.get_program().to_string_lossy()),
         ));
     }
     // Use this running image even during an atomic installation update.
-    let child = Command::new("/proc/self/exe")
+    let mut helper = Command::new("/proc/self/exe");
+    if let Some(dir) = command.get_current_dir() {
+        helper.current_dir(dir);
+    }
+    let child = helper
         .arg(LAUNCH)
         .arg(command.get_program())
         .args(command.get_args())

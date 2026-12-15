@@ -164,6 +164,7 @@ pub enum Action {
         program: String,
         args: Vec<String>,
         terminal: bool,
+        working_dir: Option<PathBuf>,
     },
     /// Open a file with its default handler (`xdg-open`).
     Open { path: PathBuf },
@@ -180,7 +181,8 @@ impl Action {
                 program,
                 args,
                 terminal,
-            } => crate::launch::application(program, args, *terminal),
+                working_dir,
+            } => crate::launch::application(program, args, *terminal, working_dir.as_deref()),
             Action::Open { path } => crate::launch::open(path),
             Action::Copy { text } => {
                 crate::clipboard::set(text);

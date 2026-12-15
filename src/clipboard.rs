@@ -62,7 +62,8 @@ fn current() -> Option<String> {
     if !history_offer_allowed() {
         return None;
     }
-    let (reader, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
+    let (reader, _) =
+        get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
     let text = read_history_text(reader, MAX_HISTORY_BYTES)?;
     history_offer_allowed().then_some(text)
 }
