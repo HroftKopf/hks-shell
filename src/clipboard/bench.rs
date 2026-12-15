@@ -1,7 +1,7 @@
 //! Synthetic in-memory history. Never reads or changes the desktop clipboard.
 use super::*;
 use std::hint::black_box;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn anon_kib() -> Option<i64> {
     let smaps = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;

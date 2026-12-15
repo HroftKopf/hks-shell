@@ -112,6 +112,19 @@ Close it using the compositor's usual close-window shortcut.
 You can also select a search mode or result with the mouse. Input is temporarily
 locked during Tab-driven transitions.
 
+### Clipboard history
+
+Both editions listen for changes to the regular clipboard on the first
+Wayland seat. They keep the latest 50 distinct plain-text entries in memory,
+up to 1 MiB each. Selecting text with the mouse (primary selection) does
+not add it to history. A daemon restart clears the history.
+
+The launcher skips offers marked with the KDE password manager hint before
+requesting their contents. Applications can copy sensitive text without
+this hint, so unmarked secrets can still enter history. Ctrl+V explicitly
+reads the current clipboard into the search field, including marked text,
+up to 16 KiB. It does not add the pasted text to history.
+
 ### Application launching
 
 Both editions start apps and file handlers in a new session. When available,

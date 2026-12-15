@@ -164,7 +164,7 @@ fn main() {
         app.show(&queue_handle);
     }
 
-    let clipboard_updates = clipboard::monitor();
+    let clipboard_monitor = clipboard::Monitor::start();
     let mut last_tick = Instant::now();
     if perf::scripted() {
         eprintln!("[profile] ready");
@@ -215,7 +215,7 @@ fn main() {
             }
         }
 
-        // Drain pending clipboard samples on open and flush usage on close,
+        // Apply the latest clipboard snapshot on open and flush usage on close,
         // even if the previous state had a longer timer.
         if was_visible != app.has_ui() || last_tick.elapsed() >= frame::tick_period(was_visible) {
             crate::perf::report_if_idle();
@@ -230,7 +230,7 @@ fn main() {
             }
             {
                 let _span = crate::perf::slow_span(crate::perf::Stage::SlowClipboard);
-                app.tick_clipboard(&clipboard_updates);
+                app.tick_clipboard(&clipboard_monitor);
             }
             app.update_caret();
             // The user may still be typing when an installation completes.

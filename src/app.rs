@@ -262,8 +262,8 @@ pub struct App {
     nav_press: Instant,
     nav_last: Instant,
 
-    /// In-memory clipboard history (most recent first), polled from the system
-    /// selection. Not persisted to disk (privacy).
+    /// In-memory clipboard history (most recent first), updated on Wayland
+    /// selection changes. Never persisted to disk.
     clipboard_history: Vec<crate::clipboard::Clip>,
 
     /// Mode-highlight animation: current fractional position, and the tween

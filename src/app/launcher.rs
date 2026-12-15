@@ -43,11 +43,12 @@ impl App {
     }
 
     /// Drain completed reads without waiting on the selection owner.
-    pub fn tick_clipboard(&mut self, updates: &std::sync::mpsc::Receiver<Option<String>>) {
+    pub fn tick_clipboard(&mut self, monitor: &crate::clipboard::Monitor) {
         self.tick_paste();
-        if !crate::clipboard::update_history(&mut self.clipboard_history, updates) {
+        let Some(history) = monitor.take() else {
             return;
-        }
+        };
+        self.clipboard_history = history;
         if self.launcher.mode == Mode::Clipboard && self.ui.is_some() && !self.mode_chooser_active()
         {
             self.on_query_changed();

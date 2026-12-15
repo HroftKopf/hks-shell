@@ -1,91 +1,24 @@
-//! Clipboard integration via wlr-data-control (wl-clipboard-rs): read the
-//! current selection to build history, and set it (Enter re-copies; `/c` too).
-//! Setting spawns a background thread that serves the selection — no fork.
+//! Passive history follows Wayland selection events. Explicit copy and
+//! paste operations remain separate from the history and its privacy filter.
 
-use std::io::Read;
+mod history;
+mod offer;
+mod transfer;
+mod wayland;
+pub use wayland::Monitor;
+
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
-use std::time::Duration;
 
 use wl_clipboard_rs::copy::{self, MimeType as CopyMime, Options, Source};
-use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents, get_mime_types};
+use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 
 use crate::search::{Action, ResultSource, SearchResult};
 
-/// History and every result snapshot share the received String, including
-/// while the old and new lists coexist on a query change.
+/// History and result snapshots share the received text.
 pub type Clip = Arc<String>;
 
-/// One worker and one pending sample. The clipboard owner can take an
-/// arbitrary time to send its data, so never read on the Wayland UI thread.
-pub fn monitor() -> Receiver<Option<String>> {
-    watch(Duration::from_secs(1), current)
-}
-
-fn watch(
-    interval: Duration,
-    mut read: impl FnMut() -> Option<String> + Send + 'static,
-) -> Receiver<Option<String>> {
-    let (tx, rx) = sync_channel(1);
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(interval);
-            if tx.send(read()).is_err() {
-                break;
-            }
-        }
-    });
-    rx
-}
-
-pub fn update_history(history: &mut Vec<Clip>, updates: &Receiver<Option<String>>) -> bool {
-    let mut changed = false;
-    for text in updates.try_iter().flatten() {
-        let clip = match history.iter().position(|entry| entry.as_str() == text) {
-            Some(0) => continue,
-            Some(i) => history.remove(i),
-            None => Arc::new(text),
-        };
-        history.insert(0, clip);
-        history.truncate(50);
-        changed = true;
-    }
-    changed
-}
-
-/// Current clipboard text, or `None` if empty / not text / unavailable.
-fn current() -> Option<String> {
-    const MAX_HISTORY_BYTES: u64 = 1024 * 1024;
-    // The polling API makes separate connections for MIME inspection and
-    // reading. Check again afterwards; the event-driven monitor must eventually
-    // inspect and receive from the same offer to eliminate this race.
-    if !history_offer_allowed() {
-        return None;
-    }
-    let (reader, _) =
-        get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
-    let text = read_history_text(reader, MAX_HISTORY_BYTES)?;
-    history_offer_allowed().then_some(text)
-}
-
-fn history_offer_allowed() -> bool {
-    get_mime_types(ClipboardType::Regular, Seat::Unspecified).is_ok_and(|types| {
-        !types.iter().any(|mime| {
-            mime.eq_ignore_ascii_case("x-kde-passwordManagerHint")
-                || mime.eq_ignore_ascii_case("application/x-kde-passwordManagerHint")
-        })
-    })
-}
-
-fn read_history_text(reader: impl Read, limit: u64) -> Option<String> {
-    let mut bytes = Vec::new();
-    reader.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > limit {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    (!text.trim().is_empty()).then_some(text)
-}
+const MAX_QUERY_PASTE: usize = 16 * 1024;
 
 /// Read the live selection for Ctrl+V on a background thread. Unlike history,
 /// this is an explicit user action and does not rely on a stale sample.
@@ -94,23 +27,19 @@ pub fn read_query_async() -> Receiver<Option<String>> {
     std::thread::spawn(move || {
         let text = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text)
             .ok()
-            .and_then(|(reader, _)| read_query_text(reader));
+            .and_then(|(reader, _)| transfer::Transfer::new(reader, MAX_QUERY_PASTE).ok())
+            .and_then(transfer::Transfer::wait)
+            .and_then(|bytes| read_query_text(&bytes));
         let _ = tx.send(text);
     });
     rx
 }
 
-fn read_query_text(reader: impl Read) -> Option<String> {
-    const MAX_QUERY_PASTE: u64 = 16 * 1024;
-    let mut bytes = Vec::new();
-    reader
-        .take(MAX_QUERY_PASTE + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_QUERY_PASTE {
+fn read_query_text(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > MAX_QUERY_PASTE {
         return None;
     }
-    let text = String::from_utf8_lossy(&bytes);
+    let text = String::from_utf8_lossy(bytes);
     let text: String = text
         .chars()
         .filter_map(|ch| {
@@ -279,13 +208,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_rejects_oversized_entries_without_truncating() {
-        assert_eq!(read_history_text(&b"abcd"[..], 4).as_deref(), Some("abcd"));
-        assert!(read_history_text(&b"abcde"[..], 4).is_none());
-        assert!(read_history_text(&b"  "[..], 4).is_none());
-    }
-
-    #[test]
     fn query_paste_is_single_line_and_bounded() {
         assert_eq!(
             read_query_text("Привет\nмир\t!\0".as_bytes()).as_deref(),
@@ -293,46 +215,6 @@ mod tests {
         );
         assert!(read_query_text(&b" \n"[..]).is_none());
         assert!(read_query_text(&vec![b'a'; 16 * 1024 + 1][..]).is_none());
-    }
-
-    #[test]
-    fn a_stalled_selection_does_not_block_history() {
-        let (ready, started) = sync_channel(1);
-        let (resume, gate) = sync_channel(0);
-        let updates = watch(Duration::ZERO, move || {
-            ready.send(()).ok()?;
-            gate.recv().ok()?;
-            Some("selection".into())
-        });
-        started.recv_timeout(Duration::from_secs(5)).unwrap();
-        let mut history = vec![Arc::new("previous".to_owned())];
-        assert!(!update_history(&mut history, &updates));
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].as_str(), "previous");
-        resume.send(()).unwrap();
-        started.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(update_history(&mut history, &updates));
-        assert_eq!(history.len(), 2);
-        assert_eq!(history[0].as_str(), "selection");
-        assert_eq!(history[1].as_str(), "previous");
-    }
-
-    #[test]
-    fn samples_are_deduplicated_and_bounded() {
-        let (tx, rx) = sync_channel(64);
-        let mut history = Vec::new();
-        for n in 0..55 {
-            tx.send(Some(n.to_string())).unwrap();
-        }
-        tx.send(Some("9".into())).unwrap();
-        assert!(update_history(&mut history, &rx));
-        assert_eq!(history.len(), 50);
-        assert_eq!(history[0].as_str(), "9");
-        assert_eq!(history[1].as_str(), "54");
-        assert_eq!(history.iter().filter(|s| s.as_str() == "9").count(), 1);
-        tx.send(None).unwrap();
-        tx.send(Some("9".into())).unwrap();
-        assert!(!update_history(&mut history, &rx));
     }
 
     #[test]
@@ -418,3 +300,6 @@ mod tests {
 
 #[cfg(test)]
 mod bench;
+
+#[cfg(test)]
+mod wayland_tests;

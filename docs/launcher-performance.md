@@ -223,7 +223,19 @@ GPU rendering and the cost of the history itself.
 
 With 80 result icons, a 540 × 607 logical panel at scale 1.2 and eight vertical clip bands, the number of custom glyphs passed to Glyphon fell from 640 to 10. The CPU time to prepare that icon batch fell from 29.56 µs to 6.75 µs in a headless Mesa llvmpipe test. This measures a single preparation step. Full frame time, presentation intervals and GPU memory require a desktop session.
 
-The hidden launcher's main loop uses a one-second maintenance timer. Wayland and IPC file descriptors stay armed for immediate wakeup. Visible caret and animation deadlines are unchanged. The launcher reloads its config on open and checks for changes while visible. A single worker polls clipboard text once per second with one queued sample. A stalled selection owner can delay subsequent clipboard updates. The UI continues processing input, and the `SlowClipboard` diagnostic measures the UI work of applying completed samples.
+The hidden launcher's main loop uses a one-second maintenance timer. Wayland and IPC file descriptors stay armed for immediate wakeup. Visible caret and animation deadlines are unchanged. The launcher reloads its config on open and checks for changes while visible.
+
+Clipboard history uses one persistent Wayland connection on a worker thread.
+The worker has no idle timer. It requests plain text from the same regular
+selection offer whose MIME list it checked. It ignores primary selection,
+marked secrets, binary data and invalid UTF-8. A new selection cancels any
+unfinished read. Transfers have a two-second deadline and a 1 MiB limit.
+
+The UI takes the latest history snapshot when opening or during its existing
+maintenance tick. Snapshots share the entry strings. `SlowClipboard` measures
+the UI cost of applying the snapshot and any completed Ctrl+V request.
+The private Sway check in CI offers text with a limited read count to verify
+that an idle launcher leaves the next read available for an explicit paste.
 
 For desktop comparisons, keep the same compositor, scale, frame scheduling options and driver. Use `HKS_PROFILE=1` and, on adapters with timestamp support, `HKS_GPU_PROFILE=1`. Compare opening, typing, scrolling, closing mid-scroll and reopening separately.
 

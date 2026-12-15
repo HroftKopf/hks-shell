@@ -91,6 +91,7 @@ jobs:
           WLR_LIBINPUT_NO_DEVICES: "1"
           WGPU_BACKEND: vulkan
         run: |
+          build_home=$HOME
           runtime=$(mktemp -d)
           export XDG_RUNTIME_DIR="$runtime" HOME="$runtime/home"
           mkdir "$HOME"
@@ -118,6 +119,11 @@ jobs:
             exit 1
           fi
           export WAYLAND_DISPLAY="$display"
+          # This test owns the selection only on this private compositor.
+          HOME="$build_home" HKS_TEST_CLIPBOARD=1 cargo test --offline --locked \
+            --config 'profile.dev.package."*".opt-level=0' ${{ matrix.args }} \
+            --bin hks-shell clipboard::wayland_tests::private_sway_history \
+            -- --ignored --exact --nocapture
           python3 -B scripts/profile_launcher.py \
             --binary target/debug/hks-shell --cycles "$CYCLES" --idle-seconds 2 --output "$runtime/report.json"
           if [[ "$CYCLES" == 100 ]]

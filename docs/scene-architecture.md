@@ -50,8 +50,8 @@ existing machine-readable markers remain unchanged.
 ## Known boundaries
 
 The launcher renderer and standalone window host still contain large methods.
-Clipboard history uses a background polling worker, not a single persistent
-data-control offer subscription. Active-output selection, full configuration
-compatibility and event-driven service updates remain separate follow-up work.
+Clipboard history subscribes to one seat at a time. It relies on applications
+to mark confidential offers. Active-output selection and event-driven service
+updates remain separate follow-up work.
 Do not infer physical presentation latency or cross-compositor visual fidelity
 from the headless checks alone.
