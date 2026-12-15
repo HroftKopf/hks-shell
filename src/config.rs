@@ -27,7 +27,7 @@ pub const CORNER_RADIUS: f32 = 27.0;
 pub const CORNER_TRANSITION: f32 = 1.0;
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     pub theme: Theme,
     pub launcher: Launcher,
@@ -38,7 +38,7 @@ pub struct Config {
     pub notifications: Notifications,
 }
 #[derive(Debug, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Launcher {
     /// Legacy key, accepted but ignored. See LAUNCHER_WIDTH.
     pub width: i32,
@@ -49,7 +49,7 @@ pub struct Launcher {
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Glass {
     /// Backdrop tint as `#RRGGBB` (darkens the frost for contrast).
     pub tint: String,
@@ -134,24 +134,92 @@ impl Default for Glass {
     }
 }
 
+fn section<T: serde::de::DeserializeOwned + Default>(table: &mut toml::Table, key: &str) -> T {
+    let Some(value) = table.remove(key) else {
+        return T::default();
+    };
+    serde_ignored::deserialize(value, |path| {
+        log::warn!("unknown config key {key}.{path}");
+    })
+    .unwrap_or_else(|error| {
+        log::warn!("ignoring invalid config section {key}: {}", error.message());
+        T::default()
+    })
+}
+
+/// Only used after a syntax error. Reparse independent top-level tables with
+/// the normal TOML parser. Keep nested per-app preferences with notifications.
+/// Never use these fragments to write the user's file.
+fn recover_tables(text: &str) -> toml::Table {
+    let mut result = toml::Table::new();
+    let mut block = String::new();
+    for line in text.split_inclusive('\n') {
+        let header = line
+            .trim_start()
+            .strip_prefix('[')
+            .and_then(|s| s.split_once(']'))
+            .map(|(key, _)| key.trim());
+        if header.is_some_and(|key| !key.contains('.')) {
+            if let Ok(table) = block.parse::<toml::Table>() {
+                result.extend(table);
+            }
+            block.clear();
+        }
+        block.push_str(line);
+    }
+    if let Ok(table) = block.parse::<toml::Table>() {
+        result.extend(table);
+    }
+    result
+}
+
 impl Config {
-    /// Load the config, falling back to defaults if the file is missing or
-    /// invalid (a parse error is logged, not fatal).
+    /// Unknown keys from another release are preserved by the editor. A bad
+    /// value only resets the section containing it. Recovery is read-only.
     pub fn load() -> Self {
         let Some(path) = path() else {
             return Self::default();
         };
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(_) => return Self::default(), // no file → defaults
-        };
-        match toml::from_str(&text) {
-            Ok(config) => config,
-            Err(err) => {
-                eprintln!("hks-shell: ignoring invalid {}: {err}", path.display());
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                log::warn!("unable to read {}: {e}", path.display());
                 Self::default()
             }
         }
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut table = match text.parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(error) => {
+                log::warn!("invalid config syntax: {}", error.message());
+                recover_tables(text)
+            }
+        };
+        let config = Self {
+            theme: section(&mut table, "theme"),
+            launcher: section(&mut table, "launcher"),
+            glass: section(&mut table, "glass"),
+            #[cfg(not(feature = "launcher-only"))]
+            sound: section(&mut table, "sound"),
+            #[cfg(not(feature = "launcher-only"))]
+            notifications: section(&mut table, "notifications"),
+            #[cfg(feature = "launcher-only")]
+            sound: Sound,
+            #[cfg(feature = "launcher-only")]
+            notifications: Notifications,
+        };
+        #[cfg(feature = "launcher-only")]
+        {
+            table.remove("sound");
+            table.remove("notifications");
+        }
+        for key in table.keys() {
+            log::warn!("unknown config key {key}");
+        }
+        config
     }
 
     /// Client-side glass appearance derived from the config.
@@ -260,6 +328,64 @@ fn parse_hex(hex: &str) -> Option<[f32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::{Config, parse_hex};
+
+    #[test]
+    fn new_keys_and_bad_types_do_not_reset_other_sections() {
+        let cfg = Config::parse(
+            r#"
+            theme = "dark"
+            future = true
+            [launcher]
+            position_percent = 54
+            animation = "new"
+            [glass]
+            launcher_opacity = "typo"
+            [notifications]
+            history = false
+            future_option = 7
+        "#,
+        );
+        assert_eq!(cfg.theme, super::Theme::Dark);
+        assert_eq!(cfg.launcher.position_percent, Some(54));
+        assert_eq!(cfg.glass, super::Glass::default());
+        #[cfg(not(feature = "launcher-only"))]
+        assert!(!cfg.notifications.history);
+    }
+
+    #[test]
+    fn broken_table_syntax_preserves_valid_neighbors() {
+        let cfg = Config::parse(
+            r#"
+            theme = "dark"
+            [launcher]
+            position_percent = [
+            [glass] # user preference
+            base_alpha = 0.6
+            [notifications]
+            sounds = false
+            [notifications.apps.browser]
+            banners = false
+        "#,
+        );
+        assert_eq!(cfg.theme, super::Theme::Dark);
+        assert_eq!(cfg.launcher, super::Launcher::default());
+        assert_eq!(cfg.glass.opacity, 0.6);
+        #[cfg(not(feature = "launcher-only"))]
+        {
+            assert!(!cfg.notifications.sounds);
+            assert!(!cfg.notifications.apps["browser"].banners);
+        }
+    }
+
+    #[test]
+    fn recovery_reader_accepts_shipped_and_legacy_configs() {
+        for text in [
+            include_str!("../config/default.toml"),
+            "theme='macos-style'\n[glass]\nbase_alpha=0.1",
+        ] {
+            assert_eq!(Config::parse(text), toml::from_str(text).unwrap());
+        }
+    }
 
     #[test]
     fn shell_preferences_do_not_override_launcher_settings() {

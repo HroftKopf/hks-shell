@@ -3,7 +3,7 @@ use super::{Config, Theme, path};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Notifications {
     pub enabled: bool,
     pub sounds: bool,
@@ -33,7 +33,7 @@ impl Default for Notifications {
     }
 }
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct NotificationApp {
     pub enabled: bool,
     pub sounds: bool,
@@ -59,7 +59,7 @@ impl Notifications {
     }
 }
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Sound {
     pub interface_sounds: bool,
     pub alert_volume: u32,
@@ -309,6 +309,14 @@ fn edit_config(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::Config;
+
+    #[test]
+    fn older_editor_preserves_future_keys_and_rejects_broken_values() {
+        let input = "future = 1\n[glass]\nfuture_option = 'on' # keep\n";
+        let result = super::update_position_text(input, 55).unwrap();
+        assert!(result.contains(input));
+        assert!(super::update_position_text("[glass]\nopacity='broken'", 55).is_err());
+    }
 
     #[test]
     fn settings_position_preserves_legacy_defaults_and_comments() {

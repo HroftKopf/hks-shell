@@ -1,0 +1,5 @@
+# The first CI pass checks direct dependencies with cargo-deny's defaults.
+# Report unsound and unmaintained crates further down the graph as well.
+[advisories]
+unmaintained = "transitive"
+unsound = "transitive"

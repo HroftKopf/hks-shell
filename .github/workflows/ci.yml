@@ -167,8 +167,6 @@ jobs:
     name: Dependency advisory report
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Existing advisories must be triaged before this becomes a required check.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,6 +174,10 @@ jobs:
       - name: Install cargo-deny
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          cargo install cargo-deny --locked
+          cargo install cargo-deny --locked --version 0.22.3
       - name: Check dependency advisories
-        run: cargo deny check advisories
+        run: cargo deny --locked check advisories
+      - name: Report transitive maintenance and soundness advisories
+        run: |
+          cargo deny --locked --config .github/deny-transitive.toml check \
+            --warn unmaintained --warn unsound advisories
