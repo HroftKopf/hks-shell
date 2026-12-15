@@ -4,7 +4,7 @@ use super::{App, UI_SCALE};
 use crate::renderer::{BAR_H, RESULTS_TOP, ROW_H, row_at};
 use crate::search::{Action, ResultSource, SearchResult};
 use smithay_client_toolkit::seat::keyboard::{
-    KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+    KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo,
 };
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
@@ -18,6 +18,13 @@ impl App {
     /// Apply a key press to the search query. Shared by press and key-repeat.
     fn handle_key(&mut self, event: &KeyEvent) {
         if self.close_anim.is_some() || self.tab_input_locked {
+            return;
+        }
+        if self.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V) {
+            if self.pending_paste.is_none() {
+                self.pending_paste = Some(crate::clipboard::read_query_async());
+                self.paste_cancelled = false;
+            }
             return;
         }
         match event.keysym {
@@ -122,7 +129,11 @@ impl App {
         if self.launcher.cursor == 0 {
             return;
         }
-        let prev = self.launcher.adjacent_cursor(-1);
+        let prev = if self.keyboard_ctrl {
+            self.launcher.previous_word()
+        } else {
+            self.launcher.adjacent_cursor(-1)
+        };
         self.launcher
             .query
             .replace_range(prev..self.launcher.cursor, "");
@@ -154,12 +165,16 @@ impl App {
             self.held_key = None;
             return;
         }
-        let Some(key) = self.held_key else {
+        let Some((key, _)) = self.held_key else {
+            return;
+        };
+        let Some((delay, interval)) = self.repeat_timing else {
+            self.held_key = None;
             return;
         };
         let now = Instant::now();
-        if now.duration_since(self.nav_press) < Duration::from_millis(250)
-            || now.duration_since(self.nav_last) < Duration::from_millis(28)
+        if now.duration_since(self.nav_press) < delay
+            || (self.nav_last != self.nav_press && now.duration_since(self.nav_last) < interval)
         {
             return;
         }
@@ -391,6 +406,9 @@ impl SeatHandler for App {
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
         {
+            self.held_key = None;
+            self.keyboard_ctrl = false;
+            self.paste_cancelled = true;
             keyboard.release();
         }
     }
@@ -540,6 +558,8 @@ impl KeyboardHandler for App {
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
+        self.held_key = None;
+        self.keyboard_ctrl = false;
     }
 
     fn leave(
@@ -550,6 +570,9 @@ impl KeyboardHandler for App {
         _surface: &wl_surface::WlSurface,
         _serial: u32,
     ) {
+        self.held_key = None;
+        self.keyboard_ctrl = false;
+        self.paste_cancelled = true;
     }
 
     fn press_key(
@@ -565,16 +588,18 @@ impl KeyboardHandler for App {
         }
         self.handle_key(&event);
         // Arm manual key-repeat for arrows and backspace.
-        if matches!(
-            event.keysym,
-            Keysym::Up
-                | Keysym::Down
-                | Keysym::Left
-                | Keysym::Right
-                | Keysym::BackSpace
-                | Keysym::Delete
-        ) {
-            self.held_key = Some(event.keysym);
+        if self.repeat_timing.is_some()
+            && matches!(
+                event.keysym,
+                Keysym::Up
+                    | Keysym::Down
+                    | Keysym::Left
+                    | Keysym::Right
+                    | Keysym::BackSpace
+                    | Keysym::Delete
+            )
+        {
+            self.held_key = Some((event.keysym, event.raw_code));
             let now = Instant::now();
             self.nav_press = now;
             self.nav_last = now;
@@ -590,7 +615,9 @@ impl KeyboardHandler for App {
         event: KeyEvent,
     ) {
         // A held Tab must not start another transition when the lock clears.
-        if matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab) {
+        if matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
+            || (self.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V))
+        {
             return;
         }
         self.handle_key(&event);
@@ -604,7 +631,7 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if self.held_key == Some(event.keysym) {
+        if self.held_key.is_some_and(|(_, code)| code == event.raw_code) {
             self.held_key = None;
         }
     }
@@ -615,9 +642,29 @@ impl KeyboardHandler for App {
         _queue_handle: &QueueHandle<Self>,
         _keyboard: &wl_keyboard::WlKeyboard,
         _serial: u32,
-        _modifiers: Modifiers,
+        modifiers: Modifiers,
         _raw_modifiers: RawModifiers,
         _layout: u32,
     ) {
+        self.keyboard_ctrl = modifiers.ctrl;
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        info: RepeatInfo,
+    ) {
+        self.repeat_timing = match info {
+            RepeatInfo::Disable => {
+                self.held_key = None;
+                None
+            }
+            RepeatInfo::Repeat { rate, delay } => Some((
+                Duration::from_millis(u64::from(delay)),
+                Duration::from_secs_f64(1.0 / f64::from(rate.get())),
+            )),
+        };
     }
 }

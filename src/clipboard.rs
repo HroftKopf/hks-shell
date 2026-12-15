@@ -68,6 +68,42 @@ fn current() -> Option<String> {
     }
 }
 
+/// Read the live selection for Ctrl+V on a background thread. Unlike history,
+/// this is an explicit user action and does not rely on a stale sample.
+pub fn read_query_async() -> Receiver<Option<String>> {
+    let (tx, rx) = sync_channel(1);
+    std::thread::spawn(move || {
+        let text = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text)
+            .ok()
+            .and_then(|(reader, _)| read_query_text(reader));
+        let _ = tx.send(text);
+    });
+    rx
+}
+
+fn read_query_text(reader: impl Read) -> Option<String> {
+    const MAX_QUERY_PASTE: u64 = 16 * 1024;
+    let mut bytes = Vec::new();
+    reader.take(MAX_QUERY_PASTE + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_QUERY_PASTE {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let text: String = text
+        .chars()
+        .filter_map(|ch| {
+            if ch.is_whitespace() {
+                Some(' ')
+            } else if ch.is_control() {
+                None
+            } else {
+                Some(ch)
+            }
+        })
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// Set the clipboard to `text` (served by a background thread until replaced).
 pub fn set(text: &str) {
     let source = Source::Bytes(text.as_bytes().into());
@@ -219,6 +255,16 @@ fn preview(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_paste_is_single_line_and_bounded() {
+        assert_eq!(
+            read_query_text("Привет\nмир\t!\0".as_bytes()).as_deref(),
+            Some("Привет мир !")
+        );
+        assert!(read_query_text(&b" \n"[..]).is_none());
+        assert!(read_query_text(&vec![b'a'; 16 * 1024 + 1][..]).is_none());
+    }
 
     #[test]
     fn a_stalled_selection_does_not_block_history() {

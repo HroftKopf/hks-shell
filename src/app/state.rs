@@ -74,6 +74,22 @@ impl LauncherState {
                 .map_or(self.query.len(), |(i, _)| self.cursor + i)
         }
     }
+    /// Previous word boundary: skip trailing whitespace, then one run of
+    /// word characters or punctuation. Return a UTF-8 byte offset.
+    pub(super) fn previous_word(&self) -> usize {
+        let prefix = self.query[..self.cursor].trim_end_matches(char::is_whitespace);
+        let Some(last) = prefix.chars().next_back() else {
+            return 0;
+        };
+        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let word = is_word(last);
+        prefix
+            .char_indices()
+            .rev()
+            .find(|&(_, ch)| ch.is_whitespace() || is_word(ch) != word)
+            .map_or(0, |(i, ch)| i + ch.len_utf8())
+    }
+
     /// First selectable row (skips separators / info rows), or 0 if none.
     pub(super) fn first_selectable(&self) -> usize {
         self.results
@@ -98,6 +114,22 @@ mod tests {
             assert_eq!(state.adjacent_cursor(-1), prev);
             assert_eq!(state.adjacent_cursor(1), next);
         }
+    }
+
+    #[test]
+    fn word_deletion_respects_unicode_and_punctuation() {
+        let mut state = LauncherState {
+            query: "привет, мир  ".into(),
+            ..Default::default()
+        };
+        state.cursor = state.query.len();
+        assert_eq!(&state.query[state.previous_word()..], "мир  ");
+        state.cursor = state.previous_word();
+        assert_eq!(state.previous_word(), "привет".len());
+        state.cursor = state.previous_word();
+        assert_eq!(state.previous_word(), 0);
+        state.cursor = 0;
+        assert_eq!(state.previous_word(), 0);
     }
 
     #[test]

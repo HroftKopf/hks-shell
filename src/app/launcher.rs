@@ -44,11 +44,37 @@ impl App {
 
     /// Drain completed reads without waiting on the selection owner.
     pub fn tick_clipboard(&mut self, updates: &std::sync::mpsc::Receiver<Option<String>>) {
+        self.tick_paste();
         if !crate::clipboard::update_history(&mut self.clipboard_history, updates) {
             return;
         }
         if self.launcher.mode == Mode::Clipboard && self.ui.is_some() && !self.mode_chooser_active()
         {
+            self.on_query_changed();
+        }
+    }
+
+    fn tick_paste(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(pending) = &self.pending_paste else {
+            return;
+        };
+        let text = match pending.try_recv() {
+            Ok(text) => text,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        self.pending_paste = None;
+        if self.paste_cancelled
+            || self.ui.is_none()
+            || self.close_anim.is_some()
+            || self.tab_input_locked
+        {
+            return;
+        }
+        if let Some(text) = text {
+            self.launcher.query.insert_str(self.launcher.cursor, &text);
+            self.launcher.cursor += text.len();
             self.on_query_changed();
         }
     }

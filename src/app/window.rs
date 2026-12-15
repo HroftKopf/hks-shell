@@ -61,6 +61,8 @@ impl App {
         }
         self.dirty = false;
         self.held_key = None;
+        self.keyboard_ctrl = false;
+        self.paste_cancelled = true;
         self.pointer_serial = 0;
         self.cursor_is_pointer = false;
         self.launcher.reset();
@@ -201,6 +203,8 @@ impl App {
         }
         self.window_phase = WindowPhase::Closing;
         self.held_key = None;
+        self.keyboard_ctrl = false;
+        self.paste_cancelled = true;
         self.scrollbar_drag = None;
         let pose = self
             .intro_t()
@@ -219,6 +223,8 @@ impl App {
         self.close_anim = None;
         self.tab_input_locked = false;
         self.held_key = None;
+        self.keyboard_ctrl = false;
+        self.paste_cancelled = true;
         self.scrollbar_drag = None;
         self.intro_active = false;
         self.intro_armed = false;
