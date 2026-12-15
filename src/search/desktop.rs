@@ -290,7 +290,8 @@ mod tests {
 
     #[test]
     fn higher_priority_entries_mask_lower_ones_even_when_hidden() {
-        let base = std::env::temp_dir().join(format!("hks-desktop-priority-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("hks-desktop-priority-{}", std::process::id()));
         let user = base.join("user/applications");
         let system = base.join("system/applications");
         std::fs::create_dir_all(&user).unwrap();
