@@ -408,7 +408,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Preview {
             wl_keyboard::Event::Leave { surface, .. } if surface == s.surface => {
                 if let Some(settings) = s.settings.as_mut() {
                     s.dirty |= settings.unfocus_search();
-                    s.dirty |= settings.close_sound_menu();
+                    s.dirty |= settings.close_menus();
                 }
             }
             wl_keyboard::Event::Key {
@@ -438,7 +438,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Preview {
                         s.dirty = true;
                         return;
                     }
-                    if settings.sound_menu_key(s.size, key) {
+                    if settings.menu_key(s.size, key) {
                         s.dirty = true;
                         return;
                     }
