@@ -170,14 +170,27 @@ references from your compositor configuration, stop the daemon and run
 
 ## Development
 
+The launcher entry point in [src/app.rs](src/app.rs) owns the Wayland
+connection state and shared services. In [src/app/](src/app/), `state.rs`
+holds the query and selection, `launcher.rs` updates results, and `input.rs`
+handles the keyboard and pointer. Surface lifetime, Wayland callbacks and
+drawing are in `window.rs`, `wayland.rs` and `render.rs` respectively.
+
+Full Shell keeps window state in [src/settings.rs](src/settings.rs).
+Each category in [src/settings/](src/settings/) builds its own content.
+`controls.rs` supplies shared widgets, `input.rs` routes actions, and
+`scene.rs` combines the active page with the sidebar and window background.
+
 Run the headless checks with stable Rust, rustfmt, Clippy and the
 [build dependencies](INSTALL.md). The Python bridge tests require Python 3.11+
 with PyGObject. The IPC tests need permission to create local Unix sockets.
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets
-cargo clippy --locked --all-targets --features launcher-only
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --features launcher-only -- -D warnings
+cargo clippy --locked --all-targets --features lab -- -D warnings
+cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 cargo test --locked --features launcher-only
 cargo test --locked --features lab
@@ -185,6 +198,7 @@ cargo test --locked --all-features
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 ```
 
+CI treats Clippy warnings as errors for both editions with and without `lab`.
 The integration tests launch each binary with `--edition` and check that
 unavailable windows exit with code 2 before opening Wayland. CI runs
 `scripts/check_edition.py` against Cargo's dependency file to verify which

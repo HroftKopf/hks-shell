@@ -27,6 +27,13 @@ def main():
         # The external backend only belongs to the standalone experiment.
         (False, ["src/liquid_lab.rs", "assets/shaders/lab_resolve.wgsl"]),
     ]
+    # Every launcher module ships in both editions. Settings submodules
+    # (including nested page renderers) ship only in Full. Test modules
+    # must stay out of both production binaries.
+    for directory, expected in (("app", True), ("settings", full)):
+        for path in sorted(Path("src", directory).rglob("*.rs")):
+            checks.append((expected and path.name != "tests.rs", [str(path)]))
+
     errors = []
     for expected, paths in checks:
         for path in paths:
