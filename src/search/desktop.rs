@@ -1,6 +1,9 @@
 //! Installed-application provider: indexes `.desktop` files once at startup and
 //! fuzzy-matches the query against application names.
 
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
 use crate::launch::executable_exists;
 
 use freedesktop_desktop_entry::{DesktopEntry, Iter, default_paths, get_languages_from_env};
@@ -28,17 +31,36 @@ impl DesktopAppProvider {
     pub fn load() -> Self {
         let locales = get_languages_from_env();
         let desktops = current_desktops();
-        let mut apps = Vec::new();
+        Self::load_from_paths(default_paths(), &locales, &desktops)
+    }
 
-        for path in Iter::new(default_paths()) {
-            let Ok(entry) = DesktopEntry::from_path(path, Some(locales.as_slice())) else {
-                continue;
-            };
-            if !should_list(&entry, &desktops) {
-                continue;
-            }
-            if let Some(app) = AppEntry::from_desktop(&entry, &locales) {
-                apps.push(app);
+    fn load_from_paths(
+        paths: impl IntoIterator<Item = PathBuf>,
+        locales: &[String],
+        desktops: &[String],
+    ) -> Self {
+        let mut apps = Vec::new();
+        let mut seen = HashSet::new();
+
+        // XDG roots are ordered from highest to lowest priority. Reserve the
+        // ID before checking visibility: a hidden override masks lower roots.
+        for root in paths {
+            for path in Iter::new(std::iter::once(root.clone())) {
+                let Some(id) = desktop_id(&root, &path) else {
+                    continue;
+                };
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let Ok(mut entry) = DesktopEntry::from_path(path, Some(locales)) else {
+                    continue;
+                };
+                entry.appid = id;
+                if should_list(&entry, desktops)
+                    && let Some(app) = AppEntry::from_desktop(&entry, locales)
+                {
+                    apps.push(app);
+                }
             }
         }
 
@@ -47,6 +69,17 @@ impl DesktopAppProvider {
             matcher: SkimMatcherV2::default(),
         }
     }
+}
+
+/// Keep the historical ID without the .desktop suffix; nested paths use dashes.
+fn desktop_id(root: &Path, path: &Path) -> Option<String> {
+    Some(
+        path.strip_prefix(root)
+            .ok()?
+            .to_str()?
+            .strip_suffix(".desktop")?
+            .replace('/', "-"),
+    )
 }
 
 impl AppEntry {
@@ -237,6 +270,49 @@ mod tests {
     fn entry_with(lines: &[&str]) -> DesktopEntry {
         let input = format!("[Desktop Entry]\n{}\n", lines.join("\n"));
         DesktopEntry::from_str("/apps/org.test.App.desktop", &input, None::<&[&str]>).unwrap()
+    }
+
+    #[test]
+    fn higher_priority_entries_mask_lower_ones_even_when_hidden() {
+        let base = std::env::temp_dir().join(format!("hks-desktop-priority-{}", std::process::id()));
+        let user = base.join("user/applications");
+        let system = base.join("system/applications");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(system.join("nested")).unwrap();
+        let write = |path: &Path, body: &str| {
+            std::fs::write(path, format!("[Desktop Entry]\n{body}\n")).unwrap();
+        };
+        write(
+            &user.join("duplicate.desktop"),
+            "Type=Application\nName=User\nExec=app",
+        );
+        write(
+            &system.join("duplicate.desktop"),
+            "Type=Application\nName=System\nExec=app",
+        );
+        write(&user.join("hidden.desktop"), "Hidden=true");
+        write(
+            &system.join("hidden.desktop"),
+            "Type=Application\nName=Hidden system app\nExec=app",
+        );
+        write(
+            &user.join("nested-example.desktop"),
+            "Type=Application\nName=Nested override\nExec=app",
+        );
+        write(
+            &system.join("nested/example.desktop"),
+            "Type=Application\nName=Nested system app\nExec=app",
+        );
+        write(
+            &system.join("distinct.desktop"),
+            "Type=Application\nName=Distinct\nExec=app",
+        );
+
+        let provider = DesktopAppProvider::load_from_paths([user, system], &[], &[]);
+        let mut names: Vec<_> = provider.apps.iter().map(|app| app.name.as_str()).collect();
+        names.sort_unstable();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(names, ["Distinct", "Nested override", "User"]);
     }
 
     #[test]
