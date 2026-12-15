@@ -2,6 +2,7 @@
 name = "hks-shell"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 
 [features]
@@ -16,9 +17,9 @@ freedesktop-desktop-entry = "0.8.1"
 freedesktop-icons = "0.4.0"
 fuzzy-matcher = "0.3.7"
 glyphon = "0.12.0"
-libc = "0.2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 fasteval = "0.2"
+libc = "0.2"
 memchr = "2.8"
 percent-encoding = "2"
 pollster = "1.0.1"

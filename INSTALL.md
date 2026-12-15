@@ -2,6 +2,10 @@
 
 ## Requirements
 
+Development and CI use the Rust toolchain pinned in `rust-toolchain.toml`.
+With rustup, Cargo selects it automatically; system-packaged toolchains must
+satisfy the version declared in `Cargo.toml`.
+
 - Linux and Wayland with layer-shell and viewporter protocols.
 - A recent Rust toolchain compatible with the locked dependencies, C compiler,
   pkg-config, Wayland and xkbcommon development libraries.

@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUSTUP_TOOLCHAIN: stable
+  RUSTUP_TOOLCHAIN: 1.100.1
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - name: Check formatting
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --no-self-update
           cargo fmt --all -- --check
       - name: Test bridges and launcher profiler
         run: |
@@ -59,7 +59,7 @@ jobs:
             build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1 \
             sway mesa-vulkan-drivers fonts-dejavu-core foot wtype dbus-user-session
       - name: Install Rust and Clippy
-        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --no-self-update
       - name: Clippy (production and lab, deny warnings)
         run: |
           common=(--locked --all-targets --config 'profile.dev.package."*".opt-level=0' ${{ matrix.args }})
@@ -162,3 +162,20 @@ jobs:
             check_window target/debug/hks-shell --settings hks-shell-settings
             check_window target/debug/hks-shell-lab --glass-lab-scene hks-shell-glass-lab-scene
           fi
+
+  advisories:
+    name: Dependency advisory report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Existing advisories must be triaged before this becomes a required check.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo install cargo-deny --locked
+      - name: Check dependency advisories
+        run: cargo deny check advisories

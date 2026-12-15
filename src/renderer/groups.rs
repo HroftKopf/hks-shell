@@ -759,3 +759,52 @@ fn control_shader_is_valid_for_this_build() {
     assert!(has_fragment(fragment));
     assert_eq!(has_fragment("fs_lab"), cfg!(feature = "lab"));
 }
+
+#[test]
+fn all_shader_modules_validate() {
+    use wgpu::naga::{
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+    // lab_glass is a fragment appended to control_glass, not a standalone
+    // module. Test both actual build variants independently of feature flags.
+    for (name, source) in [
+        ("glass", include_str!("../../assets/shaders/glass.wgsl")),
+        ("panel", include_str!("../../assets/shaders/panel.wgsl")),
+        ("group", include_str!("../../assets/shaders/group.wgsl")),
+        (
+            "control_blur",
+            include_str!("../../assets/shaders/control_blur.wgsl"),
+        ),
+        (
+            "control_glass",
+            include_str!("../../assets/shaders/control_glass.wgsl"),
+        ),
+        (
+            "mode_symbols",
+            include_str!("../../assets/shaders/mode_symbols.wgsl"),
+        ),
+        (
+            "transition",
+            include_str!("../../assets/shaders/transition.wgsl"),
+        ),
+        (
+            "lab_resolve",
+            include_str!("../../assets/shaders/lab_resolve.wgsl"),
+        ),
+        (
+            "lab_glass",
+            concat!(
+                include_str!("../../assets/shaders/control_glass.wgsl"),
+                "\n",
+                include_str!("../../assets/shaders/lab_glass.wgsl")
+            ),
+        ),
+    ] {
+        let module = wgsl::parse_str(source)
+            .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
+        Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+}
