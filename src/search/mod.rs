@@ -407,3 +407,22 @@ fn clipboard_browse_keeps_distinct_entries_with_the_same_preview() {
         assert!(std::sync::Arc::ptr_eq(text, original));
     }
 }
+
+#[test]
+fn clipboard_query_is_case_insensitive_in_all_and_clipboard_modes() {
+    let search = Search {
+        providers: Vec::new(),
+        usage: usage::UsageStore::default(),
+    };
+    let clip: clipboard::Clip = "Привет мир".to_owned().into();
+    let clips = [clip];
+    for query in ["привет", "Привет", "ПРИВЕТ", "пРиВеТ"] {
+        let all = search.query(Mode::All, query, &clips);
+        let dedicated = clipboard::results(&clips, query);
+        for rows in [all, dedicated] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].title, "Привет мир");
+            assert!(matches!(&rows[0].action, Action::Copy { .. }));
+        }
+    }
+}
