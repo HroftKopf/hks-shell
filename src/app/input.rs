@@ -20,6 +20,26 @@ impl App {
         if self.close_anim.is_some() || self.tab_input_locked {
             return;
         }
+        if self.keyboard_ctrl {
+            match event.keysym {
+                Keysym::a | Keysym::A => {
+                    self.launcher.place_cursor(0, false);
+                    self.place_text_cursor(self.launcher.query.len(), true);
+                    return;
+                }
+                Keysym::c | Keysym::C | Keysym::x | Keysym::X => {
+                    if let Some(range) = self.launcher.selection_range() {
+                        crate::clipboard::set(&self.launcher.query[range]);
+                        if matches!(event.keysym, Keysym::x | Keysym::X) {
+                            self.launcher.replace_selection("");
+                            self.on_query_changed();
+                        }
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V) {
             if self.pending_paste.is_none() {
                 self.pending_paste = Some(crate::clipboard::read_query_async());
@@ -67,13 +87,19 @@ impl App {
             Keysym::Right => {
                 // At the end of the line, → accepts the inline `in:` completion
                 // (fish-style); otherwise it just moves the cursor.
-                if self.launcher.cursor == self.launcher.query.len()
+                if !self.keyboard_ctrl
+                    && !self.keyboard_shift
+                    && self.launcher.selection_range().is_none()
+                    && self.launcher.cursor == self.launcher.query.len()
                     && let Some(accept) = self.launcher.ghost_accept.take()
                 {
                     self.fill_query(accept);
                     return;
                 }
-                if self.launcher.cursor == self.launcher.query.len()
+                if !self.keyboard_ctrl
+                    && !self.keyboard_shift
+                    && self.launcher.selection_range().is_none()
+                    && self.launcher.cursor == self.launcher.query.len()
                     && let Some((_, accept)) = self.result_completion()
                 {
                     self.fill_query(accept);
@@ -91,11 +117,11 @@ impl App {
             Keysym::Delete => self.delete_forward(),
             _ => {
                 if let Some(text) = &event.utf8
+                    && !self.keyboard_ctrl
                     && !text.is_empty()
                     && !text.chars().any(char::is_control)
                 {
-                    self.launcher.query.insert_str(self.launcher.cursor, text);
-                    self.launcher.cursor += text.len();
+                    self.launcher.replace_selection(text);
                     self.on_query_changed();
                 }
             }
@@ -105,18 +131,34 @@ impl App {
     /// Move the text cursor left (`-1`) or right (`+1`) by one character,
     /// snapping the caret solid; the query text is unchanged so we only redraw.
     fn move_cursor(&mut self, dir: i32) {
-        let new = self.launcher.adjacent_cursor(dir);
+        let new = if !self.keyboard_shift
+            && let Some(range) = self.launcher.selection_range()
+        {
+            if dir < 0 { range.start } else { range.end }
+        } else if self.keyboard_ctrl {
+            if dir < 0 {
+                self.launcher.previous_word()
+            } else {
+                self.launcher.next_word()
+            }
+        } else {
+            self.launcher.adjacent_cursor(dir)
+        };
         self.set_cursor(new);
     }
 
     /// Place the caret at byte offset `pos` (clamped to a char boundary) and
     /// redraw. Resets the blink so the caret is solid right after moving.
     fn set_cursor(&mut self, pos: usize) {
-        let pos = pos.min(self.launcher.query.len());
-        if pos == self.launcher.cursor {
+        self.place_text_cursor(pos, self.keyboard_shift);
+    }
+
+    fn place_text_cursor(&mut self, pos: usize, extend: bool) {
+        let previous = (self.launcher.cursor, self.launcher.selection_anchor);
+        self.launcher.place_cursor(pos, extend);
+        if previous == (self.launcher.cursor, self.launcher.selection_anchor) {
             return;
         }
-        self.launcher.cursor = pos;
         self.caret_clock = Instant::now();
         // The inline `in:` ghost only shows with the caret at the end of the
         // line, so recompute it whenever the caret moves.
@@ -126,6 +168,12 @@ impl App {
 
     /// Delete the character before the caret (Backspace).
     fn delete_back(&mut self) {
+        if self.launcher.selection_range().is_some() {
+            self.launcher.replace_selection("");
+            self.on_query_changed();
+            return;
+        }
+        self.launcher.selection_anchor = None;
         if self.launcher.cursor == 0 {
             return;
         }
@@ -143,10 +191,20 @@ impl App {
 
     /// Delete the character at the caret (Delete).
     fn delete_forward(&mut self) {
+        if self.launcher.selection_range().is_some() {
+            self.launcher.replace_selection("");
+            self.on_query_changed();
+            return;
+        }
+        self.launcher.selection_anchor = None;
         if self.launcher.cursor >= self.launcher.query.len() {
             return;
         }
-        let next = self.launcher.adjacent_cursor(1);
+        let next = if self.keyboard_ctrl {
+            self.launcher.next_word()
+        } else {
+            self.launcher.adjacent_cursor(1)
+        };
         self.launcher
             .query
             .replace_range(self.launcher.cursor..next, "");
@@ -188,6 +246,17 @@ impl App {
             Keysym::Delete => self.delete_forward(),
             _ => {}
         }
+    }
+
+    fn query_cursor_at(&self, dx: f32, dy: f32, dragging: bool) -> Option<usize> {
+        if self.close_anim.is_some() || self.mode_chooser_active() || self.mode_merging {
+            return None;
+        }
+        let renderer = self.ui.as_ref()?.renderer.as_ref()?;
+        if !dragging && !renderer.query_hit(dx, dy) {
+            return None;
+        }
+        Some(renderer.query_byte_at(dx, &self.launcher.query))
     }
 
     /// Handle a left click at design-space coords: a mode button switches the
@@ -405,6 +474,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.launcher.text_drag = false;
             pointer.release();
         }
         if capability == Capability::Keyboard
@@ -412,6 +482,8 @@ impl SeatHandler for App {
         {
             self.held_key = None;
             self.keyboard_ctrl = false;
+            self.keyboard_shift = false;
+            self.launcher.text_drag = false;
             self.paste_cancelled = true;
             keyboard.release();
         }
@@ -458,6 +530,7 @@ impl PointerHandler for App {
                     PointerEventKind::Leave { .. } => {
                         self.cursor_is_pointer = false;
                         self.scrollbar_drag = None;
+                        self.launcher.text_drag = false;
                     }
                     _ => {}
                 }
@@ -500,10 +573,24 @@ impl PointerHandler for App {
                         self.update_cursor(dx, dy);
                         continue;
                     }
+                    if let Some(pos) = self.query_cursor_at(dx, dy, false) {
+                        self.place_text_cursor(pos, self.keyboard_shift);
+                        self.launcher.selection_anchor.get_or_insert(self.launcher.cursor);
+                        self.launcher.text_drag = true;
+                        self.update_cursor(dx, dy);
+                        continue;
+                    }
                     self.handle_click(dx, dy);
                     return;
                 }
                 PointerEventKind::Release { button, .. } if *button == 0x110 => {
+                    if self.launcher.text_drag {
+                        let (dx, dy) = self.panel_position(event.position.0, event.position.1);
+                        if let Some(pos) = self.query_cursor_at(dx, dy, true) {
+                            self.place_text_cursor(pos, true);
+                        }
+                        self.launcher.text_drag = false;
+                    }
                     if self.scrollbar_drag.take().is_some() {
                         self.report_scroll("drag-release");
                         let (dx, dy) = self.panel_position(event.position.0, event.position.1);
@@ -514,6 +601,12 @@ impl PointerHandler for App {
                 // Track the pointer for the copy-button hover + cursor + row hover.
                 PointerEventKind::Motion { .. } => {
                     let (dx, dy) = self.panel_position(event.position.0, event.position.1);
+                    if self.launcher.text_drag {
+                        if let Some(pos) = self.query_cursor_at(dx, dy, true) {
+                            self.place_text_cursor(pos, true);
+                        }
+                        continue;
+                    }
                     if self.scrollbar_drag.is_some() {
                         self.drag_scrollbar(dy);
                         self.update_scrollbar_hover(Some((dx, dy)));
@@ -525,6 +618,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.scrollbar_drag = None;
+                    self.launcher.text_drag = false;
                     self.update_scrollbar_hover(None);
                     self.update_mode_hover(None);
                     self.update_copy_hover(None);
@@ -564,6 +658,7 @@ impl KeyboardHandler for App {
     ) {
         self.held_key = None;
         self.keyboard_ctrl = false;
+        self.keyboard_shift = false;
     }
 
     fn leave(
@@ -576,6 +671,8 @@ impl KeyboardHandler for App {
     ) {
         self.held_key = None;
         self.keyboard_ctrl = false;
+        self.keyboard_shift = false;
+        self.launcher.text_drag = false;
         self.paste_cancelled = true;
     }
 
@@ -654,6 +751,7 @@ impl KeyboardHandler for App {
         _layout: u32,
     ) {
         self.keyboard_ctrl = modifiers.ctrl;
+        self.keyboard_shift = modifiers.shift;
     }
 
     fn update_repeat_info(

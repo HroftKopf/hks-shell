@@ -293,6 +293,7 @@ struct Uniforms {
     inline_hint: [f32; 4],
     merge: [f32; 4],
     interaction: [f32; 4], // x = scrollbar hover/drag, y = magnifier blend weight
+    query_selection: [f32; 4], // x/y = clipped logical text selection edges
     own_icon_tiles: OwnIconTiles,
 }
 
@@ -471,6 +472,7 @@ impl Uniforms {
             inline_hint: [0.0; 4],
             merge: [0.0; 4],
             interaction: [0.0, 1.0, 1.0, 0.0],
+            query_selection: [0.0; 4],
             own_icon_tiles: [[0; 4]; 2],
         }
     }
@@ -621,6 +623,7 @@ pub struct Renderer {
     /// query keeps its caret/tail visible instead of running under the mode
     /// buttons. 0 until the text overflows the input area.
     input_scroll: f32,
+    query_selection: Option<std::ops::Range<usize>>,
     /// Left edge for result titles (physical px): smaller for the icon-less
     /// empty-state message so it isn't indented under a missing tile.
     results_left: f32,
@@ -1147,6 +1150,7 @@ impl Renderer {
             caret_base_x: CHIP_LEFT + 62.0 + CHIP_GAP,
             caret_offset: -0.9,
             input_scroll: 0.0,
+            query_selection: None,
             results_left: RESULT_LEFT,
             sel_grow: 1.0,
             reveal_t: REVEAL_IDLE,
@@ -1497,6 +1501,67 @@ impl Renderer {
             self.glyphs_dirty = true;
             self.write_uniforms();
         }
+    }
+
+    // The search glyphs are shaped in logical coordinates. Interpolate within
+    // a glyph cluster rather than assuming a fixed width for Cyrillic or Latin.
+    fn query_x(&self, text: &str, pos: usize) -> f32 {
+        if pos == 0 {
+            return 0.0;
+        }
+        if pos >= text.len() {
+            return self.query_line_w;
+        }
+        for glyph in self.text_buffer.layout_runs().flat_map(|run| run.glyphs.iter()) {
+            if glyph.start <= pos && pos < glyph.end
+                && let (Some(cluster), Some(prefix)) = (
+                    text.get(glyph.start..glyph.end),
+                    text.get(glyph.start..pos),
+                )
+            {
+                let fraction = prefix.chars().count() as f32 / cluster.chars().count().max(1) as f32;
+                return glyph.x + glyph.w * fraction;
+            }
+        }
+        self.query_line_w
+    }
+
+    pub(super) fn query_hit(&self, x: f32, y: f32) -> bool {
+        (0.0..BAR_H).contains(&y)
+            && x >= self.input_left / self.render_scale
+            && x <= self.mode_input_right(self.context.logical.0 as f32)
+    }
+
+    pub(super) fn query_byte_at(&self, x: f32, text: &str) -> usize {
+        let x = x - self.input_left / self.render_scale + self.input_scroll;
+        text.char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(text.len()))
+            .min_by(|&a, &b| {
+                (self.query_x(text, a) - x)
+                    .abs()
+                    .total_cmp(&(self.query_x(text, b) - x).abs())
+            })
+            .unwrap_or(0)
+    }
+
+    pub(super) fn set_query_selection(&mut self, selection: Option<std::ops::Range<usize>>) {
+        if self.query_selection != selection {
+            self.query_selection = selection;
+            self.write_uniforms();
+        }
+    }
+
+    fn query_selection_edges(&self) -> [f32; 4] {
+        let (Some(range), Some(text)) = (&self.query_selection, &self.input_shape_key) else {
+            return [0.0; 4];
+        };
+        let left = self.input_left / self.render_scale;
+        let right = self.mode_input_right(self.context.logical.0 as f32).max(left);
+        let offset = left - self.input_scroll;
+        let a = (offset + self.query_x(text, range.start)).clamp(left, right);
+        let b = (offset + self.query_x(text, range.end)).clamp(left, right);
+        [a.min(b), a.max(b), 0.0, 0.0]
     }
 
     /// Set the inline `in:<dir>` completion shown dim after the query (empty
@@ -2040,6 +2105,7 @@ impl Renderer {
         }
         uniforms.own_icon_tiles = self.own_icon_tiles;
         uniforms.inline_hint = self.inline_hint_layout();
+        uniforms.query_selection = self.query_selection_edges();
         uniforms.interaction[0] = if self.scrollbar_hover { 1.0 } else { 0.0 };
         uniforms.interaction[1] = self.scope_icon_blend.weights[0];
         uniforms.interaction[2] = self.merge_content_alpha();
@@ -2477,6 +2543,7 @@ impl Renderer {
         self.chip_text_left = CHIP_LEFT * scale;
         self.input_left = CHIP_LEFT * scale;
         self.input_scroll = 0.0;
+        self.query_selection = None;
         self.query_line_w = 0.0;
         self.caret_offset = -0.9;
         self.inline_hint_key = None;

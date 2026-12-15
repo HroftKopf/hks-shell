@@ -41,6 +41,7 @@ struct Uniforms {
     inline_hint: vec4<f32>,
     merge: vec4<f32>,
     interaction: vec4<f32>,
+    query_selection: vec4<f32>,
     own_icon_tiles: array<vec4<u32>,2>,
 };
 
@@ -399,7 +400,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let k=(1.0-smootherstep(-0.75,0.75,d))*coverage;
         // A gray plate in the light appearance separates the completion
         // from the launcher. Keep the existing white plate in dark mode.
-        let plate_rgb=mix(vec3<f32>(218.0,218.0,223.0)/255.0,vec3<f32>(1.0),dark);
+        let plate_rgb=mix(vec3<f32>(218.0,218.0,223.0)/255.0,vec3<f32>(236.0,236.0,239.0)/255.0,dark);
         let next_a=k+a*(1.0-k);
         rgb=(plate_rgb*k+rgb*a*(1.0-k))/max(next_a,0.00001);
         a=next_a;
@@ -418,11 +419,20 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     rgb = mix(rgb, u.palette[2].rgb, icon_cov);
     a = mix(a,1.0,icon_cov);
 
+    // Query selection sits behind the Glyphon text in the existing glass pass.
+    if u.query_selection.y > u.query_selection.x {
+        let half = vec2<f32>((u.query_selection.y-u.query_selection.x)*0.5, 12.0);
+        let center = vec2<f32>((u.query_selection.x+u.query_selection.y)*0.5, 27.0);
+        let k = (1.0-smootherstep(-0.5,0.5,sd_round_rect(p-center,half,2.0)))*coverage;
+        rgb = mix(rgb, mix(vec3<f32>(0.72,0.82,0.98),vec3<f32>(0.19,0.35,0.62),dark), k);
+        a = mix(a,1.0,k);
+    }
+
     // Text caret in the search bar; caret_alpha fades it for a smooth blink.
     if (u.caret_x > 0.5) {
         let cd = sd_control(p - vec2<f32>(u.caret_x, 27.0),0u);
         let ccov = (1.0 - smootherstep(-0.75, 0.75, cd)) * coverage * u.caret_alpha;
-        rgb = mix(rgb, vec3<f32>(0.0), ccov);
+        rgb = mix(rgb, mix(vec3<f32>(0.38),vec3<f32>(0.76),dark), ccov);
         a = mix(a,1.0,ccov);
     }
 

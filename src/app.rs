@@ -253,6 +253,7 @@ pub struct App {
     /// Held key for manual key-repeat (arrows + backspace), plus its timing.
     held_key: Option<(Keysym, u32)>,
     keyboard_ctrl: bool,
+    keyboard_shift: bool,
     repeat_timing: Option<(Duration, Duration)>,
     pending_paste: Option<std::sync::mpsc::Receiver<Option<String>>>,
     paste_cancelled: bool,
@@ -376,6 +377,7 @@ impl App {
             parked_renderer: None,
             held_key: None,
             keyboard_ctrl: false,
+            keyboard_shift: false,
             repeat_timing: Some((Duration::from_millis(250), Duration::from_millis(28))),
             pending_paste: None,
             paste_cancelled: false,

@@ -8,6 +8,8 @@ pub(super) struct LauncherState {
     /// Text cursor position as a byte offset into `query` (always on a char
     /// boundary). Insert/delete/left/right act here; the caret draws at it.
     pub(super) cursor: usize,
+    pub(super) selection_anchor: Option<usize>,
+    pub(super) text_drag: bool,
     /// Active search scope (Apps/Files), switched with Tab.
     pub(super) mode: Mode,
     pub(super) results: Vec<SearchResult>,
@@ -33,6 +35,8 @@ impl Default for LauncherState {
         Self {
             query: String::new(),
             cursor: 0,
+            selection_anchor: None,
+            text_drag: false,
             mode: Mode::All,
             results: Vec::new(),
             render_rows: Vec::new(),
@@ -50,6 +54,8 @@ impl LauncherState {
     pub(super) fn reset(&mut self) {
         self.query.clear();
         self.cursor = 0;
+        self.selection_anchor = None;
+        self.text_drag = false;
         self.mode = Mode::All;
         self.results.clear();
         self.render_rows.clear();
@@ -88,6 +94,47 @@ impl LauncherState {
             .rev()
             .find(|&(_, ch)| ch.is_whitespace() || is_word(ch) != word)
             .map_or(0, |(i, ch)| i + ch.len_utf8())
+    }
+
+    pub(super) fn selection_range(&self) -> Option<std::ops::Range<usize>> {
+        let anchor = self.selection_anchor?;
+        (anchor != self.cursor).then(|| anchor.min(self.cursor)..anchor.max(self.cursor))
+    }
+
+    pub(super) fn place_cursor(&mut self, pos: usize, extend: bool) {
+        let mut pos = pos.min(self.query.len());
+        while !self.query.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        if extend {
+            self.selection_anchor.get_or_insert(self.cursor);
+        } else {
+            self.selection_anchor = None;
+        }
+        self.cursor = pos;
+    }
+
+    pub(super) fn next_word(&self) -> usize {
+        let tail = &self.query[self.cursor..];
+        let trimmed = tail.trim_start_matches(char::is_whitespace);
+        let Some(first) = trimmed.chars().next() else {
+            return self.query.len();
+        };
+        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let word = is_word(first);
+        let start = self.cursor + tail.len() - trimmed.len();
+        trimmed
+            .char_indices()
+            .find(|&(_, ch)| ch.is_whitespace() || is_word(ch) != word)
+            .map_or(self.query.len(), |(i, _)| start + i)
+    }
+
+    pub(super) fn replace_selection(&mut self, text: &str) {
+        let range = self.selection_range().unwrap_or(self.cursor..self.cursor);
+        let start = range.start;
+        self.query.replace_range(range, text);
+        self.cursor = start + text.len();
+        self.selection_anchor = None;
     }
 
     /// First selectable row (skips separators / info rows), or 0 if none.
@@ -133,10 +180,34 @@ mod tests {
     }
 
     #[test]
+    fn word_navigation_and_selection_are_utf8_safe() {
+        let mut state = LauncherState {
+            query: "привет мир 🚀".into(),
+            ..Default::default()
+        };
+        state.place_cursor(state.next_word(), true);
+        assert_eq!(&state.query[state.selection_range().unwrap()], "привет");
+        state.place_cursor(state.next_word(), true);
+        assert_eq!(&state.query[state.selection_range().unwrap()], "привет мир");
+        state.replace_selection("да");
+        assert_eq!(state.query, "да 🚀");
+        assert_eq!(state.cursor, "да".len());
+        assert!(state.selection_range().is_none());
+        state.place_cursor(state.next_word(), false);
+        assert_eq!(state.cursor, state.query.len());
+        state.place_cursor(state.previous_word(), true);
+        assert_eq!(&state.query[state.selection_range().unwrap()], "🚀");
+        state.replace_selection("");
+        assert_eq!(state.query, "да ");
+    }
+
+    #[test]
     fn reopening_clears_query_selection_and_pending_completion() {
         let mut state = LauncherState {
             query: "old".into(),
             cursor: 3,
+            selection_anchor: Some(0),
+            text_drag: true,
             mode: Mode::Files,
             selected: 1,
             results: vec![SearchResult::info("No results", None)],
@@ -150,6 +221,7 @@ mod tests {
         state.reset();
         assert!(state.mode == Mode::All);
         assert!(state.query.is_empty() && state.cursor == 0);
+        assert!(state.selection_anchor.is_none() && !state.text_drag);
         assert_eq!(state.query.capacity(), capacity);
         assert!(state.results.is_empty() && state.render_rows.is_empty());
         assert!(!state.collapsing && state.selected == 0);

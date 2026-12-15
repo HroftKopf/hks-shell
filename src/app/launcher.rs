@@ -73,8 +73,7 @@ impl App {
             return;
         }
         if let Some(text) = text {
-            self.launcher.query.insert_str(self.launcher.cursor, &text);
-            self.launcher.cursor += text.len();
+            self.launcher.replace_selection(&text);
             self.on_query_changed();
         }
     }
@@ -96,6 +95,7 @@ impl App {
     /// search — used to accept an inline `in:` completion.
     pub(super) fn fill_query(&mut self, text: String) {
         self.launcher.query = text;
+        self.launcher.selection_anchor = None;
         self.launcher.cursor = self.launcher.query.len();
         self.on_query_changed();
     }
@@ -105,6 +105,7 @@ impl App {
     pub(super) fn result_completion(&self) -> Option<(String, String)> {
         if self.launcher.collapsing
             || self.mode_chooser_active()
+            || self.launcher.selection_range().is_some()
             || self.launcher.cursor != self.launcher.query.len()
             || !self.launcher.ghost_tail.is_empty()
             || self.launcher.query.trim().is_empty()
@@ -134,6 +135,7 @@ impl App {
         self.launcher.ghost_tail = String::new();
         self.launcher.ghost_accept = None;
         if !matches!(self.launcher.mode, Mode::All | Mode::Files)
+            || self.launcher.selection_range().is_some()
             || self.launcher.cursor != self.launcher.query.len()
         {
             return;

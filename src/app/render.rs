@@ -547,6 +547,7 @@ impl App {
         let (completion, inline_hint, calculator_hint) = if self.launcher.collapsing
             || self.mode_chooser_active()
             || placeholder
+            || self.launcher.selection_range().is_some()
             || self.launcher.cursor != self.launcher.query.len()
         {
             (String::new(), None, false)
@@ -579,6 +580,7 @@ impl App {
             renderer.set_chip("", 0.0);
             renderer.set_mode_highlight(mode_index, mode_pos, self.mode_merging);
             renderer.set_text(&text, placeholder, cursor);
+            renderer.set_query_selection(self.launcher.selection_range());
             renderer.set_ghost(&completion);
             renderer.set_hints(&hints, &sel_hints);
             renderer.set_answer(big_answer.as_deref());
