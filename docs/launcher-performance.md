@@ -1,5 +1,39 @@
 # Launcher performance
 
+## Release comparison
+
+Run this from a clean checkout in a Wayland terminal with Python 3.11+ and the
+[build prerequisites](../INSTALL.md#requirements). Both builds use the locked
+production profile. No install or daemon restart is required.
+
+```bash
+python3 -B scripts/profile_release.py
+```
+
+This opens the panel 101 times per edition on the active monitor. Keep focus
+on the same output. Use `--expected-scale 1.2` to check a particular scale or
+`--cycles 5 --idle-seconds 2` for a short run. `--edition full` and
+`--edition launcher` select one edition. `--binary` requires one of those
+flags. The script prints the directory containing four JSON files by default.
+Use `--output` with a new directory outside the indexed tree for a stable
+destination.
+
+Each edition starts two isolated processes. The `cold` process skips GPU
+prewarm and opens once. The `default` process prewarms, keeps its renderer,
+opens 100 times and samples idle CPU for 20 seconds. Each process requests
+its own Mesa and NVIDIA shader cache directories. The OS page cache is shared
+and drivers may have other caches. Compare cold first opens separately from
+setup time and the 99 reopens. The scripted session excludes the notification
+bridge, so Full measurements cover the launcher process alone.
+
+The reports include a SHA-256 digest and byte size for the actual executable.
+`checkout_revision` belongs to the profiler. CI saves the two source revisions
+in separate `.sha` files. The [release workflow](../.github/workflows/release-check.yml)
+compares both revisions within a single VM per edition. Its temporary home
+contains 100,000 empty files in 1,000 directories. Each pair uses headless
+Sway, software Vulkan and scale 1.2. The workflow retains numeric reports
+for 30 days. See [release results](release-0.1.0.md) for the measured revisions.
+
 ## Desktop profile
 
 Run this from the checkout in a Linux Wayland session with Python 3, Cargo and
@@ -75,6 +109,11 @@ It cannot verify an externally supplied binary or detect uncommitted changes. Fi
 - `cpu_percent` uses the daemon's user and system ticks, where 100% is one CPU
   core. `tick_percent` shows the resolution of this sample. Use longer idle
   periods when the result is below one tick.
+- `active.cpu_ms_per_cycle` divides the daemon CPU time between each opening
+  request and its hidden event by the number of cycles. `active.cpu_percent`
+  uses the corresponding wall time. This includes the visible memory sample
+  during cycle one. Pauses between cycles are excluded. Software rendering
+  can consume multiple CPU cores.
 - `pss_mib` apportions shared pages, while `rss_mib` counts them in full.
   On kernels exposing the breakdown, `pss_anon_mib`, `pss_file_mib` and
   `pss_shmem_mib` describe anonymous, file-backed and shared memory pages.
@@ -114,6 +153,11 @@ settings and workload fixed for comparisons.
   interval. Missing reports, steady frames and transitions between phases or
   cycles break the sequence. A compositor may estimate the presentation time.
   The reported refresh period, if nonzero, is a prediction.
+- `over_1_5_refresh_periods` counts intervals longer than 1.5 times the
+  refresh period reported for the later submission. Its denominator is
+  `intervals_with_refresh`. Both fields are absent if no positive refresh
+  periods are reported. This flags uneven pacing without classifying every
+  discard or extended interval as a dropped frame.
 - Compare `longest_display_interval` with `longest_present` and the preceding
   and following intervals. A blocked client can have queued frames still
   reaching the display. This trace cannot attribute a stall to a specific
@@ -142,6 +186,25 @@ checksums matched for 27, 32, 41 and 54 px.
 The extra decode affects previously unseen sizes and cache eviction. These
 figures describe the fixture's image payload and CPU work. Desktop PSS also
 includes the index, fonts, driver allocations and the rest of the daemon.
+
+## On-disk file worker
+
+Run the following manual tests with space for 100,000 empty files and 1,000
+directories in the temporary filesystem. A child test process indexes that
+directory as its home. The parent removes the fixture on return.
+
+```bash
+cargo test --locked --release --bin hks-shell file_worker_latency -- --ignored --nocapture
+cargo test --locked --release --no-default-features --features launcher-only --bin hks-shell file_worker_latency -- --ignored --nocapture
+```
+
+The test submits 4,000 obsolete requests and a final unique filename while
+the worker starts. It checks the returned name and measures common and
+specific searches after indexing. Each series has a warmup and 51 timed
+requests. The observer polls at 50 µs intervals. Results include queueing,
+matching, metadata reads and delivery to the observer. They exclude UI
+polling, layout and the next frame. The test also checks the order, stable
+IDs and scores of repeated results.
 
 ## Repeating the file search benchmark
 

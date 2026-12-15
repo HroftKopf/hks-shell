@@ -1,4 +1,4 @@
-//! Release-only manual timing. No home directory walk, Wayland session or file creation.
+//! Release-only manual timing. Uses synthetic paths or a private on-disk fixture.
 use super::*;
 use std::hint::black_box;
 use std::time::Instant;
@@ -50,6 +50,10 @@ fn measure(label: &str, mut work: impl FnMut() -> Vec<SearchResult>) {
         let rows = black_box(work());
         times.push(start.elapsed());
         assert_eq!(rows.len(), reference.len());
+        for (row, expected) in rows.iter().zip(&reference) {
+            assert_eq!(row.id, expected.id);
+            assert_eq!(row.score, expected.score);
+        }
     }
     times.sort_unstable();
     println!(
@@ -93,4 +97,72 @@ fn fixture() -> (FileProvider, usize) {
         },
         payload + storage,
     )
+}
+
+/// Exercise the production mailbox and real metadata reads. The worker takes
+/// its index root from HOME. Only a separate test process sees the fixture.
+#[test]
+#[ignore = "manual release timing, creates 100k files in a temporary directory"]
+fn file_worker_latency() {
+    use crate::search::background::Worker;
+    use std::{env, fs, process};
+    const FIXTURE: &str = "HKS_TEST_FILE_WORKER";
+    if env::var_os(FIXTURE).is_none() {
+        let home = env::temp_dir().join(format!("hks-worker-{}", process::id()));
+        fs::create_dir(&home).unwrap();
+        let run = || -> std::io::Result<process::ExitStatus> {
+            for i in 0..1000 {
+                let folder = home.join(format!("project-{i:04}"));
+                fs::create_dir(&folder)?;
+                for j in 0..100 {
+                    fs::File::create(folder.join(format!("report-{i:04}-{j:02}.pdf")))?;
+                }
+            }
+            process::Command::new(env::current_exe()?)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "search::files::bench::file_worker_latency",
+                    "--nocapture",
+                ])
+                .env(FIXTURE, &home)
+                .env("HOME", &home)
+                .status()
+        };
+        let status = run();
+        fs::remove_dir_all(&home).unwrap();
+        assert!(status.unwrap().success());
+        return;
+    }
+    assert_eq!(env::var_os("HOME"), env::var_os(FIXTURE));
+    let start = Instant::now();
+    let worker = Worker::spawn();
+    let wait = || {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(reply) = worker.take() {
+                return reply.rows;
+            }
+            assert!(Instant::now() < deadline, "file worker did not answer");
+            std::thread::sleep(Duration::from_micros(50));
+        }
+    };
+    for _ in 0..4000 {
+        assert!(worker.submit(Mode::Files, "obsolete"));
+    }
+    assert!(worker.submit(Mode::Files, "report-0999-99"));
+    let submitted = start.elapsed();
+    let rows = wait();
+    let indexed = start.elapsed();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "report-0999-99.pdf");
+    println!("4001 requests including worker startup {submitted:?}, latest reply {indexed:?}");
+    measure("worker common", || {
+        assert!(worker.submit(Mode::Files, "report"));
+        wait()
+    });
+    measure("worker specific", || {
+        assert!(worker.submit(Mode::Files, "report-0001-01"));
+        wait()
+    });
 }

@@ -15,7 +15,7 @@ case "${1:-}" in
     --help|-h) usage; exit 0 ;;
     --launcher) profile=launcher ;;
     --full) profile=full ;;
-    '') 
+    '')
         profile=full
         if [[ -f "$data/install-profile" ]]; then
             read -r profile < "$data/install-profile"

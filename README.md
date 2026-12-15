@@ -115,6 +115,10 @@ Close it using the compositor's usual close-window shortcut.
 | Up / Down (result list) | Navigate results |
 | Enter (result list) | Open selected item or copy a clipboard/calculator result |
 | Escape | Close the launcher from any search mode or the mode selector |
+| Ctrl+Left / Ctrl+Right | Move by word. Hold Shift to extend the selection |
+| Ctrl+Backspace / Ctrl+Delete | Delete the previous / next word |
+| Double click / drag | Select a word / extend the text selection |
+| Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V | Select all, copy, cut or paste query text |
 | `in:~/.config/ niri` | Search for matching files in a directory (All or Files mode) |
 | `.rs renderer` | Filter file search by extension and name (All or Files mode) |
 | `2+2` | Evaluate a calculator expression in All mode |
@@ -186,16 +190,20 @@ fragment and runtime options.
 
 ## Rendering and performance
 
-From a Wayland terminal, run `python3 scripts/profile_launcher.py` for a release build, 100 visible open/close cycles and a 20-second idle sample. The test instance has its own socket and leaves the installed daemon running. See [launcher performance](docs/launcher-performance.md) for a shorter run, metrics and cache benchmarks.
+Run `python3 -B scripts/profile_release.py` in a Wayland terminal to measure
+both release editions. Each gets one opening without GPU prewarm and 100
+normal open/close cycles followed by 20 seconds of idle sampling. Each run
+uses a private launcher socket. See [launcher performance](docs/launcher-performance.md)
+for short runs, search benchmarks and the meaning of each metric.
 
 The launcher uses wgpu with Vulkan by default, Glyphon for text and icons,
 a specialized analytic glass material, and reusable GPU composition resources.
 A separate experimental scene preview exercises a more general rendering
-architecture; it is not a finished settings window.
+architecture for development builds.
 
-Stage 5 is a measured development checkpoint. On Arch Linux / Niri, RTX 3060,
-Ryzen 5 5600X, 3440×1440 at 180 Hz, scale 1.2, with fixed canvas, frame callbacks
-and GPU prewarming enabled:
+The following figures are a historical desktop checkpoint. The test used
+Arch Linux with Niri, an RTX 3060 and Ryzen 5 5600X at 3440×1440, 180 Hz,
+scale 1.2, with fixed canvas, frame callbacks and GPU prewarming enabled.
 
 | Metric | Observed value |
 | --- | ---: |
@@ -281,9 +289,9 @@ See [Glass Lab](APPEARANCE.md#standalone-glass-lab) for the other modes.
 
 ## Project status
 
-The launcher is actively developed and tested on Arch Linux with Niri.
-Visual behavior and cross-compositor compatibility still require a live
-Wayland session.
+The [v0.1.0 release checklist](docs/release-0.1.0.md) tracks the stabilization
+branch, repeatable measurements and remaining desktop checks. The version
+in Cargo.toml identifies the development build. No release tag is implied.
 
 ## License
 
