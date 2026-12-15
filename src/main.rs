@@ -232,6 +232,7 @@ fn main() {
                 let _span = crate::perf::slow_span(crate::perf::Stage::SlowClipboard);
                 app.tick_clipboard(&clipboard_monitor);
             }
+            app.tick_search();
             app.update_caret();
             // The user may still be typing when an installation completes.
             // Finish the close animation and flush usage before switching.

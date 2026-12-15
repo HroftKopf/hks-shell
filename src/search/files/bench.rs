@@ -88,7 +88,7 @@ fn fixture() -> (FileProvider, usize) {
     let (payload, storage) = index.entry_bytes();
     (
         FileProvider {
-            index: Arc::new(OnceLock::from(index)),
+            index,
             scope_cache: Mutex::default(),
         },
         payload + storage,

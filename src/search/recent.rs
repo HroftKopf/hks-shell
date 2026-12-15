@@ -80,17 +80,17 @@ fn matches_app(line: &str, row: &SearchResult) -> bool {
         && fields.skip(2).eq(args.iter().map(String::as_str)))
 }
 
-pub fn recent_apps_capped(catalogue: &[SearchResult], n: usize) -> Vec<SearchResult> {
-    let Some(path) = apps_history_path() else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    resolve_recent(&text, catalogue, n)
+pub(super) fn read_apps() -> String {
+    apps_history_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default()
 }
 
-fn resolve_recent(text: &str, catalogue: &[SearchResult], n: usize) -> Vec<SearchResult> {
+pub(super) fn resolve_recent(
+    text: &str,
+    catalogue: &[SearchResult],
+    n: usize,
+) -> Vec<SearchResult> {
     let mut seen = HashSet::new();
     text.lines()
         .take(MAX_RECENT)

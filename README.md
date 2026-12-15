@@ -139,9 +139,20 @@ then installed emulators such as Kitty, foot and Alacritty. For example, set
 `TERMINAL=kitty` in the daemon's environment to prefer Kitty. If no terminal
 is found, the launcher stays open and prints a diagnostic.
 
-Recent apps are stored by desktop ID and resolved against the installed
-catalogue built at startup. Older history entries appear only when their command
-and title still match an installed application.
+The launcher watches XDG application directories for installed, changed and
+removed desktop entries, including user overrides. If inotify is unavailable,
+it retries with a background scan every minute. Recent apps are resolved by
+desktop ID against the current catalogue. Older history entries appear only
+when their command and title still match an installed application.
+
+File searches, metadata reads and directory suggestions run on a worker.
+The first file search or browse request after a minute refreshes the home
+index. Explicit `in:` searches outside the index reuse the last directory
+scan for up to five seconds.
+
+On each open, the Wayland compositor chooses the output. The bar is centered
+horizontally and its top defaults to 45% of that output’s logical height.
+Use `HKS_LOG=debug` to see the chosen output, size and scale.
 
 ## Configuration
 

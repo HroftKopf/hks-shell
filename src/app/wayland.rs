@@ -6,7 +6,7 @@ use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::SeatState;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
-    LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
+    Anchor, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
 };
 use smithay_client_toolkit::{
     delegate_keyboard, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
@@ -46,13 +46,30 @@ impl Dispatch<wl_compositor::WlCompositor, ()> for App {
 
 impl Dispatch<wl_surface::WlSurface, ()> for App {
     fn event(
-        _state: &mut Self,
-        _surface: &wl_surface::WlSurface,
-        _event: wl_surface::Event,
-        _data: &(),
-        _connection: &Connection,
-        _queue_handle: &QueueHandle<Self>,
+        state: &mut Self,
+        surface: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
     ) {
+        let Some(ui) = state
+            .ui
+            .as_mut()
+            .filter(|ui| ui.layer_surface.wl_surface() == surface)
+        else {
+            return;
+        };
+        match event {
+            wl_surface::Event::Enter { output } => {
+                ui.output = Some(output.clone());
+                state.learn_output_size(&output);
+            }
+            wl_surface::Event::Leave { output } if ui.output.as_ref() == Some(&output) => {
+                ui.output = None;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -114,7 +131,7 @@ impl LayerShellHandler for App {
         connection: &Connection,
         _queue_handle: &QueueHandle<Self>,
         layer: &LayerSurface,
-        _configure: LayerSurfaceConfigure,
+        configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
         // Configure is asynchronous; never attach to an old surface's event.
@@ -130,6 +147,22 @@ impl LayerShellHandler for App {
         // the first configure; either ordering is valid.
         if !self.first_configure_seen {
             self.first_configure_seen = true;
+            if let Some(ui) = self.ui.as_mut()
+                && ui.measure_height
+            {
+                ui.measure_height = false;
+                if let Ok(height) = i32::try_from(configure.new_size.1)
+                    && height > 0
+                {
+                    self.output_height = height;
+                }
+                // Restore the compact surface before the first buffer commit.
+                // Keep its top fixed, so expansion still proceeds downwards.
+                let padding = ui.padding;
+                layer.set_anchor(Anchor::TOP);
+                layer.set_size(self.last_commit_wh.0 as u32, self.last_commit_wh.1 as u32);
+                layer.set_margin(self.top_margin(padding), 0, 0, 0);
+            }
             log::debug!(
                 "event=first_configure preferred_scale={:?}",
                 self.preferred_scale
@@ -301,21 +334,76 @@ impl Dispatch<WpCursorShapeDeviceV1, ()> for App {
 }
 
 impl App {
-    /// Adopt the compositor-reported logical size of `output`. It comes from
-    /// xdg-output, so it's already in layer-shell logical coordinates (fractional
-    /// -scale aware, unlike a wl_output mode / integer scale). With a single
-    /// output this is the screen the panel is anchored against.
+    pub(super) fn single_output_height(&self) -> Option<i32> {
+        let mut outputs = self.output_state.outputs();
+        let output = outputs.next()?;
+        if outputs.next().is_some() {
+            return None;
+        }
+        let (_, height) = self.output_state.info(&output)?.logical_size?;
+        (height > 0).then_some(height)
+    }
+
+    pub(super) fn top_margin(&self, padding: i32) -> i32 {
+        layer_top(self.output_height, self.vertical_anchor, padding)
+    }
+
+    pub(super) fn reposition(&mut self) {
+        let Some(ui) = &self.ui else { return };
+        if ui.measure_height {
+            return;
+        }
+        ui.layer_surface
+            .set_margin(self.top_margin(ui.padding), 0, 0, 0);
+        ui.layer_surface.commit();
+        if !self.launcher.results.is_empty()
+            && !self.mode_chooser_active()
+            && self.close_anim.is_none()
+        {
+            self.sync_panel();
+        }
+        self.dirty = true;
+    }
+
     fn learn_output_size(&mut self, output: &wl_output::WlOutput) {
-        if let Some((w, h)) = self.output_state.info(output).and_then(|i| i.logical_size)
+        if self.ui.as_ref().and_then(|ui| ui.output.as_ref()) != Some(output) {
+            return;
+        }
+        let Some(info) = self.output_state.info(output) else {
+            return;
+        };
+        if self.fractional_scale_manager.is_none() && info.scale_factor > 0 {
+            self.preferred_scale = Some(info.scale_factor as f32);
+            self.dirty = true;
+        }
+        if let Some((w, h)) = info.logical_size
             && w > 0
             && h > 0
-            && (w, h) != (self.output_width, self.output_height)
         {
-            self.output_width = w;
-            self.output_height = h;
-            log::debug!("event=output_size width={w} height={h}");
+            if h != self.output_height {
+                self.output_height = h;
+                self.reposition();
+            }
+            log::debug!(
+                "event=launcher_output width={w} height={h} top={} name={}",
+                self.top_margin(0),
+                info.name.as_deref().unwrap_or("unknown")
+            );
         }
     }
+}
+
+fn layer_top(logical_height: i32, anchor: f32, padding: i32) -> i32 {
+    ((logical_height as f32 * anchor) as i32).max(0) - padding
+}
+
+#[test]
+fn logical_position_is_independent_of_physical_pixels_and_shadow() {
+    for (height, top) in [(1200, 540), (1080, 486), (720, 324)] {
+        assert_eq!(layer_top(height, 0.45, 96) + 96, top);
+    }
+    assert_eq!(layer_top(900, 0.60, 0), 540);
+    assert_eq!(render_scale_from_preferred(144), 1.2);
 }
 
 impl OutputHandler for App {
@@ -345,8 +433,13 @@ impl OutputHandler for App {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        output: wl_output::WlOutput,
     ) {
+        if let Some(ui) = self.ui.as_mut()
+            && ui.output.as_ref() == Some(&output)
+        {
+            ui.output = None;
+        }
     }
 }
 

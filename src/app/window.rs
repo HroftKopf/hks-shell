@@ -150,8 +150,21 @@ impl App {
         self.last_commit_wh = (on_w, on_h);
         viewport.set_destination(on_w, on_h);
 
-        layer_surface.set_size(on_w as u32, on_h as u32);
-        layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
+        // No explicit output and no horizontal anchor. The compositor chooses
+        // the active monitor and keeps the surface centered while it resizes.
+        // On multiple outputs, ask for the logical height before the first
+        // buffer. This avoids placing the first frame using another screen.
+        let height = self.single_output_height();
+        let measure_height = height.is_none();
+        if let Some(h) = height {
+            self.output_height = h;
+            layer_surface.set_size(on_w as u32, on_h as u32);
+            layer_surface.set_anchor(Anchor::TOP);
+            layer_surface.set_margin(self.top_margin(padding), 0, 0, 0);
+        } else {
+            layer_surface.set_anchor(Anchor::TOP | Anchor::BOTTOM);
+            layer_surface.set_size(on_w as u32, 0);
+        }
         if crate::perf::scripted() {
             // The benchmark overlays the desktop without capturing input.
             layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -161,14 +174,11 @@ impl App {
         } else {
             layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
-        let left = ((self.output_width - on_w) / 2).max(0);
-        // Fixed top edge at `vertical_anchor` of the screen; the panel grows down.
-        let top = ((self.output_height as f32) * self.vertical_anchor) as i32;
-        layer_surface.set_margin(top.max(0) - padding, 0, 0, left);
-
         layer_surface.commit();
 
         self.ui = Some(Ui {
+            output: None,
+            measure_height,
             renderer: None,
             viewport,
             fractional_scale,
@@ -219,6 +229,7 @@ impl App {
     }
 
     pub(super) fn hide_now(&mut self) {
+        self.search.cancel();
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
             r.collect_gpu_profile();
         }

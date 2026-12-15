@@ -2,6 +2,7 @@
 //! results. Kept provider-generic so later sources (commands, files,
 //! calculator, …) plug in without touching the launcher UI.
 
+mod background;
 mod calc;
 mod desktop;
 mod files;
@@ -12,9 +13,8 @@ mod recent;
 mod settings;
 mod usage;
 
-pub use desktop::DesktopAppProvider;
 pub use files::FileProvider;
-pub(crate) use files::complete_dir;
+
 pub use query::{Scope, SearchRequest};
 pub use recent::record;
 
@@ -228,7 +228,12 @@ pub trait SearchProvider {
 }
 
 /// Aggregates providers and ranks their combined results.
+#[derive(Default)]
 pub struct Search {
+    apps: Option<desktop::watch::Updates>,
+    worker: Option<background::Worker>,
+    pending: bool,
+    snapshot: background::Snapshot,
     providers: Vec<Box<dyn SearchProvider>>,
     /// Personal usage stats (frecency + query affinity) folded into ranking.
     usage: usage::UsageStore,
@@ -236,16 +241,65 @@ pub struct Search {
 
 impl Search {
     pub fn new() -> Self {
+        let (desktop, apps) = desktop::watch::Updates::start();
         let providers: Vec<Box<dyn SearchProvider>> = vec![
             #[cfg(not(feature = "launcher-only"))]
             Box::new(settings::SettingsProvider),
-            Box::new(DesktopAppProvider::load()),
-            Box::new(FileProvider::new()),
+            Box::new(desktop),
         ];
         Self {
             providers,
+            apps,
+            worker: Some(background::Worker::spawn()),
             usage: usage::UsageStore::load(),
+            ..Self::default()
         }
+    }
+
+    pub fn begin(&mut self, mode: Mode, raw: &str) {
+        self.snapshot = background::Snapshot::default();
+        self.pending = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.submit(mode, raw));
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(worker) = &self.worker {
+            worker.cancel();
+        }
+        self.pending = false;
+        self.snapshot = background::Snapshot::default();
+    }
+
+    /// Take ready data without waiting for any filesystem operation.
+    pub fn poll(&mut self, mode: Mode) -> bool {
+        let mut changed = false;
+        if let Some(next) = self.apps.as_ref().and_then(|apps| apps.take())
+            && let Some(provider) = self
+                .providers
+                .iter_mut()
+                .find(|p| p.id() == ProviderId::Apps)
+        {
+            *provider = Box::new(next);
+            changed = matches!(mode, Mode::All | Mode::Apps);
+        }
+        if self.pending
+            && let Some(result) = self.worker.as_ref().and_then(|w| w.take())
+        {
+            self.pending = false;
+            self.snapshot = result;
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn completion(&self, partial: &str) -> Option<&str> {
+        self.snapshot
+            .completion
+            .as_ref()
+            .filter(|(key, _)| key == partial)
+            .map(|(_, full)| full.as_str())
     }
 
     /// All icon names across providers, for pre-warming the icon cache.
@@ -262,6 +316,9 @@ impl Search {
             .filter(|p| p.supports(mode))
             .flat_map(|p| p.all())
             .collect();
+        if matches!(mode, Mode::All | Mode::Files) {
+            results.extend_from_slice(&self.snapshot.rows);
+        }
         if matches!(mode, Mode::All) {
             results.extend(clipboard::matches(clipboard, "", 20));
         }
@@ -290,9 +347,13 @@ impl Search {
             .filter(|provider| !scoped || provider.id() == ProviderId::Files)
             .flat_map(|provider| provider.search(&request))
             .collect();
+        results.extend_from_slice(&self.snapshot.rows);
         // In the All scope, clipboard matches join the same ranked list.
         if matches!(mode, Mode::All) && !scoped {
             results.extend(clipboard::matches(clipboard, &request.term, 5));
+        }
+        if self.pending && results.is_empty() {
+            return vec![files::indexing_row()];
         }
         ranking::combine(results, &request, &self.usage)
     }
@@ -320,6 +381,9 @@ impl Search {
         }
         out.extend(rest);
         if out.iter().all(|r| !r.is_selectable()) {
+            if self.pending {
+                return vec![files::indexing_row()];
+            }
             return vec![SearchResult::info("Start typing to search", None)];
         }
         out
@@ -339,14 +403,14 @@ impl Search {
         };
         // Recent section (selectable rows only — drop any "No recent…" filler).
         let recent: Vec<SearchResult> = match mode {
-            Mode::Apps => recent::recent_apps_capped(&full, 6),
-            Mode::Files => recent::recent_files_capped(8),
+            Mode::Apps => recent::resolve_recent(&self.snapshot.recent_apps, &full, 6),
+            Mode::Files => self.snapshot.recent_files.clone(),
             Mode::Clipboard => clipboard::matches(clipboard, "", 5),
             Mode::All => {
                 // Keep the recent block compact so the separator and the "all"
                 // section are visible without scrolling past a wall of recents.
-                let mut r = recent::recent_apps_capped(&full, 3);
-                r.extend(recent::recent_files_capped(2));
+                let mut r = recent::resolve_recent(&self.snapshot.recent_apps, &full, 3);
+                r.extend_from_slice(&self.snapshot.recent_files);
                 r.extend(clipboard::matches(clipboard, "", 1));
                 r
             }
@@ -392,10 +456,7 @@ pub fn calc_auto(input: &str) -> Option<SearchResult> {
 
 #[test]
 fn clipboard_browse_keeps_distinct_entries_with_the_same_preview() {
-    let search = Search {
-        providers: Vec::new(),
-        usage: usage::UsageStore::default(),
-    };
+    let search = Search::default();
     let clips: Vec<clipboard::Clip> = (0..7)
         .map(|i| format!("{} {i}", "same prefix ".repeat(9)).into())
         .collect();
@@ -412,10 +473,7 @@ fn clipboard_browse_keeps_distinct_entries_with_the_same_preview() {
 
 #[test]
 fn clipboard_query_is_case_insensitive_in_all_and_clipboard_modes() {
-    let search = Search {
-        providers: Vec::new(),
-        usage: usage::UsageStore::default(),
-    };
+    let search = Search::default();
     let clip: clipboard::Clip = "Привет мир".to_owned().into();
     let clips = [clip];
     for query in ["привет", "Привет", "ПРИВЕТ", "пРиВеТ"] {

@@ -14,7 +14,8 @@ use std::ffi::OsStr;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use super::query;
 use super::{
@@ -153,7 +154,7 @@ fn keep_best<T: Ord>(heap: &mut BinaryHeap<T>, item: T, limit: usize) {
     }
 }
 
-/// Published once, after the background walk has prepared the browse order.
+/// Immutable between background refreshes.
 struct Index {
     files: FileTable,
     browse: Box<[usize]>,
@@ -194,34 +195,29 @@ impl Index {
 /// collected files in memory instead of re-walking the directory each keystroke.
 #[derive(Default)]
 struct ScopeCache {
+    scanned: Option<Instant>,
     dir: Option<PathBuf>,
     files: FileTable,
 }
 
 pub struct FileProvider {
-    index: Arc<OnceLock<Index>>,
+    index: Index,
     /// Single-entry cache for the most recent hidden/out-of-index scope walk.
     scope_cache: Mutex<ScopeCache>,
 }
 
 impl FileProvider {
-    /// Spawn the background walk and return immediately; queries before it
-    /// finishes get a single "Indexing…" placeholder row.
-    pub fn new() -> Self {
-        let index = Arc::new(OnceLock::new());
-        let build_into = Arc::clone(&index);
-        std::thread::spawn(move || {
-            build_into.get_or_init(build_index);
-        });
+    /// Constructed on the dedicated search worker.
+    pub(super) fn new(home: Option<&Path>) -> Self {
         Self {
-            index,
+            index: build_index(home),
             scope_cache: Mutex::new(ScopeCache::default()),
         }
     }
 }
 
 /// The "still indexing" placeholder row (sorts first via `i64::MAX`).
-fn indexing_row() -> SearchResult {
+pub(super) fn indexing_row() -> SearchResult {
     SearchResult {
         id: None,
         source: ResultSource::Informational,
@@ -357,9 +353,7 @@ impl SearchProvider for FileProvider {
     }
 
     fn all(&self) -> Vec<SearchResult> {
-        let Some(index) = self.index.get() else {
-            return vec![indexing_row()];
-        };
+        let index = &self.index;
         // Refresh size and mtime when browsing, never cache the result rows.
         index
             .browse
@@ -377,9 +371,7 @@ impl SearchProvider for FileProvider {
             // handles completion; no directory rows in the list.
             Scope::Suggest(_) => Vec::new(),
             Scope::In(dir) => {
-                let Some(index) = self.index.get() else {
-                    return vec![indexing_row()];
-                };
+                let index = &self.index;
                 if let Some(indexed_dir) = index.dir_set.get(dir.as_path()) {
                     return score_entries(&index.files, Some(indexed_dir), &needle, extension);
                 }
@@ -390,16 +382,19 @@ impl SearchProvider for FileProvider {
                 // bounded breadth-first walk, cached per scope so re-typing a
                 // term filters the collected files instead of re-walking.
                 let mut cache = self.scope_cache.lock().unwrap();
-                if cache.dir.as_deref() != Some(dir.as_path()) {
+                if cache.dir.as_deref() != Some(dir.as_path())
+                    || cache
+                        .scanned
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+                {
                     cache.files = walk_scope_files(dir);
+                    cache.scanned = Some(Instant::now());
                     cache.dir = Some(dir.clone());
                 }
                 score_entries(&cache.files, None, &needle, extension)
             }
             Scope::None => {
-                let Some(index) = self.index.get() else {
-                    return vec![indexing_row()];
-                };
+                let index = &self.index;
                 score_entries(&index.files, None, &needle, extension)
             }
         }
@@ -588,13 +583,13 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
 /// when the [`MAX_FILES`] cap truncates the walk, the shallow files people
 /// actually search (documents, sources) are already in — not whatever deep
 /// subtree a depth-first walk happened to descend into first.
-fn build_index() -> Index {
+fn build_index(home: Option<&Path>) -> Index {
     let started = crate::perf::scripted().then(std::time::Instant::now);
     let mut files = FileTable::default();
     let mut dir_set = HashSet::new();
 
-    if let Ok(home) = std::env::var("HOME") {
-        let home = directory(Path::new(&home));
+    if let Some(home) = home {
+        let home = directory(home);
         let mut queue = VecDeque::from([Arc::clone(&home)]);
         dir_set.insert(home);
         'walk: while let Some(dir) = queue.pop_front() {

@@ -27,7 +27,7 @@ trap cleanup EXIT
 mkdir -p "$work/data/applications" "$work/home/.local/bin"
 binary="$work/home/.local/bin/hks-shell"
 cp target/debug/hks-shell "$binary"
-cat > "$work/data/applications/hksprobe.desktop" <<EOF
+cat > "$work/hksprobe.pending" <<EOF
 [Desktop Entry]
 Type=Application
 Name=hksprobe
@@ -71,6 +71,8 @@ do
     sleep 0.1
 done
 grep -q 'FirstPresent' "$log"
+# Install after startup. Finding this entry requires the live catalogue update.
+mv "$work/hksprobe.pending" "$work/data/applications/hksprobe.desktop"
 # Replace the installed binary with the search surface still visible.
 # The old, now-unlinked worker must still be able to create a scope.
 pid=$(systemctl --user show --property=MainPID --value "$unit")

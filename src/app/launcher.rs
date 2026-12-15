@@ -147,7 +147,7 @@ impl App {
         else {
             return;
         };
-        let Some(full) = crate::search::complete_dir(&partial) else {
+        let Some(full) = self.search.completion(&partial) else {
             return;
         };
         // `complete_dir` extends `partial`; the ghost is the added suffix. (A
@@ -230,7 +230,34 @@ impl App {
         // fight — otherwise the list stretches horizontally as it expands.
         self.end_intro();
         self.launcher.cursor = self.launcher.cursor.min(self.launcher.query.len());
+        self.search.begin(self.launcher.mode, &self.launcher.query);
+        self.apply_results(false);
+    }
+
+    pub fn tick_search(&mut self) {
+        if self.mode_chooser_active() || self.mode_merging || self.close_anim.is_some() {
+            return;
+        }
+        if self.search.poll(self.launcher.mode)
+            && self.ui.is_some()
+            && (!self.launcher.query.is_empty() || !self.launcher.results.is_empty())
+        {
+            self.apply_results(true);
+        }
+    }
+
+    fn apply_results(&mut self, background: bool) {
         self.update_ghost();
+        if background
+            && (self.launcher.query.starts_with("in:")
+                && matches!(
+                    SearchRequest::build(self.launcher.mode, &self.launcher.query).scope,
+                    Scope::Suggest(_)
+                ))
+        {
+            self.refresh();
+            return;
+        }
         let mut new_results = self.compute_results();
         // The browse separator is a marker, not a real row: record where it sits
         // (the divider draws on that row boundary) and drop it so it takes no
@@ -278,18 +305,45 @@ impl App {
         let opening_list = self.launcher.results.is_empty();
         self.launcher.collapsing = false;
         self.launcher.render_rows.clear();
+        // Preserve a deliberate selection if an asynchronous result arrives
+        // while the user is navigating. Keep normal ranking for the default.
+        let keep = background
+            && (self.launcher.selected != 0
+                || self.hovered_row.is_some()
+                || self.scroll_target > 0.0);
+        let selection = self
+            .launcher
+            .results
+            .get(self.launcher.selected)
+            .filter(|_| keep)
+            .and_then(|old| {
+                new_results
+                    .iter()
+                    .position(|row| match (&old.action, &row.action) {
+                        (Action::Copy { text: a }, Action::Copy { text: b }) => {
+                            std::sync::Arc::ptr_eq(a, b)
+                        }
+                        _ => old.id.is_some() && old.id == row.id,
+                    })
+            });
         self.launcher.results = new_results;
-        self.launcher.selected = self.launcher.first_selectable();
+        self.launcher.selected = selection.unwrap_or_else(|| self.launcher.first_selectable());
         // The results changed under the pointer; drop any stale hover (a real
         // mouse move re-establishes it).
         self.hovered_row = None;
         // Re-filter keeps the lift at full (no per-keystroke pop).
         self.sel_grow = 1.0;
         self.sel_anim = Instant::now() - Duration::from_secs(1);
-        self.scroll_px = 0.0;
-        self.scroll_target = 0.0;
-        self.scroll_end_pinned = false;
-        self.caret_clock = Instant::now(); // caret solid right after typing
+        if selection.is_some() {
+            self.scroll_into_view();
+        } else {
+            self.scroll_px = 0.0;
+            self.scroll_target = 0.0;
+            self.scroll_end_pinned = false;
+        }
+        if !background {
+            self.caret_clock = Instant::now();
+        }
         // The merge owns its reversible reveal. Ordinary compact-to-list
         // expansions reveal every time; re-filtering a mounted list does not
         // restart the reveal or jump to full opacity mid-animation.

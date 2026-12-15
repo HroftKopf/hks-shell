@@ -1,5 +1,7 @@
-//! Installed-application provider: indexes `.desktop` files once at startup and
+//! Installed-application provider: indexes XDG `.desktop` files and
 //! fuzzy-matches application names, generic names and keywords.
+
+pub(super) mod watch;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -28,13 +30,6 @@ pub struct DesktopAppProvider {
 }
 
 impl DesktopAppProvider {
-    /// Read and parse all `.desktop` files from the XDG data dirs once.
-    pub fn load() -> Self {
-        let locales = get_languages_from_env();
-        let desktops = current_desktops();
-        Self::load_from_paths(default_paths(), &locales, &desktops)
-    }
-
     fn load_from_paths(
         paths: impl IntoIterator<Item = PathBuf>,
         locales: &[String],

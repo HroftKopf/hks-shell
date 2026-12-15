@@ -87,11 +87,7 @@ fn config_stamp_detects_atomic_replacement() {
     std::fs::remove_file(path).unwrap();
 }
 
-// Fallback output size (layer-shell logical px) used only until the compositor
-// reports the real one via xdg-output (see `App::output_width/height`). These
-// match the author's 3440x1440 @ scale 1.2 -> logical 2867x1200 so a compositor
-// without xdg-output keeps the previous behaviour instead of mis-centring.
-const DEFAULT_OUTPUT_WIDTH: i32 = 2867;
+// Last resort when neither layer configure nor xdg-output provides a height.
 const DEFAULT_OUTPUT_HEIGHT: i32 = 1200;
 
 const SURFACE_HEIGHT: i32 = BAR_H as i32; // search-row height (native)
@@ -109,6 +105,9 @@ fn on_screen(design: i32) -> i32 {
 /// which destroys the wl_surface.
 struct Ui {
     renderer: Option<Renderer>,
+    /// Lifetime is tied to this surface, never to the last advertised monitor.
+    output: Option<wayland_client::protocol::wl_output::WlOutput>,
+    measure_height: bool,
     viewport: WpViewport,
     /// Per-surface fractional-scale object (reports the output's preferred scale).
     /// `None` if the compositor lacks the protocol. Destroyed explicitly in
@@ -136,18 +135,14 @@ pub struct App {
     registry_state: RegistryState,
     seat_state: SeatState,
     output_state: OutputState,
-    /// Output size in layer-shell logical px, learned from xdg-output and used to
-    /// centre and vertically anchor the panel. Seeded with [`DEFAULT_OUTPUT_WIDTH`]
-    /// / [`DEFAULT_OUTPUT_HEIGHT`] until the compositor reports the real values.
-    output_width: i32,
+    /// Logical height of the output selected by the compositor.
     output_height: i32,
 
     // Globals kept alive so the surface can be (re)created on each show.
     compositor: wl_compositor::WlCompositor,
     layer_shell: LayerShell,
     viewporter: WpViewporter,
-    /// Optional fractional-scale manager (absent → we can't learn the output
-    /// scale and fall back to 1.0). Used to create a per-surface scale object.
+    /// Prefer the surface fractional scale to the integer output fallback.
     fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
     background_manager: Option<ExtBackgroundEffectManagerV1>,
     blur_supported: bool,
@@ -325,7 +320,6 @@ impl App {
             registry_state,
             seat_state,
             output_state,
-            output_width: DEFAULT_OUTPUT_WIDTH,
             output_height: DEFAULT_OUTPUT_HEIGHT,
             compositor,
             layer_shell,
@@ -421,7 +415,11 @@ impl App {
         let config = Config::load();
         self.glass_params = config.glass_params();
         self.surface_width = config.launcher_width();
+        let last_anchor = self.vertical_anchor;
         self.vertical_anchor = config.vertical_anchor();
+        if self.vertical_anchor != last_anchor {
+            self.reposition();
+        }
         if std::env::var_os("HKS_APPEARANCE_DEBUG").is_some() {
             eprintln!(
                 "[appearance] config={:?} theme={} glass_level={:?} alpha={:.3} tint={:?} reduce_transparency={}",

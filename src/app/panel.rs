@@ -149,9 +149,6 @@ impl App {
             return false;
         }
         self.last_commit_wh = (on_w, on_h);
-        // Keep the panel horizontally centred as the width breathes.
-        let left = ((self.output_width - on_w) / 2).max(0);
-        let top = ((self.output_height as f32) * self.vertical_anchor) as i32;
         let ui = self.ui.as_mut().unwrap();
         // NOTE: do NOT set the viewport destination here. The buffer is resized
         // in `configure` (async); setting the destination ahead of that resize
@@ -161,8 +158,6 @@ impl App {
         // open stretch's smoothness comes from the sub-pixel `content_scale_x`.
         ui.layer_surface
             .set_size(on_w.max(1) as u32, on_h.max(1) as u32);
-        ui.layer_surface
-            .set_margin(top.max(0) - padding, 0, 0, left);
         ui.layer_surface.commit();
         true
     }

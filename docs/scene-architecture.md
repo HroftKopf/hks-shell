@@ -23,7 +23,12 @@ in logical coordinates and rasterized using the compositor's preferred scale.
 
 ## Surface and GPU lifetime
 
-- The hidden daemon owns the search index and icon cache.
+- The hidden daemon owns the icon cache. A file worker owns the home index
+  and retains only the newest queued query. The UI rejects stale replies
+  after typing or closing. An inotify worker publishes XDG catalogue changes.
+- The compositor selects the layer output and centers it horizontally.
+  On multiple outputs, the first unbuffered configure measures the height.
+  Surface enter and leave events identify which output can update placement.
 - Startup prewarm creates an unmapped probe surface. Opening attaches a surface
   to a retained renderer when compatible; closing detaches it.
 - A failed initialization closes the launcher surface instead of panicking on
@@ -51,7 +56,7 @@ existing machine-readable markers remain unchanged.
 
 The launcher renderer and standalone window host still contain large methods.
 Clipboard history subscribes to one seat at a time. It relies on applications
-to mark confidential offers. Active-output selection and event-driven service
-updates remain separate follow-up work.
+to mark confidential offers. Event-driven service updates remain
+follow-up work.
 Do not infer physical presentation latency or cross-compositor visual fidelity
 from the headless checks alone.
