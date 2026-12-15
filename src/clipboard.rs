@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Duration;
 
 use wl_clipboard_rs::copy::{self, MimeType as CopyMime, Options, Source};
-use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
+use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents, get_mime_types};
 
 use crate::search::{Action, ResultSource, SearchResult};
 
@@ -55,17 +55,35 @@ pub fn update_history(history: &mut Vec<Clip>, updates: &Receiver<Option<String>
 
 /// Current clipboard text, or `None` if empty / not text / unavailable.
 fn current() -> Option<String> {
-    match get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text) {
-        Ok((mut reader, _mime)) => {
-            let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes).ok()?;
-            let text = String::from_utf8(bytes)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-            (!text.trim().is_empty()).then_some(text)
-        }
-        // Empty clipboard, no text offered, or the protocol is unavailable.
-        Err(_) => None,
+    const MAX_HISTORY_BYTES: u64 = 1024 * 1024;
+    // The polling API makes separate connections for MIME inspection and
+    // reading. Check again afterwards; the event-driven monitor must eventually
+    // inspect and receive from the same offer to eliminate this race.
+    if !history_offer_allowed() {
+        return None;
     }
+    let (reader, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text).ok()?;
+    let text = read_history_text(reader, MAX_HISTORY_BYTES)?;
+    history_offer_allowed().then_some(text)
+}
+
+fn history_offer_allowed() -> bool {
+    get_mime_types(ClipboardType::Regular, Seat::Unspecified).is_ok_and(|types| {
+        !types.iter().any(|mime| {
+            mime.eq_ignore_ascii_case("x-kde-passwordManagerHint")
+                || mime.eq_ignore_ascii_case("application/x-kde-passwordManagerHint")
+        })
+    })
+}
+
+fn read_history_text(reader: impl Read, limit: u64) -> Option<String> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > limit {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// Read the live selection for Ctrl+V on a background thread. Unlike history,
@@ -84,7 +102,10 @@ pub fn read_query_async() -> Receiver<Option<String>> {
 fn read_query_text(reader: impl Read) -> Option<String> {
     const MAX_QUERY_PASTE: u64 = 16 * 1024;
     let mut bytes = Vec::new();
-    reader.take(MAX_QUERY_PASTE + 1).read_to_end(&mut bytes).ok()?;
+    reader
+        .take(MAX_QUERY_PASTE + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if bytes.len() as u64 > MAX_QUERY_PASTE {
         return None;
     }
@@ -255,6 +276,13 @@ fn preview(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_rejects_oversized_entries_without_truncating() {
+        assert_eq!(read_history_text(&b"abcd"[..], 4).as_deref(), Some("abcd"));
+        assert!(read_history_text(&b"abcde"[..], 4).is_none());
+        assert!(read_history_text(&b"  "[..], 4).is_none());
+    }
 
     #[test]
     fn query_paste_is_single_line_and_bounded() {

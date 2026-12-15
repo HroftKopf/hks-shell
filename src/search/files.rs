@@ -274,13 +274,7 @@ pub(super) fn file_details(path: &Path, ext: &str) -> String {
         if let Ok(time) = meta.modified()
             && let Ok(elapsed) = time.duration_since(std::time::UNIX_EPOCH)
         {
-            let secs = elapsed.as_secs();
-            let (y, m, d) = civil_date((secs / 86400) as i64);
-            parts.push(format!(
-                "{d:02}.{m:02}.{y:04} {:02}:{:02} UTC",
-                (secs / 3600) % 24,
-                (secs / 60) % 60
-            ));
+            parts.push(format_modified_time(elapsed.as_secs()));
         }
     }
     if let Some(parent) = path.parent() {
@@ -300,6 +294,31 @@ pub(super) fn file_details(path: &Path, ext: &str) -> String {
     }
     parts.join(" · ")
 }
+fn format_modified_time(secs: u64) -> String {
+    if let Ok(timestamp) = libc::time_t::try_from(secs) {
+        let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+        // SAFETY: localtime_r receives valid pointers and initializes the
+        // caller-owned result on success. No global timezone state is mutated.
+        if !unsafe { libc::localtime_r(&timestamp, local.as_mut_ptr()) }.is_null() {
+            let local = unsafe { local.assume_init() };
+            return format!(
+                "{:02}.{:02}.{:04} {:02}:{:02}",
+                local.tm_mday,
+                local.tm_mon + 1,
+                local.tm_year + 1900,
+                local.tm_hour,
+                local.tm_min
+            );
+        }
+    }
+    let (y, m, d) = civil_date((secs / 86400) as i64);
+    format!(
+        "{d:02}.{m:02}.{y:04} {:02}:{:02} UTC",
+        (secs / 3600) % 24,
+        (secs / 60) % 60
+    )
+}
+
 // Gregorian date from Unix days, avoiding a date-time dependency.
 fn civil_date(days: i64) -> (i64, i64, i64) {
     let z = days + 719468;
@@ -320,6 +339,7 @@ mod detail_tests {
     #[test]
     fn dates_and_missing_file() {
         assert_eq!(civil_date(0), (1970, 1, 1));
+        assert!(!format_modified_time(1_700_000_000).contains("UTC"));
         assert_eq!(civil_date(19782), (2024, 2, 29));
         let s = file_details(Path::new("/nonexistent-hks-test/example.pdf"), "pdf");
         assert!(s.starts_with("PDF document · "));

@@ -79,6 +79,16 @@ fn run(scoped: bool, command: &mut Command) -> io::Result<()> {
             return Ok(());
         }
     }
+    // Strip shell-specific settings only at the final exec, so the helper
+    // and systemd handoff can still use their own runtime environment.
+    for (key, _) in env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"HKS_")
+            || key == "LD_LIBRARY_PATH"
+            || key == "WGPU_BACKEND"
+        {
+            command.env_remove(key);
+        }
+    }
     // Either replace the in-scope helper or run directly in the new session.
     // No application inherits the shell's pipes or controlling terminal.
     Err(command

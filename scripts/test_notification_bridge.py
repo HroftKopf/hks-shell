@@ -59,6 +59,20 @@ class Policies(unittest.TestCase):
         self.assertEqual(s.position(),"top-right")
         self.assertEqual(bridge.app_key("Other",{"desktop-entry":"ORG.App.desktop"}),"org.app")
 
+    def test_explicit_replacement_id_is_preserved(self):
+        s = self.server({})
+        s.items = {}
+        s.next_id = 1
+        self.assertEqual(s.allocate_id(9999), 9999)
+        self.assertEqual(s.allocate_id(0), 10000)
+        s.items[9999] = {}
+        self.assertEqual(s.allocate_id(9999), 9999)
+        self.assertEqual(s.allocate_id(0), 10001)
+
+    def test_image_path_hint_and_invalid_fallback(self):
+        self.assertEqual(bridge.icon_hint("App", "app-icon", {"image-path": "avatar"}), "avatar")
+        self.assertEqual(bridge.icon_hint("App", "app-icon", {"image-path": "https://example.org/a.png"}), "app-icon")
+
     def test_newest_banners_evict_oldest_without_backlog(self):
         s = self.server({"max_visible": 3})
         s.items = {}
@@ -115,6 +129,7 @@ class Policies(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,{"XDG_STATE_HOME":root}):
             with patch.object(bridge.Store,"poll_catalog"):
                 store=bridge.Store()
+            self.assertEqual(store.db.execute("PRAGMA secure_delete").fetchone()[0], 1)
             item={"app":"App","icon":"","title":"Hi","body":"private"}
             for _ in range(105):
                 store.remember("app",item,True)

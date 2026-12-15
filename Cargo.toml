@@ -16,6 +16,7 @@ freedesktop-desktop-entry = "0.8.1"
 freedesktop-icons = "0.4.0"
 fuzzy-matcher = "0.3.7"
 glyphon = "0.12.0"
+libc = "0.2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 fasteval = "0.2"
 memchr = "2.8"

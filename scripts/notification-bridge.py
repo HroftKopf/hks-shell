@@ -45,6 +45,13 @@ def enc(text):
     return text.encode("utf-8").hex()
 
 def icon_hint(app, icon, hints):
+    image_path = hints.get("image-path", hints.get("image_path", ""))
+    if isinstance(image_path, str) and image_path:
+        # Validate image hints by the same rules as app_icon; an invalid hint
+        # must not suppress a valid application icon.
+        preferred = icon_hint(app, image_path, {})
+        if preferred:
+            return preferred
     desktop = hints.get("desktop-entry", "")
     if not isinstance(desktop, str):
         desktop = ""
@@ -193,6 +200,7 @@ class Store:
         os.close(fd)
         os.chmod(path, 0o600)
         self.db = sqlite3.connect(path)
+        self.db.execute("PRAGMA secure_delete = ON")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS apps (key TEXT PRIMARY KEY, name TEXT, icon TEXT, seen INTEGER);
             CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, app TEXT, title TEXT, body TEXT, stamp INTEGER);
@@ -499,13 +507,7 @@ class Server:
                 invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
                 return
             app, replaces, icon, title, body, actions, hints, timeout = params.unpack()
-            if replaces in self.items:
-                ident = replaces
-            else:
-                ident = self.next_id
-                self.next_id = (ident % 4294967295) + 1
-                while self.next_id in self.items:
-                    self.next_id = (self.next_id % 4294967295) + 1
+            ident = self.allocate_id(replaces)
             self.preferences()
             key=app_key(app,hints)
             if self.store:
@@ -544,6 +546,20 @@ class Server:
                 invocation.return_dbus_error(NAME + ".Failed", "Notification method failed")
             except Exception:
                 pass
+
+    def allocate_id(self, replaces):
+        if replaces:
+            ident = replaces
+            if ident >= self.next_id:
+                self.next_id = (ident % 4294967295) + 1
+        else:
+            ident = self.next_id
+            while ident in self.items:
+                ident = (ident % 4294967295) + 1
+            self.next_id = (ident % 4294967295) + 1
+        while self.next_id == ident or self.next_id in self.items:
+            self.next_id = (self.next_id % 4294967295) + 1
+        return ident
 
     def parent_closed(self, stream, condition):
         self.loop.quit()

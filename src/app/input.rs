@@ -227,6 +227,10 @@ impl App {
     fn activate_result(&mut self, result: &SearchResult) {
         if let Err(error) = result.action.run() {
             eprintln!("hks-shell: could not activate {}: {error}", result.title);
+            if let Some(row) = self.launcher.results.get_mut(self.launcher.selected) {
+                row.subtitle = Some(format!("Launch failed: {error}"));
+            }
+            self.refresh();
             return;
         }
         self.record_activation(result);
@@ -631,7 +635,10 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if self.held_key.is_some_and(|(_, code)| code == event.raw_code) {
+        if self
+            .held_key
+            .is_some_and(|(_, code)| code == event.raw_code)
+        {
             self.held_key = None;
         }
     }

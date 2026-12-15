@@ -407,8 +407,8 @@ impl Uniforms {
             let c = inner_curves.get_rect(strength, radius, width, height);
             let (hw, hh, e) = c.rect_panel(width, height);
             shape_rects[i] = [hw, hh, e, c.span];
-            for j in 0..32 {
-                shape_planes[i][j] = c.planes[j * 4 + 1];
+            for (j, plane) in shape_planes[i].iter_mut().enumerate() {
+                *plane = c.planes[j * 4 + 1];
             }
         }
         Self {
