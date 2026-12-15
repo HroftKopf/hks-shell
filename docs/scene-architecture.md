@@ -56,7 +56,8 @@ existing machine-readable markers remain unchanged.
 
 The launcher renderer and standalone window host still contain large methods.
 Clipboard history subscribes to one seat at a time. It relies on applications
-to mark confidential offers. Event-driven service updates remain
-follow-up work.
+to mark confidential offers. The Full Shell bridge uses GIO file and app
+monitors, a Niri event stream and one-shot deadlines. Sound snapshots use
+JSON and refresh on subscription events or mixer commands.
 Do not infer physical presentation latency or cross-compositor visual fidelity
 from the headless checks alone.

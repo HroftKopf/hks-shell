@@ -81,6 +81,12 @@ jobs:
           cargo test "${common[@]}"
           cargo build "${common[@]}"
           python3 -B scripts/check_edition.py "$EDITION"
+      - name: Check PulseAudio JSON and mixer subscription
+        if: matrix.edition == 'full'
+        timeout-minutes: 3
+        run: |
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+          bash scripts/check_audio.sh
       - name: Check launcher lifecycle on headless Wayland
         timeout-minutes: 5
         env:

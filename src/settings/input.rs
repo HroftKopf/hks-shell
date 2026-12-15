@@ -180,6 +180,7 @@ impl Settings {
         };
         hit.filter(|h| match h {
             Hit::ThemeChoice(_) => self.system_theme_job.is_none(),
+            Hit::GlassMaterial(_) => !self.glass_pending(),
             Hit::Back => self.can_back(),
             Hit::Forward => self.can_forward(),
             Hit::PositionDown => self.config.position_percent() > 20,

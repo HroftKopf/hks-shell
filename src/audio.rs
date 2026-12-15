@@ -84,152 +84,114 @@ fn run(args: &[&str]) -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
-fn parse_devices(text: &str, input: bool) -> Vec<Device> {
-    let mut list = Vec::new();
-    let mut d = Device::default();
-    let finish = |d: &mut Device, list: &mut Vec<Device>| {
-        if !d.name.is_empty() && !(input && d.name.ends_with(".monitor")) {
-            list.push(std::mem::take(d));
-        } else {
-            *d = Device::default();
-        }
-    };
-    for line in text.lines() {
-        let t = line.trim();
-        if t.starts_with("Sink #") || t.starts_with("Source #") {
-            finish(&mut d, &mut list);
-        } else if let Some(v) = t.strip_prefix("Name: ") {
-            d.name = v.into();
-        } else if let Some(v) = t.strip_prefix("Description: ") {
-            d.description = v.into();
-        } else if let Some(v) = t.strip_prefix("Mute: ") {
-            d.muted = v == "yes";
-        } else if let Some(v) = t.strip_prefix("Volume: ") {
-            d.channels = v
-                .split(',')
-                .filter_map(|s| {
-                    let (name, value) = s.trim().split_once(':')?;
-                    Some((name.into(), value.split_whitespace().next()?.parse().ok()?))
-                })
-                .collect();
-        }
-    }
-    finish(&mut d, &mut list);
-    list
-}
 // Internal effects and output probes never belong to the application mixer.
 const INTERNAL_SOUND_PROPERTY: &str = "hks-shell.internal-sound";
 const ALERT_STREAM: &str = "hks-shell.alert-preview";
 const CHANNEL_TEST_STREAM: &str = "hks-shell.channel-test";
-// Stream names are numeric Pulse sink-input IDs, not device names.
-fn parse_streams(text: &str) -> Vec<Device> {
-    let mut list = Vec::new();
-    let mut d = Device::default();
-    let mut app = String::new();
-    let mut media = String::new();
-    let mut role = String::new();
-    let mut event = false;
-    let mut internal = false;
-    fn finish(
-        list: &mut Vec<Device>,
-        d: &mut Device,
-        app: &mut String,
-        media: &mut String,
-        role: &mut String,
-        event: &mut bool,
-        internal: &mut bool,
-    ) {
-        // Use stream metadata, not a blanket filter of the application or pacat binary.
-        let notification = *event
-            || *internal
-            || role.eq_ignore_ascii_case("event")
-            || role.eq_ignore_ascii_case("notification")
-            || role.eq_ignore_ascii_case("system")
+
+#[derive(serde::Deserialize)]
+struct ServerInfo {
+    default_sink_name: Option<String>,
+    default_source_name: Option<String>,
+    server_name: String,
+}
+
+fn decode<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_json::from_str(text).map_err(|e| format!("Invalid pactl JSON: {e}"))
+}
+
+fn channels(row: &serde_json::Value) -> Result<Vec<(String, u32)>, String> {
+    let Some(volume) = row.get("volume").filter(|v| !v.is_null()) else {
+        return Ok(Vec::new());
+    };
+    // pactl writes one object member per channel, in server order. Keep
+    // this order for multichannel writes instead of sorting by key.
+    volume
+        .as_object()
+        .ok_or("Invalid pactl volume")?
+        .iter()
+        .map(|(channel, value)| {
+            let n = value["value"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or("Invalid pactl channel volume")?;
+            Ok((channel.clone(), n))
+        })
+        .collect()
+}
+
+fn parse_devices(text: &str, input: bool) -> Result<Vec<Device>, String> {
+    let rows: Vec<serde_json::Value> = decode(text)?;
+    let mut devices = Vec::new();
+    for row in rows {
+        let name = row["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing pactl device name")?;
+        if input && (name.ends_with(".monitor") || row["properties"]["device.class"] == "monitor") {
+            continue;
+        }
+        devices.push(Device {
+            name: name.into(),
+            description: row["description"].as_str().unwrap_or(name).into(),
+            muted: row["mute"].as_bool().ok_or("Missing pactl mute state")?,
+            channels: channels(&row)?,
+            ..Device::default()
+        });
+    }
+    Ok(devices)
+}
+
+fn parse_streams(text: &str) -> Result<Vec<Device>, String> {
+    let rows: Vec<serde_json::Value> = decode(text)?;
+    let mut streams = Vec::new();
+    for row in rows {
+        let props = &row["properties"];
+        let property = |key: &str| props[key].as_str().unwrap_or_default();
+        let app = property("application.name");
+        let media = property("media.name");
+        let role = property("media.role");
+        if !property("event.id").is_empty()
+            || property(INTERNAL_SOUND_PROPERTY) == "1"
+            || property("module-stream-restore.id") == "sink-input-by-media-role:event"
+            || ["event", "notification", "system"]
+                .iter()
+                .any(|r| role.eq_ignore_ascii_case(r))
             || app.eq_ignore_ascii_case("System Sounds")
             || app.eq_ignore_ascii_case("System Notifications")
-            || matches!(media.as_str(), ALERT_STREAM | CHANNEL_TEST_STREAM);
-        if !d.name.is_empty() && !notification {
-            d.description = if !app.is_empty() {
-                std::mem::take(app)
-            } else if !media.is_empty() {
-                media.clone()
-            } else {
-                format!("Audio stream {}", d.name)
-            };
-            d.media_name = media.clone();
-            list.push(std::mem::take(d));
-        } else {
-            *d = Device::default();
+            || matches!(media, ALERT_STREAM | CHANNEL_TEST_STREAM)
+        {
+            continue;
         }
-        app.clear();
-        media.clear();
-        role.clear();
-        *event = false;
-        *internal = false;
+        let id = row["index"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or("Invalid pactl stream ID")?;
+        let description = [app, media]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Audio stream {id}"));
+        let app_pid = match &props["application.process.id"] {
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => property("application.process.id").into(),
+        };
+        streams.push(Device {
+            name: id.to_string(),
+            description,
+            channels: channels(&row)?,
+            muted: row["mute"].as_bool().unwrap_or_default(),
+            app_id: property("application.id").into(),
+            app_binary: property("application.process.binary").into(),
+            app_icon: property("application.icon_name").into(),
+            app_pid,
+            media_name: media.into(),
+        });
     }
-    for line in text.lines() {
-        let t = line.trim();
-        if let Some(id) = t.strip_prefix("Sink Input #") {
-            finish(
-                &mut list,
-                &mut d,
-                &mut app,
-                &mut media,
-                &mut role,
-                &mut event,
-                &mut internal,
-            );
-            if id.parse::<u32>().is_ok() {
-                d.name = id.into();
-            }
-        } else if let Some(v) = t.strip_prefix("Mute: ") {
-            d.muted = v == "yes";
-        } else if let Some(v) = t.strip_prefix("Volume: ") {
-            d.channels = v
-                .split(',')
-                .filter_map(|s| {
-                    let (name, value) = s.trim().split_once(':')?;
-                    Some((name.into(), value.split_whitespace().next()?.parse().ok()?))
-                })
-                .collect();
-        } else if let Some(v) = t.strip_prefix("application.name = ") {
-            app = v.trim_matches('"').into();
-        } else if let Some(v) = t.strip_prefix("media.name = ") {
-            media = v.trim_matches('"').into();
-        } else if let Some(v) = t.strip_prefix("media.role = ") {
-            role = v.trim_matches('"').into();
-        } else if let Some(v) = t.strip_prefix("event.id = ") {
-            event = !v.trim_matches('"').is_empty();
-        } else if let Some((key, value)) = t.split_once(" = ") {
-            if key == INTERNAL_SOUND_PROPERTY {
-                internal = value.trim_matches('"') == "1";
-            } else if key == "module-stream-restore.id"
-                && value.trim_matches('"') == "sink-input-by-media-role:event"
-            {
-                event = true;
-            } else if key == "application.id" {
-                d.app_id = value.trim_matches('"').into();
-            } else if key == "application.process.binary" {
-                d.app_binary = value.trim_matches('"').into();
-            } else if key == "application.process.id" {
-                d.app_pid = value.trim_matches('"').into();
-            } else if key == "application.icon_name" {
-                d.app_icon = value.trim_matches('"').into();
-            }
-        }
-    }
-    finish(
-        &mut list,
-        &mut d,
-        &mut app,
-        &mut media,
-        &mut role,
-        &mut event,
-        &mut internal,
-    );
-    list.sort_by_key(|d| d.name.parse::<u32>().unwrap_or(0));
-    list
+    streams.sort_by_key(|d| d.name.parse::<u32>().unwrap_or(0));
+    Ok(streams)
 }
+
 #[derive(Clone, Debug)]
 pub struct AppGroup {
     pub key: u64,
@@ -366,29 +328,24 @@ pub fn group_streams(streams: &[Device]) -> Vec<AppGroup> {
     groups
 }
 fn snapshot() -> Result<Snapshot, String> {
-    let info = run(&["info"])?;
-    let value = |key: &str| {
-        info.lines()
-            .find_map(|l| l.strip_prefix(key))
-            .unwrap_or("")
-            .trim()
-            .to_owned()
-    };
-    let (streams, stream_error) = match run(&["list", "sink-inputs"]) {
-        Ok(s) => (parse_streams(&s), None),
+    let info: ServerInfo = decode(&run(&["-f", "json", "info"])?)?;
+    let list = |kind: &str| run(&["-f", "json", "list", kind]);
+    let (streams, stream_error) = match list("sink-inputs").and_then(|s| parse_streams(&s)) {
+        Ok(streams) => (streams, None),
         Err(e) => (Vec::new(), Some(e)),
     };
     Ok(Snapshot {
         streams,
         stream_error,
-        outputs: parse_devices(&run(&["list", "sinks"])?, false),
-        inputs: parse_devices(&run(&["list", "sources"])?, true),
-        output: value("Default Sink:"),
-        input: value("Default Source:"),
-        server: value("Server Name:"),
+        outputs: parse_devices(&list("sinks")?, false)?,
+        inputs: parse_devices(&list("sources")?, true)?,
+        output: info.default_sink_name.unwrap_or_default(),
+        input: info.default_source_name.unwrap_or_default(),
+        server: info.server_name,
         error: None,
     })
 }
+
 #[derive(Clone, Debug)]
 pub enum Action {
     Device(bool, String),
@@ -593,9 +550,58 @@ enum Update {
     Snapshot(u64, Snapshot),
     Ack(u64, Action, Option<String>),
 }
+// One subscription per open Sound session. EOF wakes the reader even if
+// no event arrived, so it can reconnect without a permanent polling timer.
+struct Subscription {
+    child: Child,
+    live: Arc<AtomicBool>,
+}
+
+impl Subscription {
+    fn start(refresh: mpsc::SyncSender<()>) -> Option<Self> {
+        let mut child = Command::new("pactl")
+            .arg("subscribe")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let live = Arc::new(AtomicBool::new(true));
+        let running = live.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if [
+                    " on sink #",
+                    " on source #",
+                    " on server #",
+                    " on card #",
+                    " on sink-input #",
+                ]
+                .iter()
+                .any(|kind| line.contains(kind))
+                {
+                    let _ = refresh.try_send(());
+                }
+            }
+            running.store(false, Ordering::Release);
+            let _ = refresh.try_send(());
+        });
+        Some(Self { child, live })
+    }
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub struct Audio {
     tx: Sender<(u64, Action)>,
     rx: Receiver<Update>,
+    wake: mpsc::SyncSender<()>,
     pub state: Snapshot,
     pub ready: bool,
     pub command_error: Option<String>,
@@ -616,6 +622,7 @@ pub struct Audio {
 impl Drop for Audio {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        let _ = self.wake.try_send(());
         self.wanted.store(false, Ordering::Release);
         // Guarantee capture ends on window close, even if a command is queued.
         self.active.lock().unwrap().take();
@@ -637,34 +644,8 @@ impl Audio {
         let reader_updates = updates.clone();
         let subscription_refresh = refresh.clone();
         std::thread::spawn(move || {
-            // Event-driven external changes, with a slow fallback if the
-            // server disappears or subscribe is unavailable.
-            let mut subscriber = Command::new("pactl")
-                .arg("subscribe")
-                .env("LC_ALL", "C")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok();
-            if let Some(stdout) = subscriber.as_mut().and_then(|c| c.stdout.take()) {
-                std::thread::spawn(move || {
-                    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                        if [
-                            " on sink #",
-                            " on source #",
-                            " on server #",
-                            " on card #",
-                            " on sink-input #",
-                        ]
-                        .iter()
-                        .any(|kind| line.contains(kind))
-                        {
-                            let _ = subscription_refresh.try_send(());
-                        }
-                    }
-                });
-            }
+            const RETRY: Duration = Duration::from_secs(5);
+            let mut subscription = Subscription::start(subscription_refresh.clone());
             while reader_alive.load(Ordering::Acquire) {
                 let before = reader_revision.load(Ordering::Acquire);
                 let state = snapshot().unwrap_or_else(|e| Snapshot {
@@ -674,6 +655,11 @@ impl Audio {
                 if !reader_alive.load(Ordering::Acquire) {
                     break;
                 }
+                let healthy = state.error.is_none()
+                    && state.stream_error.is_none()
+                    && subscription
+                        .as_ref()
+                        .is_some_and(|s| s.live.load(Ordering::Acquire));
                 if before == reader_revision.load(Ordering::Acquire)
                     && reader_updates
                         .send(Update::Snapshot(before, state))
@@ -681,20 +667,31 @@ impl Audio {
                 {
                     break;
                 }
-                match refresh_rx.recv_timeout(Duration::from_secs(2)) {
+                let event = if healthy {
+                    refresh_rx
+                        .recv()
+                        .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                } else {
+                    refresh_rx.recv_timeout(RETRY)
+                };
+                match event {
                     Ok(()) => {
                         std::thread::sleep(Duration::from_millis(45));
                         while refresh_rx.try_recv().is_ok() {}
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if subscription
+                            .as_ref()
+                            .is_none_or(|s| !s.live.load(Ordering::Acquire))
+                        {
+                            subscription = Subscription::start(subscription_refresh.clone());
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
-            if let Some(mut child) = subscriber {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
         });
+        let wake = refresh.clone();
         let worker_active = active.clone();
         let worker_wanted = wanted.clone();
         let worker_alive = alive.clone();
@@ -762,6 +759,7 @@ impl Audio {
         Self {
             tx,
             rx,
+            wake,
             state: Snapshot::default(),
             ready: false,
             command_error: None,
@@ -1096,16 +1094,86 @@ pub fn play(prefs: &crate::config::Sound) {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "private PulseAudio null sink in CI"]
+    fn private_pulse_events() {
+        if std::env::var("HKS_TEST_AUDIO").as_deref() != Ok("1") {
+            return;
+        }
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+        assert_eq!(
+            std::env::var("PULSE_SERVER").unwrap(),
+            format!("unix:{runtime}/hks-test-pulse")
+        );
+        let audio = Audio::new();
+        let receive = || {
+            let Ok(Update::Snapshot(_, state)) = audio.rx.recv_timeout(Duration::from_secs(5))
+            else {
+                panic!("no mixer update");
+            };
+            assert_eq!(state.error, None);
+            assert_eq!(state.stream_error, None);
+            assert_eq!(state.output, "hks_ci");
+            state
+        };
+        let initial = receive();
+        assert!(initial.inputs.is_empty());
+        assert!(initial.device(false).unwrap().stereo());
+        assert!(
+            initial
+                .streams
+                .iter()
+                .any(|d| d.media_name == "hks-ci-tone")
+        );
+        // Once the subscription is active, even the old two-second fallback
+        // interval must not launch more pactl snapshots.
+        assert!(matches!(
+            audio.rx.recv_timeout(Duration::from_millis(2400)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        run(&["set-sink-mute", "hks_ci", "1"]).unwrap();
+        assert!(receive().device(false).unwrap().muted);
+        println!("Verified JSON audio devices, playback, idle subscription and external mute");
+    }
+
+    #[test]
     fn devices_and_balance() {
         let d = parse_devices(
-            "Sink #2\n Name: sink.a\n Description: Speakers\n Mute: no\n Volume: front-left: 32768 / 50% / 0 dB, front-right: 65536 / 100% / 0 dB\n",
+            r#"[{"name":"sink.a","description":"Speakers","mute":false,
+          "volume":{"front-left":{"value":32768},"front-right":{"value":65536}}}]"#,
             false,
-        );
+        )
+        .unwrap();
         assert_eq!(d[0].description, "Speakers");
         assert_eq!(d[0].volume(), 100);
         assert!(d[0].stereo());
         assert_eq!(d[0].balance(), 0.75);
-        assert!(parse_devices("Source #1\n Name: sink.a.monitor\n", true).is_empty());
+        assert!(
+            parse_devices(r#"[{"name":"sink.a.monitor"}]"#, true)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            parse_devices(
+                r#"[{"name":"mic","mute":true,"volume":{"mono":{"value":-1}}}]"#,
+                true
+            )
+            .is_err()
+        );
+        assert!(parse_streams("not json").is_err());
+    }
+    #[test]
+    fn channel_order_and_optional_properties_survive_pipewire_json() {
+        let streams = parse_streams(r#"[{"index":17,"mute":true,
+            "volume":{"front-right":{"value":44},"front-left":{"value":22}},
+            "properties":{"application.process.id":432,"application.name":"Музыка","media.name":"A \"song\""}
+        },{"index":2,"properties":null}]"#).unwrap();
+        assert_eq!(streams[0].description, "Audio stream 2");
+        assert_eq!(streams[1].description, "Музыка");
+        assert_eq!(streams[1].app_pid, "432");
+        assert!(streams[1].muted);
+        assert_eq!(streams[1].channels[0], ("front-right".into(), 44));
+        assert_eq!(streams[1].media_name, "A \"song\"");
     }
 }
 
@@ -1128,6 +1196,7 @@ mod mute_tests {
         let mut audio = Audio {
             tx,
             rx,
+            wake: mpsc::sync_channel(1).0,
             state: snapshot.clone(),
             ready: true,
             command_error: None,
@@ -1187,8 +1256,11 @@ mod mixer_tests {
     #[test]
     fn parses_playback_stream_and_optimistic_controls() {
         let mut d = parse_streams(
-            "Sink Input #42\n Mute: no\n Volume: front-left: 65536 / 100% / 0 dB, front-right: 32768 / 50% / 0 dB\n Properties:\n application.name = \"Firefox\"\n media.name = \"Music\"\n",
-        );
+            r#"[{"index":42,"mute":false,
+            "volume":{"front-left":{"value":65536},"front-right":{"value":32768}},
+            "properties":{"application.name":"Firefox","media.name":"Music"}}]"#,
+        )
+        .unwrap();
         assert_eq!(d[0].name, "42");
         assert_eq!(d[0].description, "Firefox");
         let c = d[0].channels.clone();
@@ -1275,22 +1347,22 @@ mod notification_mixer_tests {
     use super::*;
     #[test]
     fn excludes_notifications_and_preview_without_hiding_app_playback() {
-        let streams = parse_streams(concat!(
-            "Sink Input #1\n application.name = \"Firefox\"\n media.role = \"event\"\n media.name = \"Message received\"\n",
-            "Sink Input #2\n application.name = \"Firefox\"\n media.name = \"Music\"\n media.role = \"music\"\n",
-            "Sink Input #3\n media.role = \"Notification\"\n application.name = \"System Sounds\"\n",
-            "Sink Input #4\n application.name = \"pacat\"\n media.name = \"hks-shell.alert-preview\"\n",
-            "Sink Input #5\n application.name = \"pacat\"\n media.name = \"Other playback\"\n",
-            "Sink Input #6\n media.role = \"event\"\n",
-            "Sink Input #7\n application.name = \"pacat\"\n hks-shell.internal-sound = \"1\"\n",
-            "Sink Input #8\n media.name = \"hks-shell.channel-test\"\n",
-            "Sink Input #9\n application.name = \"System Sounds\"\n",
-            "Sink Input #10\n event.id = \"message-new-instant\"\n",
-            "Sink Input #11\n module-stream-restore.id = \"sink-input-by-media-role:event\"\n",
-            "Sink Input #12\n application.name = \"Discord\"\n media.role = \"communication\"\n application.id = \"com.discordapp.Discord\"\n",
-            "Sink Input #13\n application.name = \"System Notifications\"\n",
-            "Sink Input #14\n media.role = \"system\"\n"
-        ));
+        let streams = parse_streams(r#"[
+            {"index": 1, "properties": {"application.name": "Firefox", "media.role": "event", "media.name": "Message received"}},
+            {"index": 2, "properties": {"application.name": "Firefox", "media.name": "Music", "media.role": "music"}},
+            {"index": 3, "properties": {"media.role": "Notification", "application.name": "System Sounds"}},
+            {"index": 4, "properties": {"application.name": "pacat", "media.name": "hks-shell.alert-preview"}},
+            {"index": 5, "properties": {"application.name": "pacat", "media.name": "Other playback"}},
+            {"index": 6, "properties": {"media.role": "event"}},
+            {"index": 7, "properties": {"application.name": "pacat", "hks-shell.internal-sound": "1"}},
+            {"index": 8, "properties": {"media.name": "hks-shell.channel-test"}},
+            {"index": 9, "properties": {"application.name": "System Sounds"}},
+            {"index": 10, "properties": {"event.id": "message-new-instant"}},
+            {"index": 11, "properties": {"module-stream-restore.id": "sink-input-by-media-role:event"}},
+            {"index": 12, "properties": {"application.name": "Discord", "media.role": "communication", "application.id": "com.discordapp.Discord"}},
+            {"index": 13, "properties": {"application.name": "System Notifications"}},
+            {"index": 14, "properties": {"media.role": "system"}}
+        ]"#).unwrap();
         assert_eq!(
             streams.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
             vec!["2", "5", "12"]

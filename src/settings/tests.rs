@@ -25,7 +25,7 @@ use crate::renderer::hierarchy::{LayerNode, Rect};
 
 // Build test pages without loading the desktop configuration or starting audio workers.
 fn fixture() -> Settings {
-    Settings::new("test".into(), Default::default(), None)
+    Settings::new("test".into(), Default::default())
 }
 
 #[test]
@@ -613,4 +613,34 @@ fn shared_scroll_padding_scales_with_viewport() {
     let a = 16.0 / 9.0;
     let end = n.div_ceil(wallpaper_cols(c)) as f32 * (wallpaper_card(c, a)[1] + 10.0) - 10.0;
     assert!((view.0[3] - end + wallpaper_limit(c, n, a) - view.0[3] / 3.0).abs() < 0.001);
+}
+
+#[test]
+fn pending_glass_blocks_only_material_buttons_and_keeps_page_status_local() {
+    let mut s = fixture();
+    s.page = Page::Appearance;
+    let [x, y, w, h] = glass_material_rect(layout(INITIAL).unwrap().content, true).0;
+    let position = [x + w * 0.5, y + h * 0.5].map(|v| f64::from(v * UI_SCALE));
+    assert_eq!(
+        s.active_hit(INITIAL, position),
+        Some(Hit::GlassMaterial(true))
+    );
+    let (release, wait) = std::sync::mpsc::channel();
+    s.glass_job = Some(std::thread::spawn(move || wait.recv().unwrap()));
+    assert!(s.glass_pending());
+    assert_eq!(s.active_hit(INITIAL, position), None);
+    assert!(!s.poll_glass());
+    s.change_material(true);
+    s.page = Page::General;
+    s.status = Some("other settings".into());
+    release.send("done".into()).unwrap();
+    s.finish_glass();
+    assert_eq!(s.status.as_deref(), Some("other settings"));
+    assert_eq!(s.glass_status.as_deref(), Some("done"));
+    assert!(!s.glass_pending());
+    s.page = Page::Appearance;
+    assert_eq!(
+        s.active_hit(INITIAL, position),
+        Some(Hit::GlassMaterial(true))
+    );
 }

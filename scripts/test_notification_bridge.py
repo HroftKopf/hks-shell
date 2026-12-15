@@ -16,6 +16,9 @@ class Shutdown(unittest.TestCase):
     def test_ctrl_c_still_cleans_up_renderer(self):
         server = bridge.Server.__new__(bridge.Server)
         server.bus = Mock()
+        server.config_watch = Mock()
+        server.store = None
+        server.timer = None
         server.loop = Mock()
         server.loop.run.side_effect = KeyboardInterrupt
         server.view = Mock()
@@ -27,6 +30,9 @@ class Shutdown(unittest.TestCase):
     def test_unexpected_error_is_not_swallowed(self):
         server = bridge.Server.__new__(bridge.Server)
         server.bus = Mock()
+        server.config_watch = Mock()
+        server.store = None
+        server.timer = None
         server.loop = Mock()
         server.loop.run.side_effect = RuntimeError("unexpected failure")
         server.view = Mock()
@@ -162,8 +168,8 @@ class Policies(unittest.TestCase):
 
     def test_history_limit_and_clear(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,{"XDG_STATE_HOME":root}):
-            with patch.object(bridge.Store,"poll_catalog"):
-                store=bridge.Store()
+            store = bridge.Store()
+            self.addCleanup(store.db.close)
             self.assertEqual(store.db.execute("PRAGMA secure_delete").fetchone()[0], 1)
             item={"app":"App","icon":"","title":"Hi","body":"private"}
             for _ in range(105):
@@ -172,8 +178,136 @@ class Policies(unittest.TestCase):
             self.assertEqual(store.db.execute("SELECT COUNT(*) FROM history").fetchone()[0],100)
             self.assertEqual(store.db.execute("SELECT COUNT(*) FROM apps").fetchone()[0],2)
             Path(store.root,"clear-notification-history").touch()
-            store.poll()
+            store.clear_if_requested()
             self.assertEqual(store.db.execute("SELECT COUNT(*) FROM history").fetchone()[0],0)
             self.assertEqual(store.db.execute("SELECT COUNT(*) FROM apps").fetchone()[0],2)
             self.assertFalse(any(line.startswith("H\t") for line in Path(store.root,"notification-index").read_text().splitlines()))
             store.db.close()
+
+
+class EventDrivenBridge(unittest.TestCase):
+    def wait_for(self, condition):
+        context = bridge.GLib.MainContext.default()
+        deadline = bridge.time.monotonic() + 3
+        while not condition():
+            self.assertLess(bridge.time.monotonic(), deadline, "missing GLib event")
+            context.iteration(False)
+            bridge.time.sleep(0.005)
+
+    def test_idle_deadlines_and_replacement(self):
+        server = bridge.Server.__new__(bridge.Server)
+        server.timer = None
+        server.items = {}
+        server.view = None
+        server.view_retry = 0.0
+        server.render = Mock()
+        server.emit = Mock()
+        with patch.object(bridge.time, "monotonic", return_value=10.0) as clock, \
+                patch.object(bridge.GLib, "source_remove") as remove, \
+                patch.object(bridge.GLib, "timeout_add", return_value=100) as add:
+            server.update()
+            server.items[1] = dict(timeout=0, deadline=None)
+            server.update()
+            add.assert_not_called()
+            server.items[2] = dict(timeout=2, deadline=None)
+            server.items[3] = dict(timeout=3, deadline=None)
+            server.update()
+            add.assert_called_once_with(2000, server.on_deadline)
+            clock.return_value = 11.0
+            server.items[2] = dict(timeout=5, deadline=None)
+            server.update()
+            remove.assert_called_once_with(100)
+            add.assert_called_with(2000, server.on_deadline)
+            clock.return_value = 13.0
+            self.assertFalse(server.on_deadline())
+            server.emit.assert_called_once_with("NotificationClosed", "(uu)", (3, 1))
+            add.assert_called_with(3000, server.on_deadline)
+            clock.return_value = 16.0
+            server.on_deadline()
+            self.assertEqual(list(server.items), [1])
+            self.assertIsNone(server.timer)
+            server.view_retry = 16.5
+            server.update()
+            add.assert_called_with(500, server.on_deadline)
+            server.items.clear()
+            server.update()
+            self.assertIsNone(server.timer)
+
+    def test_live_config_atomic_replace_and_history_clear(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
+            "XDG_STATE_HOME": root, "XDG_CONFIG_HOME": os.path.join(root, "prefs"),
+            "NIRI_SOCKET": "",
+        }), patch.object(bridge.Store, "scan"):
+            server = bridge.Server("unused", Mock())
+            try:
+                self.assertIsNone(server.timer)
+                path = Path(server.config_path)
+                path.parent.mkdir(parents=True)
+                path.write_text("[notifications]\ndnd = true\n")
+                self.wait_for(lambda: server.flag("dnd", False))
+                candidate = path.with_suffix(".tmp")
+                candidate.write_text("[notifications]\ndnd = false\n[notifications.apps.chat]\nbanners = false\n")
+                candidate.replace(path)
+                self.wait_for(lambda: not server.flag("dnd", False))
+                self.assertFalse(server.banners("chat"))
+                self.assertEqual(server.store.configured, {"chat"})
+                server.store.remember("app", dict(app="App", icon="", title="Hi", body="Text"), True)
+                marker = Path(server.store.marker)
+                marker.touch()
+                self.wait_for(lambda: not marker.exists())
+                self.assertEqual(server.store.db.execute("SELECT COUNT(*) FROM history").fetchone()[0], 0)
+                path.unlink()
+                self.wait_for(lambda: not server.store.configured)
+                self.assertIsNone(server.timer)
+            finally:
+                server.config_watch.stop()
+                server.store.stop()
+
+    def test_niri_only_app_changes_and_reconnect_snapshot(self):
+        windows = {}
+        self.assertTrue(bridge.window_event(windows, {"WindowsChanged": {"windows": [
+            {"id": 8, "app_id": "chat", "title": "not retained"}, {"id": 9, "app_id": None}]}}))
+        self.assertEqual(windows, {8: "chat"})
+        self.assertFalse(bridge.window_event(windows, {"WindowFocusChanged": {"id": 8}}))
+        self.assertFalse(bridge.window_event(windows, {"WindowOpenedOrChanged": {
+            "window": {"id": 8, "app_id": "chat", "title": "different"}}}))
+        self.assertTrue(bridge.window_event(windows, {"WindowOpenedOrChanged": {
+            "window": {"id": 9, "app_id": "music"}}}))
+        self.assertTrue(bridge.window_event(windows, {"WindowClosed": {"id": 8}}))
+        self.assertEqual(windows, {9: "music"})
+        self.assertTrue(bridge.window_event(windows, {"WindowsChanged": {"windows": []}}))
+        self.assertFalse(windows)
+
+    def test_discovery_coalesces_new_events_during_scan(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"XDG_STATE_HOME": root}), \
+                patch.object(bridge, "discover_apps", side_effect=[[], [("app", "App", "", [])]]) as scan:
+            store = bridge.Store()
+            try:
+                for _ in range(10):
+                    store.scan()
+                self.wait_for(lambda: not store.discovering)
+                self.assertEqual(scan.call_count, 2)
+                self.assertIn("app", store.catalog.rows)
+            finally:
+                store.db.close()
+
+    def test_ipc_reader_subscribes_and_clears_on_disconnect(self):
+        import io
+        import threading
+        events = io.BytesIO(
+            b'{"Ok":"Handled"}\n'
+            b'{"WindowsChanged":{"windows":[{"id":7,"app_id":"chat"}]}}\n'
+            b'{"WindowOpenedOrChanged":{"window":{"id":7,"app_id":"chat","title":"changed"}}}\n'
+            b'{"WindowOpenedOrChanged":{"window":{"id":9,"app_id":"chat"}}}\n'
+            b'{"WindowClosed":{"id":7}}\n'
+        )
+        with patch.object(bridge.socket, "socket") as factory, \
+                patch.object(threading, "Thread"), patch.object(bridge.GLib, "idle_add") as post:
+            sock = factory.return_value.__enter__.return_value
+            sock.makefile.return_value = events
+            listener = bridge.NiriWindows("test", Mock())
+            with patch.object(listener.stopped, "wait", side_effect=lambda _: listener.stopped.set()):
+                listener.listen()
+            sock.sendall.assert_called_once_with(b'"EventStream"\n')
+            self.assertEqual(post.call_args_list[0].args[1], ["chat"])
+            self.assertEqual(post.call_args_list[-1].args[1], [])

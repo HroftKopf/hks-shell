@@ -992,6 +992,7 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
             state.dirty |= s.poll_sound();
             state.dirty |= s.poll_toggles();
             state.dirty |= s.poll_system_theme();
+            state.dirty |= s.poll_glass();
             state.dirty |= s.poll_theme_animation();
             state.dirty |= s.poll_notifications();
             state.dirty |= s.poll_displays();
@@ -1203,6 +1204,7 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
                 || s.notification_active()
                 || s.displays_active()
                 || s.system_theme_pending()
+                || s.glass_pending()
                 || s.theme_animating()
         });
         let poll_window = state.dirty || audio_active || banner;
@@ -1299,6 +1301,9 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
         wm.destroy();
     }
     let _ = conn.flush();
+    if let Some(settings) = state.settings.as_mut() {
+        settings.finish_glass();
+    }
 }
 
 // Preserve logical geometry; only lower raster density if the actual device

@@ -362,24 +362,56 @@ fn apply_desktop_color_scheme(dark: bool) -> Result<(), String> {
 
 impl Settings {
     pub(super) fn change_material(&mut self, liquid: bool) {
-        match crate::config::set_glass_material(liquid) {
-            Ok(()) => {
-                self.config = crate::config::Config::load();
-                self.status = Some(match crate::system_glass::apply(liquid) {
-                    Ok(_) if !liquid => "Frosted profile saved. Refraction off.".into(),
-                    Ok(crate::system_glass::Backend::NiriLg) => {
-                        "niri-lg launcher refraction profile saved.".into()
-                    }
-                    Ok(crate::system_glass::Backend::NiriGlass) => {
-                        "Niri-glass refraction profile saved.".into()
-                    }
-                    Ok(crate::system_glass::Backend::Stock) => {
-                        "Saved with blur only. Check HKS_NIRI_BIN for refraction.".into()
-                    }
-                    Err(e) => format!("Shell saved. Niri profile unchanged ({e})"),
-                });
+        if self.glass_pending() {
+            return;
+        }
+        // Keep the shell preference live even on compositors without Niri.
+        if let Err(e) = crate::config::set_glass_material(liquid) {
+            self.status = Some(format!("Could not save Glass material: {e}"));
+            return;
+        }
+        self.config = crate::config::Config::load();
+        self.status = None;
+        self.glass_status = Some("Applying glass style…".into());
+        match std::thread::Builder::new()
+            .name("hks-glass".into())
+            .spawn(move || match crate::system_glass::apply(liquid) {
+                Ok(_) if !liquid => "Frosted profile saved. Refraction off.".into(),
+                Ok(crate::system_glass::Backend::NiriLg) => {
+                    "niri-lg launcher refraction profile saved.".into()
+                }
+                Ok(crate::system_glass::Backend::NiriGlass) => {
+                    "Niri-glass refraction profile saved.".into()
+                }
+                Ok(crate::system_glass::Backend::Stock) => {
+                    "Saved with blur only. Check HKS_NIRI_BIN for refraction.".into()
+                }
+                Err(e) => format!("Shell saved. Niri profile unchanged ({e})"),
+            }) {
+            Ok(job) => self.glass_job = Some(job),
+            Err(e) => {
+                self.glass_status = Some(format!("Shell saved. Niri profile unchanged ({e})"))
             }
-            Err(e) => self.status = Some(format!("Could not save Glass material: {e}")),
+        }
+    }
+
+    pub fn glass_pending(&self) -> bool {
+        self.glass_job.is_some()
+    }
+
+    pub fn poll_glass(&mut self) -> bool {
+        if !self.glass_job.as_ref().is_some_and(|job| job.is_finished()) {
+            return false;
+        }
+        self.finish_glass();
+        self.page == super::Page::Appearance
+    }
+
+    // Only wait on a running job after the window has been destroyed. This
+    // lets the worker finish its atomic rename or discard staged profiles.
+    pub fn finish_glass(&mut self) {
+        if let Some(job) = self.glass_job.take() {
+            self.glass_status = Some(job.join().unwrap_or_else(|_| "Glass helper stopped".into()));
         }
     }
 
@@ -411,7 +443,8 @@ impl Settings {
         let preview = glass_preview_rect(area);
         let liquid = self.config.glass.liquid_glass_enabled;
         let tight = area.0[1] + area.0[3] - (my + mh + 4.0) < 18.0;
-        if !tight || self.status.is_none() {
+        let feedback = self.status.as_deref().or(self.glass_status.as_deref());
+        if !tight || feedback.is_none() {
             content.children.push(label(
                 [mx + 12.0, my + 4.0, mw - 24.0, 24.0],
                 "System glass style",
@@ -489,9 +522,7 @@ impl Settings {
             SECONDARY,
             3,
         ));
-        let status = self
-            .status
-            .as_deref()
+        let status = feedback
             .or(if self.config.glass.reduce_transparency {
                 Some("Reduce transparency is enabled in Launcher; the launcher stays opaque.")
             } else {
@@ -507,10 +538,12 @@ impl Settings {
                     12.0,
                     SECONDARY,
                 ));
-            } else if self.status.is_some() {
+            } else if feedback.is_some() {
                 content.children.push(label(
                     [mx + 12.0, my + 4.0, mw - 24.0, 24.0],
-                    if status.contains("not applied") {
+                    if self.glass_pending() {
+                        "Applying glass style…"
+                    } else if status.contains("unchanged") || status.contains("not applied") {
                         "Niri profile not applied — enlarge window"
                     } else if status.contains("saved") {
                         "System glass style — saved"

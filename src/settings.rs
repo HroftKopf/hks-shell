@@ -201,6 +201,8 @@ pub struct Settings {
     launcher_scroll: f32,
     system_theme_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     system_theme_status: Option<String>,
+    glass_job: Option<std::thread::JoinHandle<String>>,
+    glass_status: Option<String>,
     theme_motion: Option<crate::animation::Track>,
     displays: crate::displays::Displays,
     display_scroll: f32,
@@ -248,20 +250,12 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self::new(
-            local_account(),
-            crate::config::Config::load(),
-            Some(crate::audio::Audio::new()),
-        )
+        Self::new(local_account(), crate::config::Config::load())
     }
 }
 
 impl Settings {
-    fn new(
-        account: String,
-        config: crate::config::Config,
-        audio: Option<crate::audio::Audio>,
-    ) -> Self {
+    fn new(account: String, config: crate::config::Config) -> Self {
         Self {
             page: Page::General,
             history: vec![Page::General],
@@ -272,6 +266,8 @@ impl Settings {
             launcher_scroll: 0.0,
             system_theme_job: None,
             system_theme_status: None,
+            glass_job: None,
+            glass_status: None,
             theme_motion: None,
             displays: Default::default(),
             display_scroll: 0.0,
@@ -294,7 +290,7 @@ impl Settings {
             hover: None,
             status: None,
             config,
-            audio,
+            audio: None,
             wallpaper: Default::default(),
             wallpaper_scroll: 0.0,
             wallpaper_output: None,

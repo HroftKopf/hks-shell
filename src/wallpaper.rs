@@ -1,4 +1,6 @@
 //! Manage the single global swaybg command in a user's Niri configuration.
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+use std::os::fd::OwnedFd;
 use std::os::unix::{
     ffi::OsStrExt,
     fs::{MetadataExt, OpenOptionsExt},
@@ -264,55 +266,76 @@ fn pick_photo() -> Result<Option<PathBuf>, String> {
     }
     Ok(Some(path))
 }
-// Never kill all swaybg processes: match the previous invocation and session.
-fn matching_processes(e: &Entry) -> Vec<u32> {
+// Bind the signal to the process before reading its identity. If it exits,
+// the descriptor cannot start referring to a different process with this PID.
+struct PreviousWallpaper {
+    proc_dir: PathBuf,
+    handle: OwnedFd,
+}
+
+fn matches_wallpaper(dir: &Path, e: &Entry) -> bool {
     let (Some(display), Some(runtime)) = (
         std::env::var_os("WAYLAND_DISPLAY"),
         std::env::var_os("XDG_RUNTIME_DIR"),
     ) else {
-        return Vec::new();
+        return false;
     };
-    let display = [b"WAYLAND_DISPLAY=".as_slice(), display.as_bytes()].concat();
-    let runtime = [b"XDG_RUNTIME_DIR=".as_slice(), runtime.as_bytes()].concat();
-    let Ok(me) = fs::metadata("/proc/self") else {
-        return Vec::new();
+    if !fs::metadata(dir).is_ok_and(|m| m.uid() == rustix::process::getuid().as_raw())
+        || !fs::read_link(dir.join("exe"))
+            .is_ok_and(|exe| exe.file_name().is_some_and(|s| s == "swaybg"))
+    {
+        return false;
+    }
+    let Ok(cmd) = fs::read(dir.join("cmdline")) else {
+        return false;
     };
+    let mut args = cmd.strip_suffix(&[0]).unwrap_or(&cmd).split(|&v| v == 0);
+    if args.next().and_then(|a| a.rsplit(|&v| v == b'/').next()) != Some(b"swaybg".as_slice())
+        || !args.eq([
+            b"-i".as_slice(),
+            e.path.as_os_str().as_bytes(),
+            b"-m",
+            e.mode.as_bytes(),
+        ])
+    {
+        return false;
+    }
+    let Ok(env) = fs::read(dir.join("environ")) else {
+        return false;
+    };
+    let has = |key: &[u8], value: &[u8]| {
+        env.split(|&v| v == 0)
+            .any(|line| line.strip_prefix(key) == Some(value))
+    };
+    has(b"WAYLAND_DISPLAY=", display.as_bytes()) && has(b"XDG_RUNTIME_DIR=", runtime.as_bytes())
+}
+
+fn matching_processes(e: &Entry) -> Vec<PreviousWallpaper> {
     let Ok(procs) = fs::read_dir("/proc") else {
         return Vec::new();
     };
     procs
         .flatten()
         .filter_map(|p| {
-            let pid = p.file_name().to_string_lossy().parse::<u32>().ok()?;
-            if fs::metadata(p.path()).ok()?.uid() != me.uid() {
+            let pid = Pid::from_raw(p.file_name().to_str()?.parse().ok()?)?;
+            let proc_dir = p.path();
+            if fs::read(proc_dir.join("comm")).ok()? != b"swaybg\n" {
                 return None;
             }
-            let cmd = fs::read(p.path().join("cmdline")).ok()?;
-            let args = cmd
-                .split(|&v| v == 0)
-                .filter(|a| !a.is_empty())
-                .collect::<Vec<_>>();
-            if args.len() != 5
-                || args[0].rsplit(|&v| v == b'/').next() != Some(b"swaybg".as_slice())
-                || args[1] != b"-i"
-                || args[2] != e.path.as_os_str().as_bytes()
-                || args[3] != b"-m"
-                || args[4] != e.mode.as_bytes()
-            {
-                return None;
-            }
-            let env = fs::read(p.path().join("environ")).ok()?;
-            (env.split(|&v| v == 0).any(|s| s == display.as_slice())
-                && env.split(|&v| v == 0).any(|s| s == runtime.as_slice()))
-            .then_some(pid)
+            let handle = pidfd_open(pid, PidfdFlags::empty()).ok()?;
+            matches_wallpaper(&proc_dir, e).then_some(PreviousWallpaper { proc_dir, handle })
         })
         .collect()
 }
+
 fn apply(path: &Path, force_fill: bool) -> Result<String, String> {
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     if !path.is_file() || !image_path(&path) || !valid_path(&path) {
         return Err("Choose a supported local image.".into());
     }
+    let _edit = crate::system_glass::NIRI_EDIT
+        .lock()
+        .map_err(|_| "Niri editor stopped")?;
     let cfg = config_path()?;
     let original = fs::read_to_string(&cfg).map_err(|e| e.to_string())?;
     let e = entry(&original)?;
@@ -348,15 +371,7 @@ fn apply(path: &Path, force_fill: bool) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         f.write_all(updated.as_bytes()).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
-        let validation = Command::new("niri")
-            .arg("validate")
-            .arg("--config")
-            .arg(&tmp)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !validation.status.success() {
-            return Err("Niri rejected the candidate configuration; original unchanged.".into());
-        }
+        crate::system_glass::validate_wallpaper(&tmp)?;
         if fs::read_to_string(&cfg).map_err(|e| e.to_string())? != original {
             return Err("Niri configuration changed externally; retry.".into());
         }
@@ -393,13 +408,12 @@ fn apply(path: &Path, force_fill: bool) -> Result<String, String> {
             return Err(err);
         }
         crate::reap::reap(child);
-        let still = matching_processes(&e);
         let mut failed = false;
-        for pid in old.iter().filter(|pid| still.contains(pid)) {
-            if !Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status()
-                .is_ok_and(|s| s.success())
+        for previous in &old {
+            // Recheck for an exec or a session change during startup. Never
+            // fall back to a numeric signal if pidfds are unavailable.
+            if !matches_wallpaper(&previous.proc_dir, &e)
+                || pidfd_send_signal(&previous.handle, Signal::TERM).is_err()
             {
                 failed = true;
             }
@@ -722,6 +736,17 @@ mod tests {
             assert!(x + w <= 3000 && y + h <= 4000);
             assert!((w as f32 / h as f32 - e.aspect).abs() < 0.03);
         }
+    }
+    #[test]
+    fn process_handle_cannot_signal_after_the_child_has_exited() {
+        let mut child = Command::new("sleep").arg("3").spawn().unwrap();
+        let handle = pidfd_open(Pid::from_child(&child), PidfdFlags::empty()).unwrap();
+        pidfd_send_signal(&handle, Signal::TERM).unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert_eq!(
+            pidfd_send_signal(&handle, Signal::TERM),
+            Err(rustix::io::Errno::SRCH)
+        );
     }
     #[test]
     fn changes_only_the_wallpaper_path() {

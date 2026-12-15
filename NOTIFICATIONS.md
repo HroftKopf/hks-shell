@@ -74,9 +74,15 @@ Top-corner stacks grow downward; bottom-corner stacks grow upward. Entrance,
 exit and reflow motion are mirrored vertically for bottom anchors. Blur and
 pointer hit regions follow the same animated card geometry.
 
-Applications has its own search field. The daemon refreshes its catalog in a
-background worker every 10 seconds, with a bounded Niri IPC query. It does not
-read window titles into the catalog or enumerate uninstalled Steam games.
+Applications has its own search field. The bridge refreshes installed apps in
+a background worker when GIO reports a change. On Niri it subscribes to
+`EventStream` through `NIRI_SOCKET`. Only window IDs and application IDs are
+retained. A disconnect clears running entries and triggers a reconnect with
+backoff. Installed, configured and previously seen apps remain available.
+
+The bridge watches the configuration and history-clear request using GIO.
+It arms a one-shot timer for the next banner expiry or renderer retry. With
+working monitors and no outstanding deadlines it has no periodic tick.
 Installed and running entries do not consume the 128-entry observed-app history
 limit. Settings controls only notifications received through the standard D-Bus
 interface, not in-game or app-internal popups.

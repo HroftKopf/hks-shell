@@ -249,6 +249,8 @@ experiments are recorded in the Git history, including
 
 Install `libpulse` on Arch (`sudo pacman -S --needed libpulse`) or
 `pulseaudio-utils` on Debian/Ubuntu, plus a running PulseAudio or
-PipeWire-Pulse server. The built-in playback mixer requires no external mixer application.
-Microphone testing is opt-in. The Sound page does not alter other apps'
-alert preferences; effects apply to hks-shell itself.
+PipeWire-Pulse server. The mixer uses a JSON-capable `pactl` (16 or newer).
+It opens the audio connection on the first visit to Sound and listens to
+`pactl subscribe`. If the subscription or a snapshot fails, the worker retries
+after five seconds. Microphone testing is opt-in. Alert preferences apply to
+hks-shell alone.

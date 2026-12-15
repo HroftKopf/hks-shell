@@ -10,7 +10,8 @@ import tomllib
 import sqlite3
 import tempfile
 import json
-import queue
+import math
+import socket
 import threading
 import hashlib
 import struct
@@ -168,8 +169,7 @@ def state_dir():
     return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "hks-shell")
 
 def discover_apps():
-    """No executable is launched from a desktop file. Query only the XDG
-    application registry and Niri's read-only window IPC."""
+    """Enumerate installed apps on the worker, without launching entries."""
     installed = []
     for app in Gio.AppInfo.get_all():
         try:
@@ -198,16 +198,131 @@ def discover_apps():
             installed.append((key,name,icon_hint(name,icon,{}),aliases))
         except (AttributeError,TypeError,GLib.Error):
             continue
-    running = []
-    if os.environ.get("NIRI_SOCKET"):
+    return installed
+
+
+class FileWatch:
+    """Watch the parent so an atomic rename doesn't detach the monitor."""
+    def __init__(self, path, callback):
+        self.path = os.path.abspath(path)
+        self.callback = callback
+        self.monitor = None
+        self.pending = None
+        self.arm()
+
+    def arm(self):
+        parent = os.path.dirname(self.path)
+        self.target = self.path
+        while not os.path.isdir(parent) and parent != "/":
+            self.target, parent = parent, os.path.dirname(parent)
+        if self.monitor is not None:
+            self.monitor.cancel()
+            self.monitor = None
         try:
-            result = subprocess.run(["niri","msg","--json","windows"],capture_output=True,text=True,timeout=2,check=True)
-            data = json.loads(result.stdout)
-            if isinstance(data,list):
-                running = [w.get("app_id") for w in data if isinstance(w,dict) and isinstance(w.get("app_id"),str)]
-        except (OSError,ValueError,subprocess.SubprocessError):
-            pass
-    return installed,running
+            directory = Gio.File.new_for_path(parent)
+            self.monitor = directory.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            self.monitor.connect("changed", self.changed)
+        except GLib.Error as e:
+            print(f"hks-shell notification file monitor: {e}", file=sys.stderr)
+            # Retry only on systems without a working file monitor.
+            self.pending = GLib.timeout_add_seconds(30, self.refresh)
+
+    def changed(self, monitor, file, other, event):
+        if self.pending is not None:
+            return
+        if any(f and f.get_path() in (self.target, os.path.dirname(self.target))
+               for f in (file, other)):
+            self.pending = GLib.timeout_add(25, self.refresh)
+
+    def refresh(self):
+        self.pending = None
+        if self.monitor is None or self.target != self.path or not os.path.isdir(os.path.dirname(self.path)):
+            self.arm()
+        self.callback()
+        return GLib.SOURCE_REMOVE
+
+    def stop(self):
+        if self.monitor is not None:
+            self.monitor.cancel()
+        if self.pending is not None:
+            GLib.source_remove(self.pending)
+            self.pending = None
+
+
+def window_event(windows, event):
+    """Retain window IDs and app IDs only. Ignore titles and focus events."""
+    if not isinstance(event, dict):
+        return False
+    if "WindowsChanged" in event:
+        rows = event["WindowsChanged"]["windows"]
+        updated = {w["id"]: w["app_id"] for w in rows if isinstance(w.get("app_id"), str)}
+        if windows == updated:
+            return False
+        windows.clear()
+        windows.update(updated)
+        return True
+    if "WindowOpenedOrChanged" in event:
+        window = event["WindowOpenedOrChanged"]["window"]
+        ident, app = window["id"], window.get("app_id")
+        if not isinstance(app, str):
+            return windows.pop(ident, None) is not None
+        if windows.get(ident) == app:
+            return False
+        windows[ident] = app
+        return True
+    if "WindowClosed" in event:
+        return windows.pop(event["WindowClosed"]["id"], None) is not None
+    return False
+
+
+class NiriWindows:
+    """One read-only Niri IPC stream. Only retry after a disconnect."""
+    def __init__(self, path, callback):
+        self.path = path
+        self.callback = callback
+        self.stopped = threading.Event()
+        self.sock = None
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def listen(self):
+        delay = 1
+        windows = {}
+        while not self.stopped.is_set():
+            try:
+                with socket.socket(socket.AF_UNIX) as sock:
+                    self.sock = sock
+                    sock.settimeout(3)
+                    sock.connect(self.path)
+                    sock.sendall(b'"EventStream"\n')
+                    with sock.makefile("rb") as stream:
+                        if "Ok" not in json.loads(stream.readline()):
+                            raise ValueError("Niri rejected EventStream")
+                        sock.settimeout(None)
+                        for line in stream:
+                            if self.stopped.is_set():
+                                return
+                            delay = 1
+                            if window_event(windows, json.loads(line)):
+                                GLib.idle_add(self.callback, sorted(set(windows.values())))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+            finally:
+                self.sock = None
+            if windows and not self.stopped.is_set():
+                windows.clear()
+                GLib.idle_add(self.callback, [])
+            self.stopped.wait(delay)
+            delay = min(delay * 2, 60)
+
+    def stop(self):
+        self.stopped.set()
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
 
 class Catalog:
     """Explicit desktop IDs win. Resolve only unambiguous exact aliases,
@@ -292,11 +407,28 @@ class Store:
         self.running=[]
         self.configured=set()
         self.catalog=Catalog()
-        self.discovery=queue.Queue(maxsize=1)
-        self.discovering=False
-        self.next_discovery=0.0
+        self.discovering = False
+        self.rescan = False
+        self.closed = False
         self.publish()
-        self.poll_catalog()
+
+    def start(self):
+        self.marker = os.path.join(self.root, "clear-notification-history")
+        self.clear_watch = FileWatch(self.marker, self.clear_if_requested)
+        self.clear_if_requested()
+        self.app_monitor = Gio.AppInfoMonitor.get()
+        self.app_handler = self.app_monitor.connect("changed", self.scan)
+        self.scan()
+        path = os.environ.get("NIRI_SOCKET")
+        self.windows = NiriWindows(path, self.set_running) if path else None
+
+    def stop(self):
+        self.closed = True
+        self.clear_watch.stop()
+        self.app_monitor.disconnect(self.app_handler)
+        if self.windows:
+            self.windows.stop()
+        self.db.close()
 
     def remember(self, key, item, save):
         stamp = int(time.time())
@@ -310,32 +442,41 @@ class Store:
                 self.db.execute("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 100)")
         self.publish()
 
-    def poll_catalog(self,configured=None):
-        changed=False
-        if configured is not None and configured!=self.configured:
-            self.configured=configured
-            changed=True
-        try:
-            result=self.discovery.get_nowait()
-            self.discovering=False
-            if result is not None and result!=(self.installed,self.running):
-                self.installed,self.running=result
-                changed=True
-        except queue.Empty:
-            pass
-        now=time.monotonic()
-        if not self.discovering and now>=self.next_discovery:
-            self.discovering=True
-            self.next_discovery=now+10
-            def scan():
-                try:
-                    result=discover_apps()
-                except Exception as e:
-                    print(f"hks-shell application discovery: {e}",file=sys.stderr)
-                    result=None
-                self.discovery.put(result)
-            threading.Thread(target=scan,daemon=True).start()
-        if changed:
+    def scan(self, *_):
+        if self.discovering:
+            self.rescan = True
+            return
+        self.discovering = True
+
+        def worker():
+            try:
+                installed = discover_apps()
+            except Exception as e:
+                print(f"hks-shell application discovery: {e}", file=sys.stderr)
+                installed = None
+            GLib.idle_add(self.scanned, installed)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def scanned(self, installed):
+        if self.closed:
+            return
+        self.discovering = False
+        if installed is not None and installed != self.installed:
+            self.installed = installed
+            self.publish()
+        if self.rescan:
+            self.rescan = False
+            self.scan()
+
+    def set_running(self, running):
+        if not self.closed and self.running != running:
+            self.running = running
+            self.publish()
+
+    def set_configured(self, configured):
+        if self.configured != configured:
+            self.configured = configured
             self.publish()
 
     def publish(self):
@@ -354,13 +495,18 @@ class Store:
             if os.path.exists(path):
                 os.unlink(path)
 
-    def poll(self):
-        marker = os.path.join(self.root,"clear-notification-history")
-        if os.path.exists(marker):
+    def clear_if_requested(self):
+        marker = os.path.join(self.root, "clear-notification-history")
+        if not os.path.exists(marker):
+            return
+        try:
             with self.db:
                 self.db.execute("DELETE FROM history")
             self.publish()
             os.unlink(marker)
+        except (OSError, sqlite3.Error) as e:
+            print(f"hks-shell notification history: {e}", file=sys.stderr)
+
 
 class Server:
     def __init__(self, renderer, bus):
@@ -376,14 +522,22 @@ class Server:
         self.last_snapshot = None
         self.config_stamp = None
         self.prefs = {}
+        self.timer = None
+        self.config_path = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                                        "hks-shell", "config.toml")
         self.store = None
         try:
             self.store = Store()
         except (OSError, sqlite3.Error) as e:
             print(f'hks-shell notification history: {e}', file=sys.stderr)
 
+        self.config_watch = FileWatch(self.config_path, self.on_config)
+        self.on_config()
+        if self.store:
+            self.store.start()
+
     def preferences(self):
-        path = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'hks-shell', 'config.toml')
+        path = self.config_path
         try:
             st = os.stat(path)
             stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
@@ -476,8 +630,48 @@ class Server:
             rows.append("\t".join(fields))
         return ("1" if sound else "0") + ":" + self.position() + ":" + ("1" if self.flag("reduce_motion",False) else "0") + "|" + "|".join(rows) + "\n"
 
-    def update(self, sound=False):
+    def on_config(self):
+        self.preferences()
+        if self.store:
+            apps = self.prefs.get("apps", {})
+            try:
+                self.store.set_configured(set(apps) if isinstance(apps, dict) else set())
+            except (OSError, sqlite3.Error) as e:
+                print(f"hks-shell notification history: {e}", file=sys.stderr)
+        for ident, item in self.visible():
+            if not self.banners(item["key"]):
+                self.close(ident, 4)
+        self.trim_visible()
+        self.update()
+
+    def on_deadline(self):
+        self.timer = None
+        self.update()
+        return GLib.SOURCE_REMOVE
+
+    def update(self):
         now = time.monotonic()
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        deadlines = []
+        for ident, item in self.visible():
+            if item["deadline"] is None and item["timeout"] > 0:
+                item["deadline"] = now + item["timeout"]
+            deadline = item["deadline"]
+            if deadline is not None:
+                if deadline <= now:
+                    self.close(ident, 1)
+                else:
+                    deadlines.append(deadline)
+        self.render(now)
+        if self.items and self.view is None and self.view_retry:
+            deadlines.append(self.view_retry)
+        if deadlines:
+            delay = math.ceil((min(deadlines) - time.monotonic()) * 1000)
+            self.timer = GLib.timeout_add(max(1, delay), self.on_deadline)
+
+    def render(self, now):
         if self.view is not None and self.view.poll() is not None:
             self.view = None
             self.last_snapshot = None
@@ -512,6 +706,8 @@ class Server:
             if sound:
                 self.last_sound = now
         except (BrokenPipeError, OSError):
+            self.view = None
+            self.last_snapshot = None
             self.view_retry = now + 0.5
 
     def on_view(self, stream, condition, process):
@@ -541,35 +737,9 @@ class Server:
         # A compositor-closed surface or failed renderer must not leak a child.
         if process.poll() is None:
             process.terminate()
-        GLib.timeout_add(100, self.reap, process)
-        return False
-
-    @staticmethod
-    def reap(process):
-        return process.poll() is None
-
-    def tick(self):
-        now = time.monotonic()
-        self.preferences()
-        if self.store:
-            try:
-                apps=self.prefs.get('apps',{})
-                self.store.poll_catalog(set(apps) if isinstance(apps,dict) else set())
-                self.store.poll()
-            except (OSError,sqlite3.Error) as e:
-                print(f"hks-shell notification history: {e}",file=sys.stderr)
-        for ident,item in list(self.items.items()):
-            if not self.banners(item["key"]):
-                self.close(ident, 4)
-        self.trim_visible()
-        # Every active banner is visible; no hidden backlog.
-        for ident, item in self.visible():
-            if item["deadline"] is None and item["timeout"] > 0:
-                item["deadline"] = now + item["timeout"]
-            elif item["deadline"] is not None and now >= item["deadline"]:
-                self.close(ident, 1)
+        threading.Thread(target=process.wait, daemon=True).start()
         self.update()
-        return True
+        return GLib.SOURCE_REMOVE
 
     def method(self, connection, sender, path, interface, method, params, invocation):
         try:
@@ -654,7 +824,6 @@ class Server:
         info = Gio.DBusNodeInfo.new_for_xml(XML)
         self.bus.register_object(PATH, info.interfaces[0], self.method, None, None)
         GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_HUP | GLib.IO_ERR, self.parent_closed)
-        GLib.timeout_add(100, self.tick)
         try:
             self.loop.run()
         except KeyboardInterrupt:
@@ -663,6 +832,11 @@ class Server:
             # Keep the existing renderer cleanup in finally.
             pass
         finally:
+            self.config_watch.stop()
+            if self.timer is not None:
+                GLib.source_remove(self.timer)
+            if self.store:
+                self.store.stop()
             if self.view is not None:
                 self.view.terminate()
                 try:
