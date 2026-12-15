@@ -1,0 +1,58 @@
+name: Release performance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/stabilization]
+    paths:
+      - .github/workflows/release-check.yml
+      - scripts/ci_release.sh
+      - scripts/profile_release.py
+      - scripts/profile_launcher.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [full, launcher]
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      WLR_BACKENDS: headless
+      WLR_RENDERER: pixman
+      WLR_LIBINPUT_NO_DEVICES: "1"
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check out the last revision before stabilization
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6cffea6ee99d272ca98689a95dcd6acc172b314f
+          path: baseline
+          persist-credentials: false
+      - name: Install build and graphics dependencies
+        run: |
+          bash scripts/ci_ubuntu_update.sh
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1 sway mesa-vulkan-drivers fonts-dejavu-core
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Compare release binaries on the same virtual output
+        run: bash scripts/ci_release.sh "${{ matrix.edition }}"
+      - name: Save numeric reports and synthetic search timings
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-${{ matrix.edition }}
+          path: reports/
+          retention-days: 30
+          if-no-files-found: warn

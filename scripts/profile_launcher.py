@@ -231,6 +231,13 @@ class Presentation:
             result["reported_refresh_ms"] = round(statistics.median(refresh_ms), 4)
         if intervals:
             result["display_intervals_ms"] = distribution(intervals.values())
+            # Compare intervals with their own advertised period. Do not infer
+            # missed refreshes when the compositor reports no fixed period.
+            comparable = [dt / (self.feedback[i][1] / 1e6)
+                          for i, dt in intervals.items() if self.feedback[i][1] > 0]
+            if comparable:
+                result["intervals_with_refresh"] = len(comparable)
+                result["over_1_5_refresh_periods"] = sum(ratio > 1.5 for ratio in comparable)
             result["display_over_16ms"] = sum(t > 16 for t in intervals.values())
             result["display_over_33ms"] = sum(t > 33 for t in intervals.values())
             result["longest_display_interval"] = describe(max(intervals, key=intervals.get))
@@ -349,13 +356,22 @@ def measure(child, path, cycles, idle_seconds, started):
     proc = Path("/proc") / str(child.pid)
     samples = [memory(proc, "startup", 0)]
     checkpoints = {1, 10, cycles // 4, cycles // 2, cycles * 3 // 4, cycles}
+    # Count process CPU only across the active part of each cycle, excluding
+    # the scripted pauses and idle memory reads between toggles.
+    tick_hz = os.sysconf("SC_CLK_TCK")
+    active_ticks = 0
+    active_seconds = 0.0
     for i in range(1, cycles + 1):
+        tick_start = cpu_ticks((proc / "stat").read_text())
+        cycle_start = time.monotonic()
         toggle(path)
         events.wait("visible")
         if i == 1:
             samples.append(memory(proc, "visible", i))
         toggle(path)
         events.wait("hidden")
+        active_seconds += time.monotonic() - cycle_start
+        active_ticks += cpu_ticks((proc / "stat").read_text()) - tick_start
         if len(events.samples["FirstPresent"]) != i:
             raise RuntimeError(f"Missing or duplicate first presentation on cycle {i}")
         if i in checkpoints:
@@ -378,7 +394,11 @@ def measure(child, path, cycles, idle_seconds, started):
     first = events.samples["FirstPresent"]
     if len(first) > 1:
         events.samples["Reopen"] = first[1:]
-    return {"cycles": cycles, "scales": sorted(events.scales), "idle": idle, "memory": samples,
+    active = {"seconds": round(active_seconds, 3),
+              "cpu_percent": round(100 * active_ticks / (tick_hz * active_seconds), 4),
+              "cpu_ms_per_cycle": round(1000 * active_ticks / (tick_hz * cycles), 4)}
+    return {"cycles": cycles, "scales": sorted(events.scales), "idle": idle, "active": active,
+            "memory": samples,
             "setup_ms": round(setup_ms, 3), "setup_parts_ms": events.setup_parts_ms,
             "idle_pss_by_mapping_mib": idle_mappings(proc),
             "first_open_ms": round(first[0], 4), "renderer_reuses": events.reused,
@@ -388,13 +408,15 @@ def measure(child, path, cycles, idle_seconds, started):
             "index": events.index, "icons": events.icons}
 
 
-def run(binary, display, cycles, idle_seconds):
+def run(binary, display, cycles, idle_seconds, *, overrides=None):
     edition = subprocess.check_output([binary, "--edition"], text=True, timeout=5).strip()
     if edition not in {"full", "launcher"}:
         raise RuntimeError("Unexpected --edition response")
     with tempfile.TemporaryDirectory(prefix="hks-profile-", dir="/tmp") as directory:
         runtime = Path(directory)
         env = profile_env(display, runtime)
+        if overrides:
+            env.update(overrides)
         started = time.monotonic()
         with subprocess.Popen([binary, "--daemon"], env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -424,6 +446,7 @@ def summarize(report):
           f"Renderer reused {report['renderer_reuses']}/{report['cycles']}")
     idle = report["idle"]
     print(f"Idle CPU {idle['cpu_percent']:.3f}%   One tick {idle['tick_percent']:.3f}%")
+    print("Open/close CPU", report["active"])
     print("Phase       Cycle     PSS MiB     RSS MiB     GPU MiB      FDs")
     for row in report["memory"]:
         gpu = row["gpu_mib"] if row["gpu_mib"] is not None else "n/a"
