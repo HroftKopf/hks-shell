@@ -91,31 +91,47 @@ fn clip_row(entry: &Clip, score: i64) -> SearchResult {
     }
 }
 
-/// Reuse one searcher and one small buffer for every clip in a query.
-/// ASCII folding preserves byte offsets, including inside mixed UTF-8 logs.
+/// Lowercase each Unicode scalar consistently in the query and haystack.
+/// This is locale-independent lowercase matching, not full Unicode case folding.
+fn lowercase(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Reuse one searcher and bounded scratch space for every clip in a query.
+/// Return the first byte offset in the lowercased text for ranking.
 fn matcher(lower: &str) -> impl FnMut(&str) -> Option<usize> + '_ {
     let finder = memchr::memmem::Finder::new(lower);
-    let fold = lower.bytes().any(|b| b.is_ascii_lowercase());
     let len = lower.len();
     let width = (8 * 1024).max(len.saturating_mul(2));
     let mut scratch = Vec::new();
-    move |text| {
-        let mut bytes = text.as_bytes();
-        if !fold {
-            return finder.find(bytes);
+    move |mut text| {
+        if len == 0 {
+            return Some(0);
         }
-        while bytes.len() >= len {
-            let block = &bytes[..bytes.len().min(width)];
-            scratch.clear();
-            scratch.extend(block.iter().map(u8::to_ascii_lowercase));
+        let mut offset = 0;
+        scratch.clear();
+        while !text.is_empty() {
+            let mut end = text.len().min(width);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let (block, rest) = text.split_at(end);
+            if block.is_ascii() {
+                scratch.extend(block.bytes().map(|b| b.to_ascii_lowercase()));
+            } else {
+                for ch in block.chars().flat_map(char::to_lowercase) {
+                    let mut buf = [0; 4];
+                    scratch.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+            }
             if let Some(pos) = finder.find(&scratch) {
-                return Some(text.len() - bytes.len() + pos);
+                return Some(offset + pos);
             }
-            if block.len() == bytes.len() {
-                break;
-            }
-            // Overlap by len - 1 so the first cross-block match is retained.
-            bytes = &bytes[width - len + 1..];
+            let discard = scratch.len().saturating_sub(len - 1);
+            scratch.copy_within(discard.., 0);
+            scratch.truncate(scratch.len() - discard);
+            offset += discard;
+            text = rest;
         }
         None
     }
@@ -126,7 +142,7 @@ fn matcher(lower: &str) -> impl FnMut(&str) -> Option<usize> + '_ {
 /// first); a non-empty term keeps substring matches, scored so earlier and more
 /// recent matches rank a little higher (Stage 5 normalises across sources).
 pub fn matches(history: &[Clip], term: &str, limit: usize) -> Vec<SearchResult> {
-    let lower = term.to_ascii_lowercase();
+    let lower = lowercase(term);
     let mut find = matcher(&lower);
     history
         .iter()
@@ -151,7 +167,7 @@ pub fn results(history: &[Clip], query: &str) -> Vec<SearchResult> {
     let lower = if query.trim() == "/all" {
         String::new()
     } else {
-        query.to_ascii_lowercase()
+        lowercase(query)
     };
     let mut find = matcher(&lower);
     let mut out: Vec<SearchResult> = history
@@ -266,14 +282,26 @@ mod tests {
     #[test]
     fn block_search_matches_whole_clip_across_utf8_and_case_boundaries() {
         for needle in ["", "A", "İ", "Яa", "✅cAt", "234", "ß", &"abЙ".repeat(3000)] {
-            let lower = needle.to_ascii_lowercase();
+            let lower = lowercase(needle);
             let mut find = matcher(&lower);
             for start in [0, 1, 8189, 8190, 8191, 8192, 16383, 24000, 39115] {
                 let text = format!("{}{needle} 1234 ✅Cat 🦀", "x".repeat(start));
-                assert_eq!(find(&text), text.to_ascii_lowercase().find(&lower));
+                assert_eq!(find(&text), lowercase(&text).find(&lower));
             }
             assert_eq!(find(""), "".find(&lower));
         }
+    }
+
+    #[test]
+    fn mixed_case_cyrillic_is_found_in_both_search_modes() {
+        let clips = [Arc::new("ПрИвЕт мир ЁЖ".to_owned())];
+        assert_eq!(matches(&clips, "привет", 5).len(), 1);
+        assert!(matches!(
+            &results(&clips, "ёж")[0].action,
+            Action::Copy { .. }
+        ));
+        assert_eq!(matches(&clips, "МИР", 5).len(), 1);
+        assert_eq!(results(&clips, "missing")[0].title, "No matches");
     }
 
     #[test]
@@ -285,7 +313,7 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].score, 60 - 7 + 4);
         assert_eq!(hits[1].score, 60 + 3);
-        assert_eq!(matches(&clips, "Ф", 4).len(), 0);
+        assert_eq!(matches(&clips, "Ф", 4).len(), 1);
         assert_eq!(results(&clips, "Бар")[0].title, "No matches");
     }
 
