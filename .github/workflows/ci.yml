@@ -57,7 +57,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1 \
-            sway mesa-vulkan-drivers fonts-dejavu-core
+            sway mesa-vulkan-drivers fonts-dejavu-core foot wtype dbus-user-session
       - name: Install Rust and Clippy
         run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
       - name: Clippy (production and lab, deny warnings)
@@ -128,6 +128,9 @@ jobs:
               python3 -B scripts/profile_launcher.py --binary target/debug/hks-shell \
               --cycles 2 --idle-seconds 1 --output "$runtime/cold.json"
           fi
+          # Exercise real user scopes and Terminal=true on the disposable VM.
+          sudo systemctl start "user@$(id -u).service"
+          bash scripts/check_launch.sh
           if [[ -x target/debug/hks-shell-lab ]]
           then
             # A mapped xdg-toplevel proves the first frame reached the compositor.

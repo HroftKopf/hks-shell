@@ -16,7 +16,7 @@ def main():
     inputs = {Path(p).resolve() for p in shlex.split(rule)[1:]}
     full = args.edition == "full"
     checks = [
-        (True, ["src/app.rs", "src/search/files.rs", "src/search/calc.rs",
+        (True, ["src/app.rs", "src/launch.rs", "src/search/files.rs", "src/search/calc.rs",
                 "src/clipboard.rs", "assets/shaders/glass.wgsl"]),
         (full, ["src/settings.rs", "src/search/settings.rs", "src/window.rs",
                 "src/notifications.rs", "src/audio.rs", "src/displays.rs",
