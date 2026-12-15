@@ -242,3 +242,32 @@ The separate Release profile experiment workflow runs the comparison on a
 headless Mesa runner. Its numbers are useful for regression checks, but they
 are not a substitute for native NVIDIA/Niri measurements. Build times include
 incremental cache effects; use a clean target directory for cold-build comparisons.
+
+### First comparison (2026-12-15)
+
+[Release profile experiment #1](https://github.com/HroftKopf/hks-shell/actions/runs/49456772198),
+commit `1895120`, launcher-only, headless Sway/Mesa Vulkan, 20 open/close
+cycles and a five-second idle sample per profile.
+
+| Metric | release | release-tuned |
+| --- | ---: | ---: |
+| Build wall time | 128 s | 108 s |
+| Binary size | 19,265,792 B | 17,930,072 B |
+| Idle PSS | 172.82 MiB | 129.33 MiB |
+| Daemon setup including indexing | 2249.394 ms | 283.623 ms |
+| First open to client present | 3.930 ms | 3.714 ms |
+| Reopen median | 4.318 ms | 5.377 ms |
+| Reopen p95 | 7.223 ms | 7.792 ms |
+| Display interval p95 | 16.2490 ms | 16.2491 ms |
+| Idle CPU (five-second sample) | 0.000% | 0.200% |
+| Reattachments | 20 | 20 |
+
+Both profiles completed the workload. ThinLTO reduced binary size by 6.9%.
+The observed idle PSS reduction of 25.2% and setup-time reduction are not
+isolated compiler effects: the profiles were run sequentially on one runner
+and may share driver/shader caches and other warmed state. Reopening was
+slower in the tuned run; the display interval was essentially unchanged.
+
+Decision: keep `release-tuned` opt-in. Repeat with isolated cold caches and
+alternating profile order, including real NVIDIA/Niri measurements, before
+changing the production release profile.
