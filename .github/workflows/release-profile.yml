@@ -1,0 +1,75 @@
+name: Release profile experiment
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/stabilization
+    paths:
+      - Cargo.toml
+      - scripts/compare_release_profiles.sh
+      - .github/workflows/release-profile.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-profile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      WLR_BACKENDS: headless
+      WLR_RENDERER: pixman
+      WLR_LIBINPUT_NO_DEVICES: "1"
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install build and graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1 sway mesa-vulkan-drivers fonts-dejavu-core
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Compare release profiles on headless Wayland
+        run: |
+          runtime=$(mktemp -d)
+          export XDG_RUNTIME_DIR="$runtime"
+          export XDG_DATA_HOME="$runtime/data" XDG_STATE_HOME="$runtime/state" XDG_CONFIG_HOME="$runtime/config"
+          mkdir -p "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"
+          touch "$runtime/sway.conf"
+          sway -c "$runtime/sway.conf" > "$runtime/sway.log" 2>&1 &
+          compositor=$!
+          cleanup() {
+            kill "$compositor" 2>/dev/null || true
+            wait "$compositor" 2>/dev/null || true
+            rm -rf "$runtime"
+          }
+          trap cleanup EXIT
+          for _ in {1..100}
+          do
+            display=$(find "$runtime" -maxdepth 1 -type s -name 'wayland-*' -print -quit)
+            if [[ -n "$display" ]]
+            then
+              break
+            fi
+            sleep 0.1
+          done
+          if [[ -z "$display" ]]
+          then
+            cat "$runtime/sway.log"
+            exit 1
+          fi
+          export WAYLAND_DISPLAY="$display"
+          bash scripts/compare_release_profiles.sh "$runtime/reports" | tee "$runtime/comparison.txt"
+          {
+            echo '## Release profile comparison (headless Mesa)'
+            echo '~~~text'
+            cat "$runtime/comparison.txt"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"

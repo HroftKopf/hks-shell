@@ -226,3 +226,19 @@ With 80 result icons, a 540 × 607 logical panel at scale 1.2 and eight vertical
 The hidden launcher's main loop uses a one-second maintenance timer. Wayland and IPC file descriptors stay armed for immediate wakeup. Visible caret and animation deadlines are unchanged. The launcher reloads its config on open and checks for changes while visible. A single worker polls clipboard text once per second with one queued sample. A stalled selection owner can delay subsequent clipboard updates. The UI continues processing input, and the `SlowClipboard` diagnostic measures the UI work of applying completed samples.
 
 For desktop comparisons, keep the same compositor, scale, frame scheduling options and driver. Use `HKS_PROFILE=1` and, on adapters with timestamp support, `HKS_GPU_PROFILE=1`. Compare opening, typing, scrolling, closing mid-scroll and reopening separately.
+
+## Release-profile experiment
+
+The default release profile remains unchanged until measurements justify a switch.
+The opt-in `release-tuned` candidate uses ThinLTO and four codegen units.
+Compare the same launcher-only source on the same machine and compositor:
+
+```bash
+bash scripts/compare_release_profiles.sh
+```
+
+This produces separate build times, binary sizes and profiler JSON reports.
+The separate Release profile experiment workflow runs the comparison on a
+headless Mesa runner. Its numbers are useful for regression checks, but they
+are not a substitute for native NVIDIA/Niri measurements. Build times include
+incremental cache effects; use a clean target directory for cold-build comparisons.
