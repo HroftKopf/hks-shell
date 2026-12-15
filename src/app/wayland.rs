@@ -83,7 +83,7 @@ impl Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for App {
         _: &QueueHandle<Self>,
     ) {
         if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
-            let animating = state.close_anim.is_some()
+            let animating = state.transition.close_anim.is_some()
                 || state.scrolling()
                 || state.mode_animating()
                 || state.sel_grow_animating()
@@ -145,8 +145,8 @@ impl LayerShellHandler for App {
         let _configure = crate::perf::span(crate::perf::Stage::Configure);
         // Track whether the compositor reported its preferred scale before
         // the first configure; either ordering is valid.
-        if !self.first_configure_seen {
-            self.first_configure_seen = true;
+        if !self.wayland.first_configure_seen {
+            self.wayland.first_configure_seen = true;
             if let Some(ui) = self.ui.as_mut()
                 && ui.measure_height
             {
@@ -154,7 +154,7 @@ impl LayerShellHandler for App {
                 if let Ok(height) = i32::try_from(configure.new_size.1)
                     && height > 0
                 {
-                    self.output_height = height;
+                    self.wayland.output_height = height;
                 }
                 // Restore the compact surface before the first buffer commit.
                 // Keep its top fixed, so expansion still proceeds downwards.
@@ -165,7 +165,7 @@ impl LayerShellHandler for App {
             }
             log::debug!(
                 "event=first_configure preferred_scale={:?}",
-                self.preferred_scale
+                self.wayland.preferred_scale
             );
         }
         self.ensure_renderer(connection);
@@ -180,7 +180,7 @@ impl LayerShellHandler for App {
             if let Some(renderer) = ui.renderer.as_mut() {
                 renderer.resize(w as u32, h as u32);
                 if ui.canvas_height.is_some() {
-                    renderer.set_visual_height(self.panel_h);
+                    renderer.set_visual_height(self.panel.height);
                 }
             }
             // Viewport maps the design-space buffer down to the on-screen size.
@@ -237,7 +237,7 @@ impl Dispatch<ExtBackgroundEffectManagerV1, ()> for App {
         _: &QueueHandle<Self>,
     ) {
         if let ext_background_effect_manager_v1::Event::Capabilities { flags } = event {
-            state.blur_supported = matches!(flags, WEnum::Value(value) if value.contains(ext_background_effect_manager_v1::Capability::Blur));
+            state.wayland.blur_supported = matches!(flags, WEnum::Value(value) if value.contains(ext_background_effect_manager_v1::Capability::Blur));
         }
     }
 }
@@ -297,12 +297,12 @@ impl Dispatch<WpFractionalScaleV1, ()> for App {
                 return;
             }
             let render_scale = render_scale_from_preferred(scale);
-            state.preferred_scale = Some(render_scale);
+            state.wayland.preferred_scale = Some(render_scale);
             state.dirty = true;
             log::debug!(
                 "event=preferred_scale raw={scale} render_scale={render_scale:.4} \
                  before_first_configure={}",
-                !state.first_configure_seen
+                !state.wayland.first_configure_seen
             );
         }
     }
@@ -335,17 +335,21 @@ impl Dispatch<WpCursorShapeDeviceV1, ()> for App {
 
 impl App {
     pub(super) fn single_output_height(&self) -> Option<i32> {
-        let mut outputs = self.output_state.outputs();
+        let mut outputs = self.wayland.output_state.outputs();
         let output = outputs.next()?;
         if outputs.next().is_some() {
             return None;
         }
-        let (_, height) = self.output_state.info(&output)?.logical_size?;
+        let (_, height) = self.wayland.output_state.info(&output)?.logical_size?;
         (height > 0).then_some(height)
     }
 
     pub(super) fn top_margin(&self, padding: i32) -> i32 {
-        layer_top(self.output_height, self.vertical_anchor, padding)
+        layer_top(
+            self.wayland.output_height,
+            self.config.vertical_anchor,
+            padding,
+        )
     }
 
     pub(super) fn reposition(&mut self) {
@@ -358,7 +362,7 @@ impl App {
         ui.layer_surface.commit();
         if !self.launcher.results.is_empty()
             && !self.mode_chooser_active()
-            && self.close_anim.is_none()
+            && self.transition.close_anim.is_none()
         {
             self.sync_panel();
         }
@@ -369,19 +373,19 @@ impl App {
         if self.ui.as_ref().and_then(|ui| ui.output.as_ref()) != Some(output) {
             return;
         }
-        let Some(info) = self.output_state.info(output) else {
+        let Some(info) = self.wayland.output_state.info(output) else {
             return;
         };
-        if self.fractional_scale_manager.is_none() && info.scale_factor > 0 {
-            self.preferred_scale = Some(info.scale_factor as f32);
+        if self.wayland.fractional_scale_manager.is_none() && info.scale_factor > 0 {
+            self.wayland.preferred_scale = Some(info.scale_factor as f32);
             self.dirty = true;
         }
         if let Some((w, h)) = info.logical_size
             && w > 0
             && h > 0
         {
-            if h != self.output_height {
-                self.output_height = h;
+            if h != self.wayland.output_height {
+                self.wayland.output_height = h;
                 self.reposition();
             }
             log::debug!(
@@ -408,7 +412,7 @@ fn logical_position_is_independent_of_physical_pixels_and_shadow() {
 
 impl OutputHandler for App {
     fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
+        &mut self.wayland.output_state
     }
 
     fn new_output(
@@ -445,7 +449,7 @@ impl OutputHandler for App {
 
 impl ProvidesRegistryState for App {
     fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
+        &mut self.wayland.registry_state
     }
 
     registry_handlers![SeatState, OutputState];

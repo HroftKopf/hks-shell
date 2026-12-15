@@ -13,6 +13,8 @@ use crate::renderer::{
     theme::{Palette, Theme},
 };
 
+#[cfg(test)]
+mod compatibility;
 #[cfg(full_shell)]
 mod shell;
 #[cfg(not(full_shell))]
@@ -139,10 +141,16 @@ fn section<T: serde::de::DeserializeOwned + Default>(table: &mut toml::Table, ke
         return T::default();
     };
     serde_ignored::deserialize(value, |path| {
-        log::warn!("unknown config key {key}.{path}");
+        log::warn!(
+            "event=config_unknown_key section={key} key={:?}",
+            path.to_string()
+        );
     })
     .unwrap_or_else(|error| {
-        log::warn!("ignoring invalid config section {key}: {}", error.message());
+        log::warn!(
+            "event=config_invalid_section section={key} error={:?}",
+            error.message()
+        );
         T::default()
     })
 }
@@ -189,7 +197,7 @@ impl Config {
             Ok(text) => Self::parse(&text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(e) => {
-                log::warn!("unable to read {}: {e}", path.display());
+                log::warn!("event=config_read_failed path={path:?} error={e:?}");
                 Self::default()
             }
         }
@@ -199,7 +207,7 @@ impl Config {
         let mut table = match text.parse::<toml::Table>() {
             Ok(table) => table,
             Err(error) => {
-                log::warn!("invalid config syntax: {}", error.message());
+                log::warn!("event=config_invalid_syntax error={:?}", error.message());
                 recover_tables(text)
             }
         };
@@ -222,7 +230,7 @@ impl Config {
             table.remove("notifications");
         }
         for key in table.keys() {
-            log::warn!("unknown config key {key}");
+            log::warn!("event=config_unknown_key key={key:?}");
         }
         config
     }

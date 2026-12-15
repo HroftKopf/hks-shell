@@ -101,6 +101,11 @@ fn update_setting_text(
         .get_mut(section)
         .and_then(|i| i.as_table_like_mut())
         .ok_or("Invalid configuration table")?;
+    // Explicit changes to the shared material or density supersede the
+    // old per-launcher override. Other edits must keep it intact.
+    if section == "glass" && matches!(key, "liquid_glass_enabled" | "liquid_glass_level") {
+        table.remove("launcher_opacity");
+    }
     table.insert(key, value);
     let output = doc.to_string();
     toml::from_str::<Config>(&output).map_err(|e| e.to_string())?;
@@ -139,42 +144,23 @@ pub(crate) fn set_glass_material(liquid: bool) -> Result<(), String> {
     edit_config(|text| glass_material_text(text, liquid))
 }
 fn glass_material_text(text: &str, liquid: bool) -> Result<String, String> {
-    let out = update_setting_text(
+    update_setting_text(
         text,
         "glass",
         "liquid_glass_enabled",
         toml_edit::value(liquid),
-    )?;
-    let mut doc = out
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| e.to_string())?;
-    if let Some(table) = doc.get_mut("glass").and_then(|i| i.as_table_like_mut()) {
-        table.remove("launcher_opacity");
-    }
-    let out = doc.to_string();
-    toml::from_str::<Config>(&out).map_err(|e| e.to_string())?;
-    Ok(out)
+    )
 }
 pub(crate) fn set_liquid_glass_level(level: u32) -> Result<(), String> {
     edit_config(|text| liquid_glass_level_text(text, level))
 }
 fn liquid_glass_level_text(text: &str, level: u32) -> Result<String, String> {
-    let out = update_setting_text(
+    update_setting_text(
         text,
         "glass",
         "liquid_glass_level",
         toml_edit::value(i64::from(level.min(100))),
-    )?;
-    let mut doc = out
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| e.to_string())?;
-    // The shared Appearance slider takes priority over an old manual override.
-    if let Some(table) = doc.get_mut("glass").and_then(|i| i.as_table_like_mut()) {
-        table.remove("launcher_opacity");
-    }
-    let out = doc.to_string();
-    toml::from_str::<Config>(&out).map_err(|e| e.to_string())?;
-    Ok(out)
+    )
 }
 pub(crate) fn set_launcher_opacity(percent: u32) -> Result<(), String> {
     edit_config(|text| {
@@ -309,6 +295,32 @@ fn edit_config(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::Config;
+
+    #[test]
+    fn full_shell_edits_keep_legacy_overrides_until_material_changes() {
+        let start = super::super::compatibility::LEGACY;
+        let positioned = super::update_position_text(start, 52).unwrap();
+        let edited =
+            super::notification_app_text(&positioned, "org.example.Music", "sounds", true).unwrap();
+        let cfg = Config::parse(&edited);
+        assert_eq!(cfg.vertical_anchor(), 0.52);
+        assert_eq!(cfg.glass_params().base_alpha, 0.68);
+        assert!(cfg.notifications.apps["org.example.Music"].sounds);
+        for material in [
+            super::glass_material_text(&edited, true).unwrap(),
+            super::liquid_glass_level_text(&edited, 33).unwrap(),
+        ] {
+            let config = Config::parse(&material);
+            assert!(config.glass.launcher_opacity.is_none());
+            assert_eq!(config.sound, cfg.sound);
+            assert_eq!(config.notifications, cfg.notifications);
+            assert_eq!(config.launcher, cfg.launcher);
+            assert!(material.contains("# keep my comment"));
+            let doc = material.parse::<toml::Table>().unwrap();
+            assert_eq!(doc["future"]["version"].as_integer(), Some(7));
+            assert_eq!(doc["glass"]["new_knob"].as_bool(), Some(true));
+        }
+    }
 
     #[test]
     fn older_editor_preserves_future_keys_and_rejects_broken_values() {

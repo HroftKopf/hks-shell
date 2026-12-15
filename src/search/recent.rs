@@ -37,7 +37,7 @@ pub fn record(result: &SearchResult) {
         .take(MAX_RECENT)
         .collect::<Vec<_>>();
     if let Err(error) = write_history(&path, &lines.join("\n")) {
-        eprintln!("hks-shell: could not save recent apps: {error}");
+        log::warn!("event=recent_apps_save_failed error={error:?}");
     }
 }
 

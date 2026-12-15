@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 impl App {
     /// Whether the selection-lift animation is still playing.
     pub(super) fn sel_grow_animating(&self) -> bool {
-        self.sel_anim.elapsed().as_secs_f32() < SEL_GROW_DUR
+        self.feedback.sel_anim.elapsed().as_secs_f32() < SEL_GROW_DUR
     }
 
     /// Ease the selection lift toward full each frame (icon/tile grow, hint).
@@ -16,11 +16,11 @@ impl App {
         if self.ui.is_none() {
             return;
         }
-        let p = progress(self.sel_anim.elapsed().as_secs_f32(), SEL_GROW_DUR);
+        let p = progress(self.feedback.sel_anim.elapsed().as_secs_f32(), SEL_GROW_DUR);
         // Slight overshoot (same family as the mode indicator).
         let g = cubic_bezier(0.34, 1.2, 0.5, 1.0, p);
-        if (g - self.sel_grow).abs() > 0.0005 {
-            self.sel_grow = g;
+        if (g - self.feedback.sel_grow).abs() > 0.0005 {
+            self.feedback.sel_grow = g;
             self.refresh_visual();
         }
     }
@@ -28,8 +28,8 @@ impl App {
     /// Current reveal time to feed the renderer/shader: seconds since the list
     /// appeared while a reveal is playing, else the "idle" sentinel (all opaque).
     pub(super) fn reveal_t(&self) -> f32 {
-        if self.revealing {
-            self.reveal_anim.elapsed().as_secs_f32()
+        if self.feedback.revealing {
+            self.feedback.reveal_anim.elapsed().as_secs_f32()
         } else {
             crate::renderer::REVEAL_IDLE
         }
@@ -42,20 +42,21 @@ impl App {
 
     /// Whether the list stagger-reveal is still playing.
     pub(super) fn reveal_animating(&self) -> bool {
-        self.revealing && self.reveal_anim.elapsed().as_secs_f32() < self.reveal_total()
+        self.feedback.revealing
+            && self.feedback.reveal_anim.elapsed().as_secs_f32() < self.reveal_total()
     }
 
     /// Advance the list reveal each frame: fade rows in one after another, then
     /// snap to fully-opaque and stop.
     fn tick_reveal(&mut self) {
-        if self.ui.is_none() || !self.revealing {
+        if self.ui.is_none() || !self.feedback.revealing {
             return;
         }
-        let done = self.reveal_anim.elapsed().as_secs_f32() >= self.reveal_total();
+        let done = self.feedback.reveal_anim.elapsed().as_secs_f32() >= self.reveal_total();
         let rt = if done {
             crate::renderer::REVEAL_IDLE
         } else {
-            self.reveal_anim.elapsed().as_secs_f32()
+            self.feedback.reveal_anim.elapsed().as_secs_f32()
         };
         if let Some(ui) = self.ui.as_mut()
             && let Some(renderer) = ui.renderer.as_mut()
@@ -64,7 +65,7 @@ impl App {
         }
         self.dirty = true;
         if done {
-            self.revealing = false;
+            self.feedback.revealing = false;
         }
     }
 
@@ -95,7 +96,7 @@ impl App {
         if self.ui.is_none() {
             return;
         }
-        if let Some((start, pose)) = self.close_anim {
+        if let Some((start, pose)) = self.transition.close_anim {
             let p = (start.elapsed().as_secs_f32() / CLOSE_DUR).clamp(0.0, 1.0);
             if p >= 1.0 {
                 self.hide_now();
@@ -126,7 +127,7 @@ impl App {
     }
 
     fn needs_animation_frames(&self) -> bool {
-        self.close_anim.is_some()
+        self.transition.close_anim.is_some()
             || self.key_held()
             || (!self.frame_waiting()
                 && (self.scrolling()
@@ -140,7 +141,7 @@ impl App {
     }
 
     pub(super) fn frame_waiting(&self) -> bool {
-        if self.close_anim.is_some() {
+        if self.transition.close_anim.is_some() {
             return false;
         }
         self.ui.as_ref().is_some_and(|ui| {
@@ -157,7 +158,7 @@ impl App {
         let Some(ui) = self.ui.as_ref() else {
             return normal;
         };
-        if !ui.frame_pacing || self.close_anim.is_some() {
+        if !ui.frame_pacing || self.transition.close_anim.is_some() {
             return normal;
         }
         if let Some(wait) = ui.frame_gate.remaining(Instant::now()) {

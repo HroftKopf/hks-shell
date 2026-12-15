@@ -59,7 +59,7 @@ fn read_query_text(bytes: &[u8]) -> Option<String> {
 pub fn set(text: &str) {
     let source = Source::Bytes(text.as_bytes().into());
     if let Err(err) = copy::copy(Options::new(), source, CopyMime::Text) {
-        eprintln!("clipboard set failed: {err}");
+        log::warn!("event=clipboard_write_failed error={err:?}");
     }
 }
 

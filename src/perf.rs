@@ -110,7 +110,7 @@ pub fn presented(start: &mut Option<Instant>, now: Instant) {
     }
 }
 
-fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("HKS_PROFILE").is_some())
 }

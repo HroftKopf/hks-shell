@@ -69,10 +69,7 @@ impl Installation {
         match verified_image(&self.path, id) {
             Ok(file) => Some(file),
             Err(error) => {
-                log::warn!(
-                    "ignoring incompatible replacement at {}: {error}",
-                    self.path.display()
-                );
+                log::warn!("event=update_rejected path={:?} error={error:?}", self.path);
                 None
             }
         }

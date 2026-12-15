@@ -2,10 +2,9 @@
 
 use super::panel::opening_pose;
 use super::{App, SURFACE_HEIGHT, Ui, on_screen};
-use crate::renderer::BAR_H;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use wayland_client::QueueHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,9 +30,15 @@ impl WindowPhase {
     }
 }
 impl App {
+    fn cancel_interaction(&mut self) {
+        self.input.cancel();
+        self.launcher.cancel_text_drag();
+        self.scroll.drag = None;
+    }
+
     /// Toggle the launcher between shown and hidden (the hotkey action).
     pub fn toggle(&mut self, queue_handle: &QueueHandle<Self>) {
-        if self.tab_input_locked {
+        if self.modes.tab_input_locked {
             return;
         }
         match self.window_phase.toggle_action() {
@@ -60,54 +65,31 @@ impl App {
             crate::audio::play(&config.sound);
         }
         self.dirty = false;
-        self.held_key = None;
-        self.keyboard_ctrl = false;
-        self.keyboard_shift = false;
-        self.launcher.cancel_text_drag();
-        self.paste_cancelled = true;
-        self.pointer_serial = 0;
-        self.pointer_shape = None;
+        self.cancel_interaction();
+        self.input.pointer_serial = 0;
+        self.input.pointer_shape = None;
         self.launcher.reset();
-        self.hovered_row = None;
-        self.copy_hover = false;
-        self.sel_grow = 1.0;
-        self.sel_anim = Instant::now() - Duration::from_secs(1);
-        self.last_caret_alpha = -1.0;
-        self.mode_pos = 0.0;
-        self.mode_from = 0.0;
-        self.mode_to = 0.0;
-        self.tab_input_locked = false;
-        self.chooser_resume = false;
-        self.mode_merging = false;
-        self.merge_list_height = BAR_H;
-        self.merge_query_dirty = false;
-        self.scroll_px = 0.0;
-        self.scroll_target = 0.0;
-        self.scroll_end_pinned = false;
-        self.scroll_tick_at = None;
-        self.scrollbar_drag = None;
-        self.revealing = false;
-        self.reveal_armed = true; // reveal the first list shown this open
-        self.caret_clock = Instant::now();
-        // Open as just the search bar — results (incl. the empty-query browse)
-        // appear only once the user interacts, growing the panel from the bar.
+        self.feedback = super::ListFeedback {
+            reveal_armed: true,
+            ..Default::default()
+        };
+        self.modes = Default::default();
+        self.scroll = Default::default();
+        self.panel = Default::default();
         let open_h = SURFACE_HEIGHT;
-        self.panel_h = open_h as f32;
-        self.panel_from = self.panel_h;
-        self.panel_to = self.panel_h;
-        self.panel_spring = 0.0;
         // Arm the spawn animation, but don't start its clock yet: it starts on
         // the first renderable frame (surface actually on screen) so the fade
         // and scale play from when the launcher appears, not from this key press
         // (a compositor round-trip earlier). Until then it's held at t=0.
-        self.intro_active = true;
-        self.intro_armed = true;
+        self.transition.intro_active = true;
+        self.transition.intro_armed = true;
 
-        let surface = self.compositor.create_surface(queue_handle, ());
+        let surface = self.wayland.compositor.create_surface(queue_handle, ());
         let background_effect = self
+            .wayland
             .background_manager
             .as_ref()
-            .filter(|_| self.blur_supported)
+            .filter(|_| self.wayland.blur_supported)
             .map(|manager| manager.get_background_effect(&surface, queue_handle, ()));
         // Separate namespace prevents an old forced rounded blur/shadow rule
         // from overriding our client-defined shape.
@@ -118,22 +100,24 @@ impl App {
         };
         let padding = crate::geometry::SHADOW_PAD;
         log::debug!("event=surface_create namespace={namespace} shadow_padding={padding}");
-        let layer_surface = self.layer_shell.create_layer_surface(
+        let layer_surface = self.wayland.layer_shell.create_layer_surface(
             queue_handle,
             surface,
             Layer::Overlay,
             Some(namespace),
             None,
         );
-        let width = self.surface_width; // design space
-        let viewport = self
-            .viewporter
-            .get_viewport(layer_surface.wl_surface(), queue_handle, ());
+        let width = self.config.surface_width; // design space
+        let viewport =
+            self.wayland
+                .viewporter
+                .get_viewport(layer_surface.wl_surface(), queue_handle, ());
         // Ask the compositor to report this surface's fractional scale. The
         // preferred_scale event drives the native raster scale.
-        self.first_configure_seen = false;
-        self.preferred_scale = None;
+        self.wayland.first_configure_seen = false;
+        self.wayland.preferred_scale = None;
         let fractional_scale = self
+            .wayland
             .fractional_scale_manager
             .as_ref()
             .map(|mgr| mgr.get_fractional_scale(layer_surface.wl_surface(), queue_handle, ()));
@@ -157,7 +141,7 @@ impl App {
         let height = self.single_output_height();
         let measure_height = height.is_none();
         if let Some(h) = height {
-            self.output_height = h;
+            self.wayland.output_height = h;
             layer_surface.set_size(on_w as u32, on_h as u32);
             layer_surface.set_anchor(Anchor::TOP);
             layer_surface.set_margin(self.top_margin(padding), 0, 0, 0);
@@ -168,7 +152,7 @@ impl App {
         if crate::perf::scripted() {
             // The benchmark overlays the desktop without capturing input.
             layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-            let empty = self.compositor.create_region(queue_handle, ());
+            let empty = self.wayland.compositor.create_region(queue_handle, ());
             layer_surface.wl_surface().set_input_region(Some(&empty));
             empty.destroy();
         } else {
@@ -205,7 +189,7 @@ impl App {
     /// The process and search index stay alive; the close animation finishes
     /// before the surface is destroyed. No hotkey can interrupt teardown.
     pub(super) fn hide(&mut self) {
-        if self.close_anim.is_some() || self.ui.is_none() {
+        if self.transition.close_anim.is_some() || self.ui.is_none() {
             return;
         }
         if self.ui.as_ref().is_none_or(|ui| ui.renderer.is_none()) {
@@ -213,18 +197,13 @@ impl App {
             return;
         }
         self.window_phase = WindowPhase::Closing;
-        self.held_key = None;
-        self.keyboard_ctrl = false;
-        self.keyboard_shift = false;
-        self.launcher.cancel_text_drag();
-        self.paste_cancelled = true;
-        self.scrollbar_drag = None;
+        self.cancel_interaction();
         let pose = self
             .intro_t()
             .map(opening_pose)
             .unwrap_or([1.0, 1.0, 1.0, 0.0]);
-        self.intro_active = false;
-        self.close_anim = Some((Instant::now(), pose));
+        self.transition.intro_active = false;
+        self.transition.close_anim = Some((Instant::now(), pose));
         self.dirty = true;
     }
 
@@ -234,16 +213,11 @@ impl App {
             r.collect_gpu_profile();
         }
         crate::perf::report();
-        self.close_anim = None;
-        self.tab_input_locked = false;
-        self.held_key = None;
-        self.keyboard_ctrl = false;
-        self.keyboard_shift = false;
-        self.launcher.cancel_text_drag();
-        self.paste_cancelled = true;
-        self.scrollbar_drag = None;
-        self.intro_active = false;
-        self.intro_armed = false;
+        self.transition.close_anim = None;
+        self.modes.tab_input_locked = false;
+        self.cancel_interaction();
+        self.transition.intro_active = false;
+        self.transition.intro_armed = false;
         self.dirty = false;
         if let Some(mut ui) = self.ui.take() {
             if crate::gpu_persistence_enabled()
@@ -275,7 +249,7 @@ impl App {
     /// A failed presentation surface is never parked for reuse. The daemon
     /// and index survive, and the next open initializes a clean renderer.
     pub(super) fn discard_failed_surface(&mut self) {
-        eprintln!("[gpu-lifetime] invalid presentation surface; discarding renderer");
+        log::warn!("event=surface_invalid action=discard_renderer");
         if let Some(ui) = self.ui.as_mut() {
             drop(ui.renderer.take());
         }

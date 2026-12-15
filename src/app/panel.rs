@@ -88,8 +88,8 @@ impl App {
                 + calc_grow;
             // Keep the content (not the transparent shadow) on the output.
             // Short screens simply show fewer rows with the same scroll math.
-            let available = (self.output_height as f32
-                - (self.output_height as f32 * self.vertical_anchor).floor()
+            let available = (self.wayland.output_height as f32
+                - (self.wayland.output_height as f32 * self.config.vertical_anchor).floor()
                 - 8.0)
                 .max(RESULTS_TOP + ROW_H + RESULTS_END_PAD);
             natural.min(available).ceil() as i32
@@ -101,13 +101,13 @@ impl App {
     /// screen) it's pinned at 0 so the panel sits at the opened state until the
     /// first visible frame starts the real clock.
     pub(super) fn intro_t(&self) -> Option<f32> {
-        if !self.intro_active {
+        if !self.transition.intro_active {
             return None;
         }
-        let t = if self.intro_armed {
+        let t = if self.transition.intro_armed {
             0.0
         } else {
-            self.intro_anim.elapsed().as_secs_f32()
+            self.transition.intro_anim.elapsed().as_secs_f32()
         };
         if t >= INTRO_DUR { None } else { Some(t) }
     }
@@ -129,7 +129,7 @@ impl App {
             ui.surface_height = h;
             if let Some(r) = ui.renderer.as_mut() {
                 r.resize(ui.surface_width as u32, h.max(1) as u32);
-                r.set_visual_height(self.panel_h);
+                r.set_visual_height(self.panel.height);
             }
             // A fractional height change also moves the scrollbar endpoint.
             self.refresh_visual();
@@ -176,22 +176,22 @@ impl App {
         // Keep it for this open session; demoting mid-animation would rescale
         // the surface again. Require the blur protocol which supplies the
         // matching input region for the unused transparent canvas.
-        if self.mode_merging && self.merge_list_height <= BAR_H && target > BAR_H {
-            self.merge_list_height = target;
+        if self.modes.merging && self.modes.merge_list_height <= BAR_H && target > BAR_H {
+            self.modes.merge_list_height = target;
         }
-        let promote = self.mode_merging && self.merge_list_height > BAR_H;
+        let promote = self.modes.merging && self.modes.merge_list_height > BAR_H;
         // Only a plain compact -> results expansion springs. Reserve
         // physical backing space before starting, and never overshoot the
         // available output area. Legacy per-frame resize stays monotonic.
-        let retarget = (target - self.panel_to).abs() > 0.5;
-        let available = (self.output_height as f32
-            - (self.output_height as f32 * self.vertical_anchor).floor()
+        let retarget = (target - self.panel.to).abs() > 0.5;
+        let available = (self.wayland.output_height as f32
+            - (self.wayland.output_height as f32 * self.config.vertical_anchor).floor()
             - 8.0)
             .max(RESULTS_TOP + ROW_H + RESULTS_END_PAD);
         let spring = if retarget
-            && !self.mode_merging
-            && self.mode_pos <= 0.00001
-            && self.panel_h <= BAR_H + 0.5
+            && !self.modes.merging
+            && self.modes.position <= 0.00001
+            && self.panel.height <= BAR_H + 0.5
             && target > BAR_H + 0.5
             && self
                 .launcher
@@ -206,16 +206,16 @@ impl App {
             ((target - BAR_H) * 0.035)
                 .min(8.0)
                 .min((available - target).max(0.0))
-        } else if !retarget && !self.mode_merging {
-            self.panel_spring
+        } else if !retarget && !self.modes.merging {
+            self.panel.spring
         } else {
             0.0
         };
         if let Some(ui) = self.ui.as_mut() {
             let required = (target + spring)
                 .max(if promote {
-                    self.merge_list_height
-                        + 8.0_f32.min((available - self.merge_list_height).max(0.0))
+                    self.modes.merge_list_height
+                        + 8.0_f32.min((available - self.modes.merge_list_height).max(0.0))
                 } else {
                     BAR_H
                 })
@@ -239,29 +239,29 @@ impl App {
                 ui.layer_surface.commit();
                 if let Some(r) = ui.renderer.as_mut() {
                     r.set_canvas_height(capacity as u32);
-                    r.set_visual_height(self.panel_h);
+                    r.set_visual_height(self.panel.height);
                 }
                 ui.viewport.set_destination(w, h);
                 ui.blur_key = None;
             }
         }
-        if self.mode_merging && self.merge_list_height > BAR_H {
-            self.panel_spring = 0.0;
-            self.panel_from = self.merge_list_height;
-            self.panel_to = if self.mode_to > 0.0 {
+        if self.modes.merging && self.modes.merge_list_height > BAR_H {
+            self.panel.spring = 0.0;
+            self.panel.from = self.modes.merge_list_height;
+            self.panel.to = if self.modes.to > 0.0 {
                 BAR_H
             } else {
-                self.merge_list_height
+                self.modes.merge_list_height
             };
             self.refresh();
-            self.mode_anim = Instant::now();
+            self.modes.started = Instant::now();
             return;
         }
-        if (target - self.panel_to).abs() > 0.5 {
-            self.panel_from = self.panel_h;
-            self.panel_to = target;
-            self.panel_spring = spring;
-            self.panel_anim = Instant::now();
+        if (target - self.panel.to).abs() > 0.5 {
+            self.panel.from = self.panel.height;
+            self.panel.to = target;
+            self.panel.spring = spring;
+            self.panel.started = Instant::now();
             self.refresh(); // publish changed content before presentation-only ticks
             self.tick_panel(); // kick the first frame immediately
         } else {
@@ -277,18 +277,18 @@ impl App {
 
     /// Whether the panel is mid grow/shrink.
     pub(super) fn panel_animating(&self) -> bool {
-        self.panel_spring > 0.0 || (self.panel_h - self.panel_to).abs() > 0.5
+        self.panel.spring > 0.0 || (self.panel.height - self.panel.to).abs() > 0.5
     }
 
     /// Ease the panel height toward its target each frame (§3.1: 190 ms,
     /// cubic-bezier(0.22, 0.61, 0.36, 1)). Resizes the surface per frame; the
     /// glass, shadow, blur region and content all grow together.
     pub(super) fn tick_panel(&mut self) {
-        if self.ui.is_none() || self.mode_merging || !self.panel_animating() {
+        if self.ui.is_none() || self.modes.merging || !self.panel_animating() {
             return;
         }
-        let t = self.panel_anim.elapsed().as_secs_f32();
-        let spring = self.panel_spring;
+        let t = self.panel.started.elapsed().as_secs_f32();
+        let spring = self.panel.spring;
         let p = progress(
             t,
             if spring > 0.0 {
@@ -298,16 +298,17 @@ impl App {
             },
         );
         if spring > 0.0 {
-            self.panel_h = crate::animation::list_height(self.panel_from, self.panel_to, spring, p);
+            self.panel.height =
+                crate::animation::list_height(self.panel.from, self.panel.to, spring, p);
         } else {
             let ease = cubic_bezier(0.22, 0.61, 0.36, 1.0, p);
-            self.panel_h = self.panel_from + (self.panel_to - self.panel_from) * ease;
+            self.panel.height = self.panel.from + (self.panel.to - self.panel.from) * ease;
         }
-        if p >= 1.0 || (spring == 0.0 && (self.panel_h - self.panel_to).abs() <= 0.5) {
-            self.panel_h = self.panel_to;
-            self.panel_spring = 0.0;
+        if p >= 1.0 || (spring == 0.0 && (self.panel.height - self.panel.to).abs() <= 0.5) {
+            self.panel.height = self.panel.to;
+            self.panel.spring = 0.0;
         }
-        let h = self.panel_h.round() as i32;
+        let h = self.panel.height.round() as i32;
         self.set_panel_height(h);
 
         // Collapse finished: drop the rows we kept mounted for the shrink.
@@ -328,7 +329,10 @@ impl App {
     /// integer steps (blur follows) with the sub-pixel scale carrying motion
     /// between them, and redraw every frame (vsync-paced).
     pub(super) fn tick_intro(&mut self) {
-        if self.window_phase != WindowPhase::Opening || self.ui.is_none() || !self.intro_active {
+        if self.window_phase != WindowPhase::Opening
+            || self.ui.is_none()
+            || !self.transition.intro_active
+        {
             return;
         }
         // Hold at t=0 until the surface is actually on screen (renderer created
@@ -338,29 +342,29 @@ impl App {
         if !has_renderer {
             return;
         }
-        if self.intro_armed {
-            self.intro_anim = Instant::now();
-            self.intro_armed = false;
+        if self.transition.intro_armed {
+            self.transition.intro_anim = Instant::now();
+            self.transition.intro_armed = false;
         }
-        let done = self.intro_anim.elapsed().as_secs_f32() >= INTRO_DUR;
-        let pose = opening_pose(self.intro_anim.elapsed().as_secs_f32());
+        let done = self.transition.intro_anim.elapsed().as_secs_f32() >= INTRO_DUR;
+        let pose = opening_pose(self.transition.intro_anim.elapsed().as_secs_f32());
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
             r.set_transition(pose);
         }
         self.render_now();
         if done {
-            self.intro_active = false; // settled at rest, scale/fade reset to 1.0
+            self.transition.intro_active = false; // settled at rest, scale/fade reset to 1.0
         }
     }
 
     /// Snap the open stretch to rest immediately (content scale back to 1.0).
     /// Used when the user interacts before it finishes.
     pub(super) fn end_intro(&mut self) {
-        if !self.intro_active {
+        if !self.transition.intro_active {
             return;
         }
-        self.intro_active = false;
-        self.intro_armed = false;
+        self.transition.intro_active = false;
+        self.transition.intro_armed = false;
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
             r.set_transition([1.0, 1.0, 1.0, 0.0]);
         }

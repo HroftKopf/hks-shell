@@ -1,14 +1,17 @@
 //! Development-only windows and input. Omitted from both production editions.
-use super::{
-    Preview, Shape, WindowRole, WindowSpec, WpCursorShapeDeviceV1, bg_surface, wl_compositor,
-    wl_region, wl_seat, wl_surface, xdg_toplevel,
-};
+use super::{Preview, WindowRole, WindowSpec};
 use crate::renderer::{
     hierarchy::{Label, LayerNode, Rect, SceneIcon, Transform},
     layout::{horizontal_split, vertical_rows},
     panels::Panel,
 };
 use wayland_client::QueueHandle;
+use wayland_client::protocol::{wl_compositor, wl_region, wl_seat, wl_surface};
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1 as bg_surface;
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    Shape, WpCursorShapeDeviceV1,
+};
+use wayland_protocols::xdg::shell::client::xdg_toplevel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -31,7 +34,7 @@ pub(crate) fn run(flag: &str) {
         },
         _ => unreachable!("unrecognized lab flag"),
     };
-    super::run_window(mode.spec(), None);
+    super::run_window(super::Request::Lab(mode));
 }
 
 fn apply_optics() -> bool {
@@ -58,7 +61,7 @@ fn apply_optics() -> bool {
 }
 
 impl Mode {
-    fn spec(self) -> WindowSpec {
+    pub(super) fn spec(self) -> WindowSpec {
         let size = match self {
             Self::Preview => [900, 600],
             Self::Scene => LAB_SCENE_SIZE,

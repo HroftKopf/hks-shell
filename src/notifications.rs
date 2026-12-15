@@ -62,7 +62,7 @@ pub fn start_bridge() -> Option<Child> {
     {
         Ok(child) => Some(child),
         Err(e) => {
-            eprintln!("hks-shell notification bridge: {e}");
+            log::warn!("event=notification_bridge_failed error={e:?}");
             None
         }
     }

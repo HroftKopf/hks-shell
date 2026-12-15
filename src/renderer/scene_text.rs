@@ -190,7 +190,7 @@ impl SceneText {
         ) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("scene text prepare: {e:?}");
+                log::warn!("event=scene_text_prepare_failed error={e:?}");
                 false
             }
         }
@@ -279,14 +279,14 @@ impl SceneText {
         ) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("scene icon prepare: {e:?}");
+                log::warn!("event=scene_icon_prepare_failed error={e:?}");
                 false
             }
         }
     }
     pub fn draw(&self, index: usize, pass: &mut wgpu::RenderPass<'_>) {
         if let Err(e) = self.slots[index].render(&self.atlas, &self.viewport, pass) {
-            eprintln!("scene text render: {e:?}");
+            log::warn!("event=scene_text_render_failed error={e:?}");
         }
     }
     pub fn finish(&mut self, used: usize) {

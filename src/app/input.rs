@@ -17,11 +17,11 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 impl App {
     /// Apply a key press to the search query. Shared by press and key-repeat.
     fn handle_key(&mut self, event: &KeyEvent) {
-        if self.close_anim.is_some() || self.tab_input_locked {
+        if self.transition.close_anim.is_some() || self.modes.tab_input_locked {
             return;
         }
         self.launcher.cancel_text_drag();
-        if self.keyboard_ctrl {
+        if self.input.keyboard_ctrl {
             match event.keysym {
                 Keysym::a | Keysym::A => {
                     self.launcher.place_cursor(0, false);
@@ -41,10 +41,10 @@ impl App {
                 _ => {}
             }
         }
-        if self.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V) {
-            if self.pending_paste.is_none() {
-                self.pending_paste = Some(crate::clipboard::read_query_async());
-                self.paste_cancelled = false;
+        if self.input.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V) {
+            if self.input.pending_paste.is_none() {
+                self.input.pending_paste = Some(crate::clipboard::read_query_async());
+                self.input.paste_cancelled = false;
             }
             return;
         }
@@ -67,7 +67,7 @@ impl App {
             }
             Keysym::Up => self.move_selection(-1),
             Keysym::Down => {
-                if self.mode_merging {
+                if self.modes.merging {
                     self.retarget_merge(0.0);
                     return;
                 }
@@ -88,8 +88,8 @@ impl App {
             Keysym::Right => {
                 // At the end of the line, → accepts the inline `in:` completion
                 // (fish-style); otherwise it just moves the cursor.
-                if !self.keyboard_ctrl
-                    && !self.keyboard_shift
+                if !self.input.keyboard_ctrl
+                    && !self.input.keyboard_shift
                     && self.launcher.selection_range().is_none()
                     && self.launcher.cursor == self.launcher.query.len()
                     && let Some(accept) = self.launcher.ghost_accept.take()
@@ -97,8 +97,8 @@ impl App {
                     self.fill_query(accept);
                     return;
                 }
-                if !self.keyboard_ctrl
-                    && !self.keyboard_shift
+                if !self.input.keyboard_ctrl
+                    && !self.input.keyboard_shift
                     && self.launcher.selection_range().is_none()
                     && self.launcher.cursor == self.launcher.query.len()
                     && let Some((_, accept)) = self.result_completion()
@@ -118,7 +118,7 @@ impl App {
             Keysym::Delete => self.delete_forward(),
             _ => {
                 if let Some(text) = &event.utf8
-                    && !self.keyboard_ctrl
+                    && !self.input.keyboard_ctrl
                     && !text.is_empty()
                     && !text.chars().any(char::is_control)
                 {
@@ -132,11 +132,11 @@ impl App {
     /// Move the text cursor left (`-1`) or right (`+1`) by one character,
     /// snapping the caret solid; the query text is unchanged so we only redraw.
     fn move_cursor(&mut self, dir: i32) {
-        let new = if !self.keyboard_shift
+        let new = if !self.input.keyboard_shift
             && let Some(range) = self.launcher.selection_range()
         {
             if dir < 0 { range.start } else { range.end }
-        } else if self.keyboard_ctrl {
+        } else if self.input.keyboard_ctrl {
             if dir < 0 {
                 self.launcher.previous_word()
             } else {
@@ -151,7 +151,7 @@ impl App {
     /// Place the caret at byte offset `pos` (clamped to a char boundary) and
     /// redraw. Resets the blink so the caret is solid right after moving.
     fn set_cursor(&mut self, pos: usize) {
-        self.place_text_cursor(pos, self.keyboard_shift);
+        self.place_text_cursor(pos, self.input.keyboard_shift);
     }
 
     fn place_text_cursor(&mut self, pos: usize, extend: bool) {
@@ -160,7 +160,7 @@ impl App {
         if previous == (self.launcher.cursor, self.launcher.selection_anchor) {
             return;
         }
-        self.caret_clock = Instant::now();
+        self.feedback.caret_clock = Instant::now();
         // The inline `in:` ghost only shows with the caret at the end of the
         // line, so recompute it whenever the caret moves.
         self.update_ghost();
@@ -178,7 +178,7 @@ impl App {
         if self.launcher.cursor == 0 {
             return;
         }
-        let prev = if self.keyboard_ctrl {
+        let prev = if self.input.keyboard_ctrl {
             self.launcher.previous_word()
         } else {
             self.launcher.adjacent_cursor(-1)
@@ -201,7 +201,7 @@ impl App {
         if self.launcher.cursor >= self.launcher.query.len() {
             return;
         }
-        let next = if self.keyboard_ctrl {
+        let next = if self.input.keyboard_ctrl {
             self.launcher.next_word()
         } else {
             self.launcher.adjacent_cursor(1)
@@ -216,28 +216,29 @@ impl App {
     /// initial delay, re-fire the held key at a fast interval — arrows step the
     /// selection, Backspace deletes. Returns whether a repeatable key is held.
     pub(super) fn key_held(&self) -> bool {
-        self.held_key.is_some()
+        self.input.held_key.is_some()
     }
 
     pub(super) fn tick_key_repeat(&mut self) {
-        if self.tab_input_locked {
-            self.held_key = None;
+        if self.modes.tab_input_locked {
+            self.input.held_key = None;
             return;
         }
-        let Some((key, _)) = self.held_key else {
+        let Some((key, _)) = self.input.held_key else {
             return;
         };
-        let Some((delay, interval)) = self.repeat_timing else {
-            self.held_key = None;
+        let Some((delay, interval)) = self.input.repeat_timing else {
+            self.input.held_key = None;
             return;
         };
         let now = Instant::now();
-        if now.duration_since(self.nav_press) < delay
-            || (self.nav_last != self.nav_press && now.duration_since(self.nav_last) < interval)
+        if now.duration_since(self.input.nav_press) < delay
+            || (self.input.nav_last != self.input.nav_press
+                && now.duration_since(self.input.nav_last) < interval)
         {
             return;
         }
-        self.nav_last = now;
+        self.input.nav_last = now;
         match key {
             Keysym::Up => self.move_selection(-1),
             Keysym::Down => self.move_selection(1),
@@ -250,7 +251,8 @@ impl App {
     }
 
     fn query_cursor_at(&self, dx: f32, dy: f32, dragging: bool) -> Option<usize> {
-        if self.close_anim.is_some() || self.mode_chooser_active() || self.mode_merging {
+        if self.transition.close_anim.is_some() || self.mode_chooser_active() || self.modes.merging
+        {
             return None;
         }
         let renderer = self.ui.as_ref()?.renderer.as_ref()?;
@@ -274,7 +276,10 @@ impl App {
             return;
         }
         // Result rows.
-        let Some(idx) = row_at(dy - RESULTS_TOP + self.scroll_px, self.browse_separator()) else {
+        let Some(idx) = row_at(
+            dy - RESULTS_TOP + self.scroll.offset,
+            self.browse_separator(),
+        ) else {
             return;
         };
         let Some(result) = self.launcher.results.get(idx).cloned() else {
@@ -296,7 +301,7 @@ impl App {
     /// Submit the launch before doing any usage bookkeeping.
     fn activate_result(&mut self, result: &SearchResult) {
         if let Err(error) = result.action.run() {
-            eprintln!("hks-shell: could not activate {}: {error}", result.title);
+            log::warn!("event=activation_failed error={error:?}");
             if let Some(row) = self.launcher.results.get_mut(self.launcher.selected) {
                 row.subtitle = Some(format!("Launch failed: {error}"));
             }
@@ -315,8 +320,8 @@ impl App {
             .first()
             .is_some_and(|r| r.source == ResultSource::Calculator)
             && {
-                let bx = self.surface_width as f32 - 34.0;
-                let by = RESULTS_TOP + 28.5 - self.scroll_px;
+                let bx = self.config.surface_width as f32 - 34.0;
+                let by = RESULTS_TOP + 28.5 - self.scroll.offset;
                 ((dx - bx).powi(2) + (dy - by).powi(2)).sqrt() <= 15.0
             }
     }
@@ -325,8 +330,8 @@ impl App {
     /// space (`None` = pointer left the surface). Redraws only when it changes.
     pub(super) fn update_copy_hover(&mut self, pos: Option<(f32, f32)>) {
         let over = pos.is_some_and(|(dx, dy)| self.over_copy_button(dx, dy));
-        if over != self.copy_hover {
-            self.copy_hover = over;
+        if over != self.feedback.copy_hover {
+            self.feedback.copy_hover = over;
             if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
                 r.set_copy_hover(over);
             }
@@ -337,7 +342,7 @@ impl App {
     /// Whether design-space point `(dx, dy)` is over something clickable (a mode
     /// button or a selectable result row) — mirrors `handle_click`'s hit-testing.
     fn point_is_clickable(&self, dx: f32, dy: f32) -> bool {
-        if self.scrollbar_drag.is_some() || self.over_scrollbar(dx, dy) {
+        if self.scroll.drag.is_some() || self.over_scrollbar(dx, dy) {
             return true;
         }
         if dy < BAR_H {
@@ -346,7 +351,10 @@ impl App {
         if self.mode_chooser_active() {
             return false;
         }
-        let Some(idx) = row_at(dy - RESULTS_TOP + self.scroll_px, self.browse_separator()) else {
+        let Some(idx) = row_at(
+            dy - RESULTS_TOP + self.scroll.offset,
+            self.browse_separator(),
+        ) else {
             return false;
         };
         match self.launcher.results.get(idx) {
@@ -381,12 +389,12 @@ impl App {
         } else {
             Shape::Default
         };
-        if self.pointer_shape == Some(shape) {
+        if self.input.pointer_shape == Some(shape) {
             return;
         }
-        self.pointer_shape = Some(shape);
-        if let Some(device) = &self.cursor_shape_device {
-            device.set_shape(self.pointer_serial, shape);
+        self.input.pointer_shape = Some(shape);
+        if let Some(device) = &self.input.cursor_shape_device {
+            device.set_shape(self.input.pointer_serial, shape);
         }
     }
 
@@ -395,22 +403,25 @@ impl App {
     /// isn't the calculator card. Refreshes only when the hovered row changes.
     pub(super) fn update_hovered_row(&mut self, pos: Option<(f32, f32)>) {
         let new_hover = pos.and_then(|(dx, dy)| {
-            if self.mode_merging
-                || self.scrollbar_drag.is_some()
+            if self.modes.merging
+                || self.scroll.drag.is_some()
                 || self.over_scrollbar(dx, dy)
                 || dy < BAR_H
             {
                 return None;
             }
-            let idx = row_at(dy - RESULTS_TOP + self.scroll_px, self.browse_separator())?;
+            let idx = row_at(
+                dy - RESULTS_TOP + self.scroll.offset,
+                self.browse_separator(),
+            )?;
             match self.launcher.results.get(idx) {
                 // Any selectable result except the calculator card (copy button).
                 Some(r) if r.is_selectable() && r.source != ResultSource::Calculator => Some(idx),
                 _ => None,
             }
         });
-        if new_hover != self.hovered_row {
-            self.hovered_row = new_hover;
+        if new_hover != self.feedback.hovered_row {
+            self.feedback.hovered_row = new_hover;
             self.refresh();
         }
     }
@@ -428,7 +439,7 @@ impl App {
 }
 impl SeatHandler for App {
     fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
+        &mut self.wayland.seat_state
     }
 
     fn new_seat(
@@ -446,24 +457,27 @@ impl SeatHandler for App {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Pointer && self.pointer.is_none() {
+        if capability == Capability::Pointer && self.input.pointer.is_none() {
             let pointer = self
+                .wayland
                 .seat_state
                 .get_pointer(queue_handle, &seat)
                 .expect("failed to obtain Wayland pointer");
             // Cursor-shape device for this pointer (if the protocol exists).
-            self.cursor_shape_device = self
+            self.input.cursor_shape_device = self
+                .input
                 .cursor_shape_manager
                 .as_ref()
                 .map(|mgr| mgr.get_pointer(&pointer, queue_handle, ()));
-            self.pointer = Some(pointer);
+            self.input.pointer = Some(pointer);
         }
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
+        if capability == Capability::Keyboard && self.input.keyboard.is_none() {
             let keyboard = self
+                .wayland
                 .seat_state
                 .get_keyboard(queue_handle, &seat, None)
                 .expect("failed to obtain Wayland keyboard");
-            self.keyboard = Some(keyboard);
+            self.input.keyboard = Some(keyboard);
         }
     }
 
@@ -475,20 +489,20 @@ impl SeatHandler for App {
         capability: Capability,
     ) {
         if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
+            && let Some(pointer) = self.input.pointer.take()
         {
             self.launcher.cancel_text_drag();
-            self.pointer_shape = None;
+            self.input.pointer_shape = None;
             pointer.release();
         }
         if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
+            && let Some(keyboard) = self.input.keyboard.take()
         {
-            self.held_key = None;
-            self.keyboard_ctrl = false;
-            self.keyboard_shift = false;
+            self.input.held_key = None;
+            self.input.keyboard_ctrl = false;
+            self.input.keyboard_shift = false;
             self.launcher.cancel_text_drag();
-            self.paste_cancelled = true;
+            self.input.paste_cancelled = true;
             keyboard.release();
         }
     }
@@ -524,16 +538,16 @@ impl PointerHandler for App {
                 continue;
             }
 
-            if self.tab_input_locked {
+            if self.modes.tab_input_locked {
                 // Preserve protocol bookkeeping but discard interaction events.
                 match &event.kind {
                     PointerEventKind::Enter { serial } => {
-                        self.pointer_serial = *serial;
-                        self.pointer_shape = None;
+                        self.input.pointer_serial = *serial;
+                        self.input.pointer_shape = None;
                     }
                     PointerEventKind::Leave { .. } => {
-                        self.pointer_shape = None;
-                        self.scrollbar_drag = None;
+                        self.input.pointer_shape = None;
+                        self.scroll.drag = None;
                         self.launcher.cancel_text_drag();
                     }
                     _ => {}
@@ -542,7 +556,7 @@ impl PointerHandler for App {
             }
             match &event.kind {
                 PointerEventKind::Axis { vertical, .. } => {
-                    if self.scrollbar_drag.is_some() {
+                    if self.scroll.drag.is_some() {
                         continue;
                     }
                     // value120 is the modern high-res field (deprecated `discrete`
@@ -563,14 +577,14 @@ impl PointerHandler for App {
                 // Pointer entered the surface: remember the serial (needed to set
                 // the cursor shape) and pick the right cursor for where it is.
                 PointerEventKind::Enter { serial } => {
-                    self.pointer_serial = *serial;
+                    self.input.pointer_serial = *serial;
                     let (dx, dy) = self.panel_position(event.position.0, event.position.1);
-                    self.pointer_shape = None;
+                    self.input.pointer_shape = None;
                     self.update_cursor(dx, dy);
                 }
                 // Map the press and subsequent drag through the same viewport.
                 PointerEventKind::Press { button, serial, .. } if *button == 0x110 => {
-                    self.pointer_serial = *serial;
+                    self.input.pointer_serial = *serial;
                     let (dx, dy) = self.panel_position(event.position.0, event.position.1);
                     log::trace!("event=pointer_press panel_x={dx:.2} panel_y={dy:.2}");
                     if self.begin_scrollbar_drag(dx, dy) {
@@ -585,9 +599,9 @@ impl PointerHandler for App {
                             dx,
                             dy,
                             Instant::now(),
-                            self.keyboard_shift,
+                            self.input.keyboard_shift,
                         );
-                        self.caret_clock = Instant::now();
+                        self.feedback.caret_clock = Instant::now();
                         self.update_ghost();
                         self.refresh();
                         self.update_cursor(dx, dy);
@@ -602,14 +616,14 @@ impl PointerHandler for App {
                         let (dx, dy) = self.panel_position(event.position.0, event.position.1);
                         if let Some(pos) = self.query_cursor_at(dx, dy, true) {
                             self.launcher.drag_text(pos, dx, dy);
-                            self.caret_clock = Instant::now();
+                            self.feedback.caret_clock = Instant::now();
                             self.update_ghost();
                             self.refresh();
                         }
                         self.launcher.finish_text_drag();
                         self.update_cursor(dx, dy);
                     }
-                    if self.scrollbar_drag.take().is_some() {
+                    if self.scroll.drag.take().is_some() {
                         self.report_scroll("drag-release");
                         let (dx, dy) = self.panel_position(event.position.0, event.position.1);
                         self.update_cursor(dx, dy);
@@ -622,13 +636,13 @@ impl PointerHandler for App {
                     if self.launcher.text_drag {
                         if let Some(pos) = self.query_cursor_at(dx, dy, true) {
                             self.launcher.drag_text(pos, dx, dy);
-                            self.caret_clock = Instant::now();
+                            self.feedback.caret_clock = Instant::now();
                             self.update_ghost();
                             self.refresh();
                         }
                         continue;
                     }
-                    if self.scrollbar_drag.is_some() {
+                    if self.scroll.drag.is_some() {
                         self.drag_scrollbar(dy);
                         self.update_scrollbar_hover(Some((dx, dy)));
                         continue;
@@ -638,12 +652,12 @@ impl PointerHandler for App {
                     self.update_hovered_row(Some((dx, dy)));
                 }
                 PointerEventKind::Leave { .. } => {
-                    self.scrollbar_drag = None;
+                    self.scroll.drag = None;
                     self.launcher.cancel_text_drag();
                     self.update_scrollbar_hover(None);
                     self.update_mode_hover(None);
                     self.update_copy_hover(None);
-                    self.pointer_shape = None;
+                    self.input.pointer_shape = None;
                     self.update_hovered_row(None);
                 }
                 _ => {}
@@ -651,15 +665,15 @@ impl PointerHandler for App {
         }
 
         if scroll_delta != 0
-            && !self.mode_merging
-            && self.scrollbar_drag.is_none()
+            && !self.modes.merging
+            && self.scroll.drag.is_none()
             && self.max_scroll_px() > 0.0
         {
             // Nudge the target; tick_scroll eases scroll_px toward it.
             let max = self.max_scroll_px();
-            self.scroll_target = (self.scroll_target + scroll_delta as f32 * ROW_H).clamp(0.0, max);
-            self.scroll_end_pinned = max > 0.0 && self.scroll_target >= max;
-            if self.scroll_end_pinned {
+            self.scroll.target = (self.scroll.target + scroll_delta as f32 * ROW_H).clamp(0.0, max);
+            self.scroll.end_pinned = max > 0.0 && self.scroll.target >= max;
+            if self.scroll.end_pinned {
                 self.report_scroll("wheel-end-target");
             }
         }
@@ -677,9 +691,9 @@ impl KeyboardHandler for App {
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
-        self.held_key = None;
-        self.keyboard_ctrl = false;
-        self.keyboard_shift = false;
+        self.input.held_key = None;
+        self.input.keyboard_ctrl = false;
+        self.input.keyboard_shift = false;
     }
 
     fn leave(
@@ -690,11 +704,11 @@ impl KeyboardHandler for App {
         _surface: &wl_surface::WlSurface,
         _serial: u32,
     ) {
-        self.held_key = None;
-        self.keyboard_ctrl = false;
-        self.keyboard_shift = false;
+        self.input.held_key = None;
+        self.input.keyboard_ctrl = false;
+        self.input.keyboard_shift = false;
         self.launcher.cancel_text_drag();
-        self.paste_cancelled = true;
+        self.input.paste_cancelled = true;
     }
 
     fn press_key(
@@ -705,12 +719,12 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
-        if self.tab_input_locked || self.close_anim.is_some() {
+        if self.modes.tab_input_locked || self.transition.close_anim.is_some() {
             return;
         }
         self.handle_key(&event);
         // Arm manual key-repeat for arrows and backspace.
-        if self.repeat_timing.is_some()
+        if self.input.repeat_timing.is_some()
             && matches!(
                 event.keysym,
                 Keysym::Up
@@ -721,10 +735,10 @@ impl KeyboardHandler for App {
                     | Keysym::Delete
             )
         {
-            self.held_key = Some((event.keysym, event.raw_code));
+            self.input.held_key = Some((event.keysym, event.raw_code));
             let now = Instant::now();
-            self.nav_press = now;
-            self.nav_last = now;
+            self.input.nav_press = now;
+            self.input.nav_last = now;
         }
     }
 
@@ -738,7 +752,7 @@ impl KeyboardHandler for App {
     ) {
         // A held Tab must not start another transition when the lock clears.
         if matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
-            || (self.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V))
+            || (self.input.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V))
         {
             return;
         }
@@ -754,10 +768,11 @@ impl KeyboardHandler for App {
         event: KeyEvent,
     ) {
         if self
+            .input
             .held_key
             .is_some_and(|(_, code)| code == event.raw_code)
         {
-            self.held_key = None;
+            self.input.held_key = None;
         }
     }
 
@@ -771,8 +786,8 @@ impl KeyboardHandler for App {
         _raw_modifiers: RawModifiers,
         _layout: u32,
     ) {
-        self.keyboard_ctrl = modifiers.ctrl;
-        self.keyboard_shift = modifiers.shift;
+        self.input.keyboard_ctrl = modifiers.ctrl;
+        self.input.keyboard_shift = modifiers.shift;
     }
 
     fn update_repeat_info(
@@ -782,9 +797,9 @@ impl KeyboardHandler for App {
         _keyboard: &wl_keyboard::WlKeyboard,
         info: RepeatInfo,
     ) {
-        self.repeat_timing = match info {
+        self.input.repeat_timing = match info {
             RepeatInfo::Disable => {
-                self.held_key = None;
+                self.input.held_key = None;
                 None
             }
             RepeatInfo::Repeat { rate, delay } => Some((

@@ -9,11 +9,11 @@ impl App {
     /// Use the committed visible height once settled, rather than assuming
     /// the requested height and the current renderer extent are identical.
     pub(super) fn scroll_view_height(&self) -> f32 {
-        if self.mode_merging && self.merge_list_height > BAR_H {
-            return self.merge_list_height;
+        if self.modes.merging && self.modes.merge_list_height > BAR_H {
+            return self.modes.merge_list_height;
         }
         if self.launcher.collapsing {
-            return self.panel_from.max(self.panel_to);
+            return self.panel.from.max(self.panel.to);
         }
         let target = self.target_height() as f32;
         if self.panel_animating() {
@@ -24,7 +24,7 @@ impl App {
                 .renderer
                 .as_ref()
                 .map_or(ui.surface_height as f32, |r| r.visible_panel_height());
-            target.min(actual).min(self.panel_h)
+            target.min(actual).min(self.panel.height)
         })
     }
 
@@ -55,11 +55,11 @@ impl App {
     // Preserve an explicitly reached end across configure/height changes.
     // Never force an arbitrary intermediate scroll position to the end.
     pub(super) fn reconcile_scroll_range(&mut self, max: f32) {
-        (self.scroll_px, self.scroll_target) = reconcile_scroll(
-            self.scroll_px,
-            self.scroll_target,
+        (self.scroll.offset, self.scroll.target) = reconcile_scroll(
+            self.scroll.offset,
+            self.scroll.target,
             max,
-            self.scroll_end_pinned && !self.launcher.collapsing,
+            self.scroll.end_pinned && !self.launcher.collapsing,
         );
     }
 
@@ -75,13 +75,13 @@ impl App {
             .map_or(h, |r| r.visible_panel_height());
         let n = self.launcher.results.len();
         let max = self.max_scroll_px();
-        let last_bottom = RESULTS_TOP + row_offset(n, self.browse_separator()) - self.scroll_px;
+        let last_bottom = RESULTS_TOP + row_offset(n, self.browse_separator()) - self.scroll.offset;
         eprintln!(
             "[scroll-v3] {event}: rows={n} view={h:.2} renderer={actual:.2} offset={:.2} target={:.2} max={max:.2} last_bottom={last_bottom:.2} remaining={:.2} pinned={}",
-            self.scroll_px,
-            self.scroll_target,
-            max - self.scroll_px,
-            self.scroll_end_pinned
+            self.scroll.offset,
+            self.scroll.target,
+            max - self.scroll.offset,
+            self.scroll.end_pinned
         );
     }
 
@@ -90,20 +90,20 @@ impl App {
         let sel_top = row_offset(self.launcher.selected, self.browse_separator());
         let sel_bottom = sel_top + ROW_H;
         let visible = result_viewport_height(self.scroll_view_height());
-        let view_bottom = self.scroll_target + visible;
-        if sel_top < self.scroll_target {
-            self.scroll_target = sel_top;
+        let view_bottom = self.scroll.target + visible;
+        if sel_top < self.scroll.target {
+            self.scroll.target = sel_top;
         } else if sel_bottom > view_bottom {
-            self.scroll_target = sel_bottom - visible;
+            self.scroll.target = sel_bottom - visible;
         }
         let max = self.max_scroll_px();
-        self.scroll_target = self.scroll_target.clamp(0.0, max);
-        self.scroll_end_pinned = max > 0.0 && self.scroll_target >= max;
+        self.scroll.target = self.scroll.target.clamp(0.0, max);
+        self.scroll.end_pinned = max > 0.0 && self.scroll.target >= max;
     }
 
     /// Whether a smooth scroll animation is in progress.
     pub(super) fn scrolling(&self) -> bool {
-        (self.scroll_target - self.scroll_px).abs() >= 0.4
+        (self.scroll.target - self.scroll.offset).abs() >= 0.4
     }
 
     /// Ease the scroll toward its target (called each frame while scrolling).
@@ -111,27 +111,27 @@ impl App {
         if self.ui.is_none() {
             return;
         }
-        let diff = self.scroll_target - self.scroll_px;
+        let diff = self.scroll.target - self.scroll.offset;
         if diff.abs() < 0.4 {
-            self.scroll_tick_at = None;
-            if self.scroll_px != self.scroll_target {
-                self.scroll_px = self.scroll_target;
+            self.scroll.tick_at = None;
+            if self.scroll.offset != self.scroll.target {
+                self.scroll.offset = self.scroll.target;
                 self.refresh_visual();
             }
             return;
         }
         let now = Instant::now();
-        let dt = self.scroll_tick_at.replace(now).map_or(1.0 / 180.0, |t| {
+        let dt = self.scroll.tick_at.replace(now).map_or(1.0 / 180.0, |t| {
             now.saturating_duration_since(t).as_secs_f32()
         });
-        self.scroll_px += diff * crate::animation::decay_step(0.22, 180.0, dt);
-        let settled = (self.scroll_target - self.scroll_px).abs() < 0.4;
+        self.scroll.offset += diff * crate::animation::decay_step(0.22, 180.0, dt);
+        let settled = (self.scroll.target - self.scroll.offset).abs() < 0.4;
         if settled {
-            self.scroll_px = self.scroll_target;
-            self.scroll_tick_at = None;
+            self.scroll.offset = self.scroll.target;
+            self.scroll.tick_at = None;
         }
         self.refresh_visual();
-        if settled && self.scroll_end_pinned {
+        if settled && self.scroll.end_pinned {
             self.report_scroll("wheel-settled");
         }
     }
@@ -152,7 +152,7 @@ impl App {
     fn scrollbar_metrics(&self) -> Option<(f32, f32, f32, f32, f32)> {
         if self.launcher.collapsing
             || self.mode_chooser_active()
-            || self.close_anim.is_some()
+            || self.transition.close_anim.is_some()
             || self.max_scroll_px() <= 0.0
         {
             return None;
@@ -177,7 +177,7 @@ impl App {
             self.launcher.results.len(),
             h,
             track_top,
-            self.scroll_px,
+            self.scroll.offset,
             max,
             self.browse_separator(),
         );
@@ -190,9 +190,9 @@ impl App {
     pub(super) fn over_scrollbar(&self, x: f32, y: f32) -> bool {
         self.scrollbar_metrics()
             .is_some_and(|(top, bottom, _, _, _)| {
-                (x - (self.surface_width as f32 - 8.0)).abs() <= 7.0
+                (x - (self.config.surface_width as f32 - 8.0)).abs() <= 7.0
                     && y >= top
-                    && y <= bottom.min(self.panel_h)
+                    && y <= bottom.min(self.panel.height)
             })
     }
 
@@ -207,9 +207,9 @@ impl App {
         };
         let on_thumb = y >= top && y <= top + height;
         let anchor = if on_thumb { (y - top) / height } else { 0.5 };
-        self.scrollbar_drag = Some(anchor);
-        self.scroll_target = self.scroll_px;
-        self.scroll_tick_at = None;
+        self.scroll.drag = Some(anchor);
+        self.scroll.target = self.scroll.offset;
+        self.scroll.tick_at = None;
         self.update_hovered_row(None);
         self.update_copy_hover(None);
         // A press on an existing thumb must not move the list. Only a
@@ -221,25 +221,25 @@ impl App {
     }
 
     pub(super) fn drag_scrollbar(&mut self, y: f32) {
-        let Some(anchor) = self.scrollbar_drag else {
+        let Some(anchor) = self.scroll.drag else {
             return;
         };
         let Some((top, bottom, _, height, max)) = self.scrollbar_metrics() else {
-            self.scrollbar_drag = None;
+            self.scroll.drag = None;
             return;
         };
         let next = scrollbar_offset(y, anchor, top, bottom, height, max);
-        self.scroll_end_pinned = max > 0.0 && next >= max;
-        if next != self.scroll_px {
-            self.scroll_px = next;
-            self.scroll_target = next;
+        self.scroll.end_pinned = max > 0.0 && next >= max;
+        if next != self.scroll.offset {
+            self.scroll.offset = next;
+            self.scroll.target = next;
             self.refresh_visual();
         }
     }
 
     pub(super) fn update_scrollbar_hover(&mut self, pos: Option<(f32, f32)>) {
         let hover =
-            pos.is_some_and(|(x, y)| self.scrollbar_drag.is_some() || self.over_scrollbar(x, y));
+            pos.is_some_and(|(x, y)| self.scroll.drag.is_some() || self.over_scrollbar(x, y));
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut())
             && r.set_scrollbar_hover(hover)
         {

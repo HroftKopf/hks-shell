@@ -72,7 +72,7 @@ fn main() {
     diagnostics::init();
     if let Some(result) = launch::run_helper() {
         if let Err(error) = result {
-            eprintln!("hks-shell: launch failed: {error}");
+            log::error!("event=launch_failed error={error:?}");
             std::process::exit(1);
         }
         return;
@@ -117,7 +117,7 @@ fn main() {
         Ok(Some(server)) => server,
         Ok(None) => return,
         Err(err) => {
-            eprintln!("hks-shell: cannot initialize IPC: {err}");
+            log::error!("event=ipc_init_failed error={err:?}");
             std::process::exit(1);
         }
     };
@@ -170,7 +170,7 @@ fn main() {
         eprintln!("[profile] ready");
     }
 
-    while app.running() {
+    loop {
         let _ = connection.flush();
         {
             let _span = crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
@@ -178,10 +178,6 @@ fn main() {
                 .dispatch_pending(&mut app)
                 .expect("Wayland event dispatch error");
         }
-        if !app.running() {
-            break;
-        }
-
         let Some(read_guard) = event_queue.prepare_read() else {
             continue;
         };
@@ -245,7 +241,7 @@ fn main() {
                 #[cfg(full_shell)]
                 notifications::stop_bridge(&mut notification_bridge);
                 if let Err(error) = update::resume(file, &server) {
-                    log::error!("daemon handoff failed: {error}");
+                    log::error!("event=daemon_handoff_failed error={error:?}");
                     #[cfg(full_shell)]
                     {
                         notification_bridge = notifications::start_bridge();
@@ -261,7 +257,4 @@ fn main() {
             app.flush_render(&queue_handle);
         }
     }
-    #[cfg(full_shell)]
-    notifications::stop_bridge(&mut notification_bridge);
-    crate::perf::report();
 }

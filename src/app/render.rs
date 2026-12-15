@@ -11,9 +11,8 @@ use crate::renderer::{
 };
 use crate::search::{Action, Mode, ResultSource, SearchResult};
 use smithay_client_toolkit::shell::WaylandSurface;
-use std::ffi::c_void;
 use std::time::{Duration, Instant};
-use wayland_client::{Connection, Proxy, QueueHandle};
+use wayland_client::{Connection, QueueHandle};
 
 /// Smooth caret opacity (0..1): mostly solid, with one smooth dip to 0 per
 /// period (fade out, fade in, then hold solid before the next dip).
@@ -24,8 +23,6 @@ fn caret_alpha(elapsed: Duration) -> f32 {
     (1.0 - dip).clamp(0.0, 1.0)
 }
 
-// Settings commits by atomically replacing config.toml. Include inode and
-// ctime so even equal-mtime replacements cannot go unnoticed.
 /// Short kind label for the right of a result row, keyed off the result's
 /// source (never off the action). File rows further refine to the file type
 /// derived from the `filetype:<key>` icon.
@@ -60,15 +57,16 @@ impl App {
             return;
         }
         let started = Instant::now();
-        let probe = self.compositor.create_surface(qh, ());
+        let probe = self.wayland.compositor.create_surface(qh, ());
         let renderer = Renderer::prewarm(
-            connection.backend().display_ptr() as *mut c_void,
-            probe.id().as_ptr() as *mut c_void,
+            connection,
+            &probe,
             SurfaceConfig {
-                size: (self.surface_width as u32, SURFACE_HEIGHT as u32),
+                size: (self.config.surface_width as u32, SURFACE_HEIGHT as u32),
                 scale: 1.0,
-                params: self.glass_params,
-                continuous: self.background_manager.is_some() && self.blur_supported,
+                params: self.config.glass_params,
+                continuous: self.wayland.background_manager.is_some()
+                    && self.wayland.blur_supported,
                 canvas_height: None,
             },
             self.icon_cache.clone(),
@@ -87,27 +85,26 @@ impl App {
         crate::perf::report();
         self.parked_renderer = Some(renderer);
         self.icon_cache.borrow().report_memory("prewarm");
-        eprintln!(
-            "[gpu-lifetime] startup prewarm in {:.3} ms; no mapped window",
-            started.elapsed().as_secs_f64() * 1000.0
-        );
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        log::debug!("event=gpu_prewarm elapsed_ms={elapsed_ms:.3}");
+        if crate::perf::enabled() || crate::perf::scripted() {
+            eprintln!("[gpu-lifetime] startup prewarm in {elapsed_ms:.3} ms; no mapped window");
+        }
     }
 
     pub(super) fn ensure_renderer(&mut self, connection: &Connection) {
-        let glass_params = self.glass_params;
+        let glass_params = self.config.glass_params;
         let icon_cache = self.icon_cache.clone();
         // The compositor's preferred output scale if it has reported one by now,
         // else 1.0. Read before the mutable `ui` borrow below.
-        let render_scale = self.preferred_scale.unwrap_or(1.0);
+        let render_scale = self.wayland.preferred_scale.unwrap_or(1.0);
         let Some(ui) = self.ui.as_mut() else {
             return;
         };
         if ui.renderer.is_some() {
             return;
         }
-        let display_ptr = connection.backend().display_ptr() as *mut c_void;
-        let surface_ptr = ui.layer_surface.wl_surface().id().as_ptr() as *mut c_void;
-
+        let surface = ui.layer_surface.wl_surface();
         let started = Instant::now();
         let config = SurfaceConfig {
             size: (ui.surface_width as u32, ui.surface_height as u32),
@@ -118,21 +115,22 @@ impl App {
         };
         let renderer = match self.parked_renderer.take() {
             Some(mut renderer) => {
-                if renderer.reattach_surface(display_ptr, surface_ptr, config) {
-                    eprintln!(
-                        "[gpu-lifetime] reused renderer in {:.3} ms",
-                        started.elapsed().as_secs_f64() * 1000.0
-                    );
+                if renderer.reattach_surface(connection, surface, config) {
+                    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    log::debug!("event=gpu_reuse elapsed_ms={elapsed_ms:.3}");
+                    if crate::perf::enabled() || crate::perf::scripted() {
+                        eprintln!("[gpu-lifetime] reused renderer in {elapsed_ms:.3} ms");
+                    }
                     Ok(renderer)
                 } else {
                     drop(renderer);
-                    eprintln!("[gpu-lifetime] incompatible surface; rebuilding renderer");
-                    Renderer::new(display_ptr, surface_ptr, config, icon_cache)
+                    log::debug!("event=surface_incompatible action=rebuild_renderer");
+                    Renderer::new(connection, surface, config, icon_cache)
                 }
             }
             None => {
                 log::debug!("event=renderer_create render_scale={render_scale}");
-                Renderer::new(display_ptr, surface_ptr, config, icon_cache)
+                Renderer::new(connection, surface, config, icon_cache)
             }
         };
         match renderer {
@@ -174,13 +172,13 @@ impl App {
             }
             return;
         }
-        let alpha = caret_alpha(self.caret_clock.elapsed());
+        let alpha = caret_alpha(self.feedback.caret_clock.elapsed());
         // Only redraw when the caret actually changed — otherwise the whole panel
         // (and the compositor frost/noise behind it) would re-render every tick.
-        if (alpha - self.last_caret_alpha).abs() < 0.02 {
+        if (alpha - self.feedback.last_caret_alpha).abs() < 0.02 {
             return;
         }
-        self.last_caret_alpha = alpha;
+        self.feedback.last_caret_alpha = alpha;
         if let Some(ui) = self.ui.as_mut()
             && let Some(renderer) = ui.renderer.as_mut()
         {
@@ -205,7 +203,7 @@ impl App {
 
     /// Present one frame now (vsync-paced by the renderer's Fifo present).
     pub fn flush_render(&mut self, qh: &QueueHandle<Self>) {
-        let animating = self.close_anim.is_some()
+        let animating = self.transition.close_anim.is_some()
             || self.scrolling()
             || self.mode_animating()
             || self.sel_grow_animating()
@@ -214,7 +212,7 @@ impl App {
             || self.ui_intro_animating()
             || self.geometry_animating()
             || self.scope_icon_animating();
-        let unlock_tab = self.tab_input_locked
+        let unlock_tab = self.modes.tab_input_locked
             && !self.mode_animating()
             && !self.panel_animating()
             && !self.scope_icon_animating()
@@ -223,17 +221,18 @@ impl App {
             && let Some(r) = ui.renderer.as_mut()
         {
             let _frame = crate::perf::span(crate::perf::Stage::Frame);
-            if let Some(scale) = self.preferred_scale
+            if let Some(scale) = self.wayland.preferred_scale
                 && r.set_render_scale(scale)
             {
                 ui.blur_key = None;
-                eprintln!("[scale] live raster scale = {scale}");
+                log::debug!("event=raster_scale_changed scale={scale}");
             }
             r.set_surface_destination(ui.destination);
             // Compositor blur has no opacity control. Clear its region on the
             // first rendered frame at or after 60 ms into dismissal, retaining
             // the existing GPU fade and pointer region.
             let disable_blur = self
+                .transition
                 .close_anim
                 .as_ref()
                 .is_some_and(|(start, _)| start.elapsed() >= CLOSE_BLUR_DELAY);
@@ -241,7 +240,7 @@ impl App {
                 && disable_blur
             {
                 if !ui.blur_rects.is_empty() || ui.blur_key.is_some() {
-                    let empty = self.compositor.create_region(qh, ());
+                    let empty = self.wayland.compositor.create_region(qh, ());
                     effect.set_blur_region(Some(&empty));
                     empty.destroy();
                     ui.blur_rects.clear();
@@ -253,7 +252,7 @@ impl App {
                     let _blur = crate::perf::span(crate::perf::Stage::Blur);
                     let rects = r.blur_region(ui.destination);
                     if rects != ui.blur_rects {
-                        let region = self.compositor.create_region(qh, ());
+                        let region = self.wayland.compositor.create_region(qh, ());
                         for &[x, y, w, h] in &rects {
                             region.add(x, y, w, h);
                         }
@@ -305,15 +304,15 @@ impl App {
                         ui.frame_gate.submitted(now);
                     }
                     if unlock_tab {
-                        self.tab_input_locked = false;
+                        self.modes.tab_input_locked = false;
                     }
-                    if self.window_phase == WindowPhase::Opening && !self.intro_active {
+                    if self.window_phase == WindowPhase::Opening && !self.transition.intro_active {
                         self.window_phase = WindowPhase::Visible;
                         if crate::perf::scripted() {
                             drop(_frame);
                             eprintln!(
                                 "[profile] visible scale={}",
-                                self.preferred_scale.unwrap_or(1.0)
+                                self.wayland.preferred_scale.unwrap_or(1.0)
                             );
                         }
                     }
@@ -345,15 +344,17 @@ impl App {
             .first()
             .is_some_and(|r| r.source == ResultSource::Calculator);
         self.reconcile_scroll_range(max_scroll);
-        let selection = (total > 0)
-            .then_some(RESULTS_TOP + row_offset(self.launcher.selected, section) - self.scroll_px);
+        let selection = (total > 0).then_some(
+            RESULTS_TOP + row_offset(self.launcher.selected, section) - self.scroll.offset,
+        );
         let hovered = if self.launcher.collapsing {
             None
         } else {
-            self.hovered_row
+            self.feedback
+                .hovered_row
                 .filter(|&i| i != self.launcher.selected && i < total)
         };
-        let hover_top = hovered.map(|i| RESULTS_TOP + row_offset(i, section) - self.scroll_px);
+        let hover_top = hovered.map(|i| RESULTS_TOP + row_offset(i, section) - self.scroll.offset);
         let track_top = if calc {
             RESULTS_TOP + ROW_H + 12.0
         } else {
@@ -363,16 +364,16 @@ impl App {
             total,
             surface_height,
             track_top,
-            self.scroll_px,
+            self.scroll.offset,
             max_scroll,
             section,
         );
         let reveal = self.reveal_t();
-        let caret = caret_alpha(self.caret_clock.elapsed());
+        let caret = caret_alpha(self.feedback.caret_clock.elapsed());
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
             r.apply_reveal(reveal);
-            r.set_sel_grow(self.sel_grow);
-            r.set_scroll_offset(self.scroll_px);
+            r.set_sel_grow(self.feedback.sel_grow);
+            r.set_scroll_offset(self.scroll.offset);
             r.set_selection(selection);
             r.set_hover(hover_top);
             r.set_caret_alpha(caret);
@@ -462,7 +463,8 @@ impl App {
         let hovered = if self.launcher.collapsing {
             None
         } else {
-            self.hovered_row
+            self.feedback
+                .hovered_row
                 .filter(|&i| i != self.launcher.selected && i < rows.len())
         };
         let hints: Vec<String> = rows
@@ -501,10 +503,10 @@ impl App {
         let selection = if rows.is_empty() {
             None
         } else {
-            Some(RESULTS_TOP + row_offset(self.launcher.selected, section) - self.scroll_px)
+            Some(RESULTS_TOP + row_offset(self.launcher.selected, section) - self.scroll.offset)
         };
         // Mouse-hover plate top (scroll-adjusted); shader clips it to the results.
-        let hover_top = hovered.map(|i| RESULTS_TOP + row_offset(i, section) - self.scroll_px);
+        let hover_top = hovered.map(|i| RESULTS_TOP + row_offset(i, section) - self.scroll.offset);
         let emphasize = rows.len() == 1 && matches!(rows[0].action, Action::None);
 
         // Browse-section separator line (unscrolled y of the row boundary the
@@ -531,15 +533,15 @@ impl App {
             total,
             surface_height,
             sb_track_top,
-            self.scroll_px,
+            self.scroll.offset,
             max_scroll,
             section,
         );
 
-        let caret = caret_alpha(self.caret_clock.elapsed());
-        let mode_pos = self.mode_pos;
+        let caret = caret_alpha(self.feedback.caret_clock.elapsed());
+        let mode_pos = self.modes.position;
         let mode_index = self.launcher.mode.index() as f32;
-        let sel_grow = self.sel_grow;
+        let sel_grow = self.feedback.sel_grow;
         let reveal_t = self.reveal_t();
         let cursor = self.launcher.cursor.min(text.len());
         // A completion is continuation of the main query, not small hint
@@ -578,7 +580,7 @@ impl App {
             renderer.apply_reveal(reveal_t);
             renderer.set_sel_grow(sel_grow);
             renderer.set_chip("", 0.0);
-            renderer.set_mode_highlight(mode_index, mode_pos, self.mode_merging);
+            renderer.set_mode_highlight(mode_index, mode_pos, self.modes.merging);
             renderer.set_text(&text, placeholder, cursor);
             renderer.set_query_selection(self.launcher.selection_range());
             renderer.set_ghost(&completion);
@@ -589,7 +591,7 @@ impl App {
             // With a calc field the search-row divider drops to below it
             // (drawn as the separator), so hide the one under the bar.
             renderer.set_separator(separator_y, big_answer.is_some());
-            renderer.set_scroll_offset(self.scroll_px);
+            renderer.set_scroll_offset(self.scroll.offset);
             renderer.set_results(ResultRows {
                 titles: &titles,
                 subtitles: &subtitles,

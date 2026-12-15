@@ -31,7 +31,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn start() -> Self {
         Self::spawn().unwrap_or_else(|_| {
-            log::warn!("clipboard history worker unavailable");
+            log::warn!("event=clipboard_worker_unavailable");
             Self::default()
         })
     }
@@ -44,7 +44,7 @@ impl Monitor {
             .name("hks-clipboard".into())
             .spawn(move || {
                 if run(stop, history).is_err() {
-                    log::warn!("clipboard history stopped, Wayland connection unavailable");
+                    log::warn!("event=clipboard_worker_stopped reason=wayland_unavailable");
                 }
             })?;
         Ok(Self {
@@ -204,7 +204,7 @@ fn run(stop: PipeReader, mut history: History) -> Result<(), Box<dyn std::error:
     let (globals, mut queue) = registry_queue_init::<Watcher>(&conn)?;
     let qh = queue.handle();
     let Some(manager) = Manager::bind(&globals, &qh) else {
-        log::info!("clipboard history disabled, no data-control protocol");
+        log::info!("event=clipboard_disabled reason=no_data_control");
         return Ok(());
     };
     let mut state = Watcher {

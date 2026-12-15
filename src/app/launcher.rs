@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 impl App {
     /// Keyboard navigation snaps the scroll into place immediately.
     pub(super) fn move_selection(&mut self, delta: i32) {
-        if self.mode_merging {
+        if self.modes.merging {
             return;
         }
-        self.scrollbar_drag = None;
+        self.scroll.drag = None;
         let n = self.launcher.results.len() as i32;
         let step = if delta < 0 { -1 } else { 1 };
         // Step in the requested direction, skipping non-selectable rows
@@ -28,10 +28,10 @@ impl App {
             }
         }
         // Restart the selection lift (icon/tile grow + hint slide) from zero.
-        self.sel_grow = 0.0;
-        self.sel_anim = Instant::now();
+        self.feedback.sel_grow = 0.0;
+        self.feedback.sel_anim = Instant::now();
         self.scroll_into_view();
-        self.scroll_px = self.scroll_target;
+        self.scroll.offset = self.scroll.target;
         self.refresh();
     }
 
@@ -57,7 +57,7 @@ impl App {
 
     fn tick_paste(&mut self) {
         use std::sync::mpsc::TryRecvError;
-        let Some(pending) = &self.pending_paste else {
+        let Some(pending) = &self.input.pending_paste else {
             return;
         };
         let text = match pending.try_recv() {
@@ -65,11 +65,11 @@ impl App {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => None,
         };
-        self.pending_paste = None;
-        if self.paste_cancelled
+        self.input.pending_paste = None;
+        if self.input.paste_cancelled
             || self.ui.is_none()
-            || self.close_anim.is_some()
-            || self.tab_input_locked
+            || self.transition.close_anim.is_some()
+            || self.modes.tab_input_locked
         {
             return;
         }
@@ -213,15 +213,15 @@ impl App {
 
     /// Re-run the search after the query changed, resize the panel and redraw.
     pub(super) fn on_query_changed(&mut self) {
-        self.scrollbar_drag = None;
-        if self.mode_merging && self.merge_list_height > BAR_H {
+        self.scroll.drag = None;
+        if self.modes.merging && self.modes.merge_list_height > BAR_H {
             // Do not change the height endpoint or replace rows mid-morph.
-            self.merge_query_dirty = true;
+            self.modes.merge_query_dirty = true;
             self.retarget_merge(0.0);
             self.refresh();
             return;
         }
-        if self.mode_chooser_active() && !self.mode_merging {
+        if self.mode_chooser_active() && !self.modes.merging {
             self.close_mode_chooser(false, true);
             return;
         }
@@ -235,7 +235,8 @@ impl App {
     }
 
     pub fn tick_search(&mut self) {
-        if self.mode_chooser_active() || self.mode_merging || self.close_anim.is_some() {
+        if self.mode_chooser_active() || self.modes.merging || self.transition.close_anim.is_some()
+        {
             return;
         }
         if self.search.poll(self.launcher.mode)
@@ -281,11 +282,11 @@ impl App {
 
         if new_results.is_empty() {
             // No list: keep the ordinary compact close.
-            if self.mode_merging {
-                self.mode_merging = false;
-                self.merge_list_height = BAR_H;
-                self.mode_from = self.mode_pos;
-                self.mode_anim = Instant::now();
+            if self.modes.merging {
+                self.modes.merging = false;
+                self.modes.merge_list_height = BAR_H;
+                self.modes.from = self.modes.position;
+                self.modes.started = Instant::now();
             }
             // Nothing to show → collapse. Keep the current rows mounted for
             // rendering so the panel tweens shut *with* its rows (no teleport);
@@ -295,8 +296,8 @@ impl App {
                 self.launcher.render_rows = std::mem::take(&mut self.launcher.results);
                 self.launcher.collapsing = true;
             }
-            self.revealing = false;
-            self.caret_clock = Instant::now();
+            self.feedback.revealing = false;
+            self.feedback.caret_clock = Instant::now();
             self.set_panel_target(SURFACE_HEIGHT as f32);
             self.refresh();
             return;
@@ -309,8 +310,8 @@ impl App {
         // while the user is navigating. Keep normal ranking for the default.
         let keep = background
             && (self.launcher.selected != 0
-                || self.hovered_row.is_some()
-                || self.scroll_target > 0.0);
+                || self.feedback.hovered_row.is_some()
+                || self.scroll.target > 0.0);
         let selection = self
             .launcher
             .results
@@ -330,30 +331,30 @@ impl App {
         self.launcher.selected = selection.unwrap_or_else(|| self.launcher.first_selectable());
         // The results changed under the pointer; drop any stale hover (a real
         // mouse move re-establishes it).
-        self.hovered_row = None;
+        self.feedback.hovered_row = None;
         // Re-filter keeps the lift at full (no per-keystroke pop).
-        self.sel_grow = 1.0;
-        self.sel_anim = Instant::now() - Duration::from_secs(1);
+        self.feedback.sel_grow = 1.0;
+        self.feedback.sel_anim = Instant::now() - Duration::from_secs(1);
         if selection.is_some() {
             self.scroll_into_view();
         } else {
-            self.scroll_px = 0.0;
-            self.scroll_target = 0.0;
-            self.scroll_end_pinned = false;
+            self.scroll.offset = 0.0;
+            self.scroll.target = 0.0;
+            self.scroll.end_pinned = false;
         }
         if !background {
-            self.caret_clock = Instant::now();
+            self.feedback.caret_clock = Instant::now();
         }
         // The merge owns its reversible reveal. Ordinary compact-to-list
         // expansions reveal every time; re-filtering a mounted list does not
         // restart the reveal or jump to full opacity mid-animation.
-        if self.mode_merging {
-            self.revealing = false;
-            self.reveal_armed = false;
-        } else if self.reveal_armed || opening_list {
-            self.revealing = true;
-            self.reveal_anim = Instant::now();
-            self.reveal_armed = false;
+        if self.modes.merging {
+            self.feedback.revealing = false;
+            self.feedback.reveal_armed = false;
+        } else if self.feedback.reveal_armed || opening_list {
+            self.feedback.revealing = true;
+            self.feedback.reveal_anim = Instant::now();
+            self.feedback.reveal_armed = false;
         }
         // Push the calculator answer to the renderer first so its wrapped height
         // is measured before `sync_panel` sizes the panel to fit it.
