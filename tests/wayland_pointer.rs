@@ -40,7 +40,8 @@ fn double_click() {
             .starts_with(&format!("{runtime}/wayland-"))
     );
     assert!(env::var_os("WAYLAND_SOCKET").is_none());
-    let (x, y) = position.split_once(',').unwrap();
+    let mut fields = position.split(',').map(|s| s.parse::<u32>().unwrap());
+    let [x, y, width, height] = std::array::from_fn(|_| fields.next().unwrap());
     let conn = Connection::connect_to_env().unwrap();
     let (globals, queue) = registry_queue_init::<Pointer>(&conn).unwrap();
     let qh = queue.handle();
@@ -49,7 +50,7 @@ fn double_click() {
     conn.roundtrip().unwrap();
     // Give the launcher time to bind the new seat capability.
     sleep(Duration::from_millis(300));
-    pointer.motion_absolute(1, x.parse().unwrap(), y.parse().unwrap(), 2880, 900);
+    pointer.motion_absolute(1, x, y, width, height);
     pointer.frame();
     conn.roundtrip().unwrap();
     sleep(Duration::from_millis(150));

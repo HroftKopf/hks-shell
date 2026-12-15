@@ -13,9 +13,20 @@ swaymsg create_output
 swaymsg output HEADLESS-1 mode 1280x720 position 0 0 scale 1
 swaymsg output HEADLESS-2 mode 1920x1080 position 1280 0 scale 1.2
 swaymsg focus output HEADLESS-1
+# wlroots may truncate fractional logical dimensions (1599 x 899 at 1.2).
+# Compute the expected coordinates independently from the compositor layout.
+read -r width height < <(swaymsg -rt get_outputs | python3 -c '
+import json, sys
+output = next(o for o in json.load(sys.stdin) if o["name"] == "HEADLESS-2")
+rect = output["rect"]
+assert rect["x"] == 1280 and rect["y"] == 0
+assert abs(output["scale"] - 1.2) < 0.001
+print(rect["width"], rect["height"])
+')
+layout="$((1280 + width)),$height"
 
 launcher_env=(HOME="$work/home" XDG_RUNTIME_DIR="$work" XDG_DATA_HOME="$work/data"
-    XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" HKS_LOG=debug HKS_PROFILE=1)
+    XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" HKS_LOG=trace HKS_PROFILE=1)
 env "${launcher_env[@]}" target/debug/hks-shell >"$log" 2>&1 &
 pid=$!
 cleanup() {
@@ -44,7 +55,7 @@ check_output() {
     grep -F "event=launcher_output $geometry" "$log"
     [[ $(grep -c FirstPresent "$log") -ge $number ]]
     wtype -s 450 -d 30 "$word second" -s 450
-    HKS_TEST_CLICK="$click" cargo test --offline --locked --config 'profile.dev.package."*".opt-level=0' \
+    HKS_TEST_CLICK="$click,$layout" cargo test --offline --locked --config 'profile.dev.package."*".opt-level=0' \
         "${features[@]}" --test wayland_pointer -- --ignored --exact double_click
     wtype -s 400 -M ctrl -k c -m ctrl -s 400
     [[ $(timeout 3 wl-paste -n) == "$word" ]]
@@ -58,5 +69,6 @@ wtype -s 400 -k Escape
 sleep 1
 swaymsg focus output HEADLESS-2
 env "${launcher_env[@]}" target/debug/hks-shell
-check_output 2 'width=1600 height=900 top=405' 1900,432 secondmonitor
+top=$((height * 45 / 100))
+check_output 2 "width=$width height=$height top=$top" "$((1280 + width / 2 - 180)),$((top + 27))" secondmonitor
 grep -F 'event=preferred_scale raw=144 ' "$log"

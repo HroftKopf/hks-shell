@@ -415,10 +415,11 @@ impl App {
         }
     }
 
+    // Shadow padding and the viewport transform apply with or without the
+    // compositor's background effect. Only the renderer knows the raster scale.
     fn panel_position(&self, x: f64, y: f64) -> (f32, f32) {
         if let Some(ui) = self.ui.as_ref()
             && let Some(r) = ui.renderer.as_ref()
-            && ui.background_effect.is_some()
         {
             return r.panel_position(x, y, ui.destination);
         }
@@ -567,10 +568,11 @@ impl PointerHandler for App {
                     self.pointer_shape = None;
                     self.update_cursor(dx, dy);
                 }
-                // Left click: coords are on-screen logical → design space ×UI_SCALE.
+                // Map the press and subsequent drag through the same viewport.
                 PointerEventKind::Press { button, serial, .. } if *button == 0x110 => {
                     self.pointer_serial = *serial;
                     let (dx, dy) = self.panel_position(event.position.0, event.position.1);
+                    log::trace!("event=pointer_press panel_x={dx:.2} panel_y={dy:.2}");
                     if self.begin_scrollbar_drag(dx, dy) {
                         self.launcher.cancel_text_drag();
                         scroll_delta = 0;
