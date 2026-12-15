@@ -152,18 +152,23 @@ fn section<T: serde::de::DeserializeOwned + Default>(table: &mut toml::Table, ke
 /// Never use these fragments to write the user's file.
 fn recover_tables(text: &str) -> toml::Table {
     let mut result = toml::Table::new();
+    let mut root = "";
     let mut block = String::new();
     for line in text.split_inclusive('\n') {
-        let header = line
-            .trim_start()
-            .strip_prefix('[')
-            .and_then(|s| s.split_once(']'))
-            .map(|(key, _)| key.trim());
-        if header.is_some_and(|key| !key.contains('.')) {
-            if let Ok(table) = block.parse::<toml::Table>() {
-                result.extend(table);
+        if let Some(header) = line.trim_start().strip_prefix('[') {
+            // Even a missing closing bracket starts a new section. A dotted
+            // table may also introduce its parent without an explicit header.
+            let name = header.split([']', '#']).next().unwrap_or_default().trim();
+            let (key, nested) = name
+                .split_once('.')
+                .map_or((name, false), |(key, _)| (key.trim(), true));
+            if !nested || key != root {
+                if let Ok(table) = block.parse::<toml::Table>() {
+                    result.extend(table);
+                }
+                block.clear();
+                root = key;
             }
-            block.clear();
         }
         block.push_str(line);
     }
@@ -375,6 +380,26 @@ mod tests {
             assert!(!cfg.notifications.sounds);
             assert!(!cfg.notifications.apps["browser"].banners);
         }
+    }
+
+    #[test]
+    fn unfinished_header_keeps_the_preceding_table() {
+        let cfg = Config::parse(
+            r#"
+            theme = "dark"
+            [launcher]
+            position_percent = 54
+            [glass
+            opacity = 0.6
+            [notifications.apps.browser]
+            sounds = false
+        "#,
+        );
+        assert_eq!(cfg.theme, super::Theme::Dark);
+        assert_eq!(cfg.launcher.position_percent, Some(54));
+        assert_eq!(cfg.glass, super::Glass::default());
+        #[cfg(not(feature = "launcher-only"))]
+        assert!(!cfg.notifications.apps["browser"].sounds);
     }
 
     #[test]
