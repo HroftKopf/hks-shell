@@ -102,7 +102,10 @@ fn run(scoped: bool, command: &mut Command) -> io::Result<()> {
     }
     // Strip shell-specific settings only at the final exec, so the helper
     // and systemd handoff can still use their own runtime environment.
-    for (key, _) in env::vars_os() {
+    // The built-in settings window needs the same Nix runtime as its parent.
+    let internal = command.get_program() == "/proc/self/exe"
+        && command.get_args().eq([OsStr::new("--settings")]);
+    for (key, _) in env::vars_os().filter(|_| !internal) {
         if key.as_encoded_bytes().starts_with(b"HKS_")
             || key == "LD_LIBRARY_PATH"
             || key == "WGPU_BACKEND"
@@ -120,13 +123,14 @@ fn run(scoped: bool, command: &mut Command) -> io::Result<()> {
 }
 
 fn try_scope(command: &Command) -> io::Result<()> {
-    let exe = env::current_exe()?;
+    // A previous install can now be unlinked. The launch worker lives until
+    // the in-scope helper is ready, so this procfs path remains executable.
+    let exe = format!("/proc/{}/exe", std::process::id());
     let mut runner = Command::new("systemd-run");
     runner.args(["--user", "--scope", "--quiet"]);
     // Keep literal dollars in argv. Older systemd versions lack this switch,
     // so only request it for commands which actually need it.
-    if [exe.as_os_str(), command.get_program()]
-        .into_iter()
+    if std::iter::once(command.get_program())
         .chain(command.get_args())
         .any(|arg| arg.as_encoded_bytes().contains(&b'$'))
     {

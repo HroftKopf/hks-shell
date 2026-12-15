@@ -7,19 +7,10 @@ const TITLE: &str = "Settings";
 const ICON: &str = "filetype:settings-app";
 const ALIASES: [&str; 4] = ["hks-shell settings", "settings", "preferences", "настройки"];
 
-pub(super) struct SettingsProvider {
-    program: Option<String>,
-}
+pub(super) struct SettingsProvider;
 impl SettingsProvider {
-    pub fn new() -> Self {
-        Self {
-            program: std::env::current_exe()
-                .ok()
-                .and_then(|path| path.into_os_string().into_string().ok()),
-        }
-    }
-    fn row(&self, score: i64) -> Option<SearchResult> {
-        Some(SearchResult {
+    fn row(score: i64) -> SearchResult {
+        SearchResult {
             id: Some("builtin:hks-shell-settings".into()),
             source: ResultSource::Settings,
             title: TITLE.into(),
@@ -27,12 +18,14 @@ impl SettingsProvider {
             icon: Some(ICON.into()),
             score,
             action: Action::Launch {
-                program: self.program.clone()?,
+                // Resolve in the launch worker so an update cannot mix
+                // the daemon and the settings window from different builds.
+                program: "/proc/self/exe".into(),
                 terminal: false,
                 working_dir: None,
                 args: vec!["--settings".into()],
             },
-        })
+        }
     }
 }
 impl SearchProvider for SettingsProvider {
@@ -63,10 +56,10 @@ impl SearchProvider for SettingsProvider {
         } else {
             return Vec::new();
         };
-        self.row(score).into_iter().collect()
+        vec![Self::row(score)]
     }
     fn all(&self) -> Vec<SearchResult> {
-        self.row(0).into_iter().collect()
+        vec![Self::row(0)]
     }
     fn icon_names(&self) -> Vec<String> {
         vec![ICON.into()]
@@ -77,9 +70,7 @@ mod tests {
     use super::*;
     #[test]
     fn settings_launch_current_executable() {
-        let provider = SettingsProvider {
-            program: Some("/preview/hks-shell".into()),
-        };
+        let provider = SettingsProvider;
         for mode in [Mode::All, Mode::Apps] {
             for query in [
                 "settings",
@@ -98,7 +89,7 @@ mod tests {
                 assert!(!external.uses_own_icon_tile());
                 assert_eq!(results[0].icon.as_deref(), Some("filetype:settings-app"));
                 assert!(
-                    matches!(&results[0].action,Action::Launch {program, args, terminal: false, ..} if program=="/preview/hks-shell" && args.len()==1 && args[0]=="--settings")
+                    matches!(&results[0].action,Action::Launch {program, args, terminal: false, ..} if program=="/proc/self/exe" && args.len()==1 && args[0]=="--settings")
                 );
             }
         }
@@ -117,6 +108,5 @@ mod tests {
             );
         }
         assert_eq!(provider.all().len(), 1);
-        assert!(SettingsProvider { program: None }.all().is_empty());
     }
 }

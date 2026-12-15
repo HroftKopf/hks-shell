@@ -23,7 +23,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$work/data/applications"
+# Use an isolated install, never the build artifact or a system path.
+mkdir -p "$work/data/applications" "$work/home/.local/bin"
+binary="$work/home/.local/bin/hks-shell"
+cp target/debug/hks-shell "$binary"
 cat > "$work/data/applications/hksprobe.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -53,10 +56,10 @@ EOF
 # Starting the launcher as a service lets the test stop its entire cgroup.
 # A child which only called setsid() would be killed along with it.
 systemd-run --user --quiet --unit="$unit" --collect --wait --pipe \
-    --setenv=HOME="$HOME" --setenv=WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+    --setenv=HOME="$work/home" --setenv=WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
     --setenv=LANG=C.UTF-8 --setenv=WGPU_BACKEND=vulkan --setenv=HKS_PROFILE=1 \
     --setenv=XDG_DATA_HOME="$work/data" --setenv=XDG_STATE_HOME="$work/state" \
-    --setenv=TERMINAL=foot -- "$PWD/target/debug/hks-shell" >"$log" 2>&1 &
+    --setenv=TERMINAL=foot -- "$binary" >"$log" 2>&1 &
 runner=$!
 for _ in {1..250}
 do
@@ -68,6 +71,16 @@ do
     sleep 0.1
 done
 grep -q 'FirstPresent' "$log"
+# Replace the installed binary with the search surface still visible.
+# The old, now-unlinked worker must still be able to create a scope.
+pid=$(systemctl --user show --property=MainPID --value "$unit")
+socket="$XDG_RUNTIME_DIR/hks-shell.sock"
+inode=$(stat -c %i "$socket")
+[[ "$binary" -ef "/proc/$pid/exe" ]]
+cp target/debug/hks-shell "$binary.next"
+mv -fT "$binary.next" "$binary"
+sleep 1.2
+[[ ! "$binary" -ef "/proc/$pid/exe" ]]
 wtype -s 400 -d 30 hksprobe -s 300 -k Return
 for _ in {1..150}
 do
@@ -77,6 +90,26 @@ done
 cat "$work/group"
 grep -Eq '/[^/]+\.scope$' "$work/group"
 grep -Fx 'app:hksprobe' "$work/state/hks-shell/recent-apps"
+# Closing the launcher should replace the service image, keep its PID
+# and listener, and continue to accept hotkeys on the same socket.
+for _ in {1..120}
+do
+    [[ "$binary" -ef "/proc/$pid/exe" ]] && break
+    sleep 0.1
+done
+[[ "$binary" -ef "/proc/$pid/exe" ]]
+[[ "$inode" == "$(stat -c %i "$socket")" ]]
+"$binary"
+for _ in {1..150}
+do
+    if [[ $(grep -c FirstPresent "$log") -ge 2 ]]
+    then
+        break
+    fi
+    sleep 0.1
+done
+[[ $(grep -c FirstPresent "$log") -ge 2 ]]
+echo 'Replaced installed daemon in place and reopened via the original socket'
 systemctl --user is-active --quiet "$unit"
 systemctl --user stop "$unit"
 wait "$runner" || true

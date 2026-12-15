@@ -59,3 +59,21 @@ fn full_rejects_lab_before_startup() {
         );
     }
 }
+
+#[test]
+fn no_shared_runtime_fallback_when_xdg_runtime_dir_is_missing() {
+    let output = run_headless("--daemon");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("XDG_RUNTIME_DIR"));
+}
+
+#[test]
+fn installed_image_can_probe_handoff_support_without_wayland() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hks-shell"))
+        .env_clear()
+        .args(["--internal-handoff-version", "--edition"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"hks-shell-ipc-v1\n");
+}

@@ -182,7 +182,11 @@ git pull --ff-only
 bash install.sh
 ```
 
-Restart the old daemon after updating. To uninstall, remove the launcher
+The installed daemon switches to the new executable once the launcher is
+hidden. When upgrading from an older version without this feature, restart
+the daemon manually once. See [update details](INSTALL.md#update).
+
+To uninstall, remove the launcher
 references from your compositor configuration, stop the daemon and run
 `bash uninstall.sh`. User configuration and history are retained.
 

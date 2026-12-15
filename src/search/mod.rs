@@ -238,7 +238,7 @@ impl Search {
     pub fn new() -> Self {
         let providers: Vec<Box<dyn SearchProvider>> = vec![
             #[cfg(not(feature = "launcher-only"))]
-            Box::new(settings::SettingsProvider::new()),
+            Box::new(settings::SettingsProvider),
             Box::new(DesktopAppProvider::load()),
             Box::new(FileProvider::new()),
         ];

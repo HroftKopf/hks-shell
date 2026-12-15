@@ -23,6 +23,7 @@ mod search;
 mod settings;
 #[cfg(not(feature = "launcher-only"))]
 mod system_glass;
+mod update;
 #[cfg(not(feature = "launcher-only"))]
 mod wallpaper;
 #[cfg(not(feature = "launcher-only"))]
@@ -30,11 +31,10 @@ mod window;
 
 use wayland_client::{Connection, globals::registry_queue_init};
 
-use std::io::Read;
 use std::os::fd::AsFd;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::Timespec;
 
 use app::App;
 
@@ -77,6 +77,10 @@ fn main() {
         }
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some(update::PROBE) {
+        println!("{}", update::VERSION);
+        return;
+    }
     if std::env::args().any(|arg| arg == "--edition") {
         println!(
             "{}",
@@ -108,27 +112,20 @@ fn main() {
     // (the hotkey) toggles a running daemon, or becomes one and shows.
     let start_hidden = std::env::args().any(|arg| arg == "--daemon");
 
-    // Claim the daemon role atomically (bind-first; see ipc::try_become_daemon).
-    // If a live daemon already owns the socket, a bare launch (the hotkey) tells
-    // it to toggle, while `--daemon` (spawn-at-startup) just exits.
-    let listener = match ipc::try_become_daemon() {
-        Ok(Some(listener)) => listener,
-        Ok(None) => {
-            if !start_hidden {
-                ipc::send_toggle();
-            } else {
-                eprintln!(
-                    "hks-shell: daemon already running; new binary was not started. Stop the old daemon after installing an update."
-                );
-            }
-            return;
-        }
+    let inherited = std::env::args().nth(1).as_deref() == Some(update::RESUME);
+    let mut server = match ipc::Server::start(start_hidden, inherited) {
+        Ok(Some(server)) => server,
+        Ok(None) => return,
         Err(err) => {
-            eprintln!("hks-shell: failed to bind the IPC socket: {err}");
-            return;
+            eprintln!("hks-shell: cannot initialize IPC: {err}");
+            std::process::exit(1);
         }
     };
 
+    if inherited {
+        reap::resume(std::env::args().skip(3));
+    }
+    let mut installation = update::Installation::detect();
     log::debug!("event=daemon_start");
     let connection =
         Connection::connect_to_env().expect("failed to connect to the Wayland compositor");
@@ -195,15 +192,7 @@ fn main() {
             tv_sec: remaining.as_secs() as _,
             tv_nsec: remaining.subsec_nanos() as _,
         };
-        let wl_fd = connection.as_fd();
-        let sock_fd = listener.as_fd();
-        let mut fds = [
-            PollFd::new(&wl_fd, PollFlags::IN),
-            PollFd::new(&sock_fd, PollFlags::IN),
-        ];
-        let _ = poll(&mut fds, Some(&timeout));
-        let wl_ready = fds[0].revents().contains(PollFlags::IN);
-        let sock_ready = fds[1].revents().contains(PollFlags::IN);
+        let (wl_ready, sock_ready) = server.wait(connection.as_fd(), &timeout);
 
         if wl_ready {
             let _ = read_guard.read();
@@ -219,21 +208,10 @@ fn main() {
 
         app.tick_animations();
 
-        // Drain toggle requests. Only a connection that actually sends the
-        // toggle message counts: `ipc::try_become_daemon` probes liveness with a
-        // bare connect + immediate close, which must NOT toggle (that would make
-        // every hotkey press toggle twice — probe + real — a net no-op). A probe
-        // reads as EOF (0 bytes); a real request delivers "toggle". A short read
-        // timeout bounds any client that connects and holds without writing, so
-        // the UI can never be frozen indefinitely (the reason we don't block).
         if sock_ready {
             let _span = crate::perf::slow_span(crate::perf::Stage::SlowIpc);
-            while let Ok((mut stream, _)) = listener.accept() {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-                let mut buf = [0u8; 16];
-                if matches!(stream.read(&mut buf), Ok(n) if n > 0) {
-                    app.toggle(&queue_handle);
-                }
+            for _ in 0..server.drain() {
+                app.toggle(&queue_handle);
             }
         }
 
@@ -255,6 +233,24 @@ fn main() {
                 app.tick_clipboard(&clipboard_updates);
             }
             app.update_caret();
+            // The user may still be typing when an installation completes.
+            // Finish the close animation and flush usage before switching.
+            if !app.has_ui()
+                && server.idle()
+                && let Some(file) = installation
+                    .as_mut()
+                    .and_then(update::Installation::replacement)
+            {
+                #[cfg(not(feature = "launcher-only"))]
+                notifications::stop_bridge(&mut notification_bridge);
+                if let Err(error) = update::resume(file, &server) {
+                    log::error!("daemon handoff failed: {error}");
+                    #[cfg(not(feature = "launcher-only"))]
+                    {
+                        notification_bridge = notifications::start_bridge();
+                    }
+                }
+            }
         }
 
         // One coalesced, vsync-paced present per iteration: the ticks above set a
@@ -265,9 +261,6 @@ fn main() {
         }
     }
     #[cfg(not(feature = "launcher-only"))]
-    if let Some(mut child) = notification_bridge.take() {
-        drop(child.stdin.take());
-        let _ = child.wait();
-    }
+    notifications::stop_bridge(&mut notification_bridge);
     crate::perf::report();
 }

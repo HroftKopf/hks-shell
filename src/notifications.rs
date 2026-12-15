@@ -21,6 +21,21 @@ const REFLOW_MS: u64 = 160;
 const HOVER_MS: u64 = 80;
 use crate::animation::Track;
 const FG: [u8; 4] = [27, 27, 30, 255];
+pub fn stop_bridge(bridge: &mut Option<Child>) {
+    if let Some(mut child) = bridge.take() {
+        drop(child.stdin.take());
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            if let Ok(Some(_)) = child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 pub fn start_bridge() -> Option<Child> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|p| !p.is_empty())
@@ -36,7 +51,8 @@ pub fn start_bridge() -> Option<Child> {
     } else {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/notification-bridge.py")
     };
-    let exe = std::env::current_exe().ok()?;
+    // Bind the renderer to this daemon until its bridge exits on handoff.
+    let exe = format!("/proc/{}/exe", std::process::id());
     match Command::new("python3")
         .arg(script)
         .arg(exe)

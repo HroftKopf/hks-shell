@@ -79,7 +79,7 @@ Without flags, the installer preserves the selected edition using
 `$XDG_DATA_HOME/hks-shell/install-profile` (defaults to full on first install
 or migration from the old installer). The launcher fragment has only scoped
 layer rules, no global blur block. The full fragment retains its existing rules.
-Changing editions requires restarting the old daemon. Previously added user
+An edition change takes effect at the [next daemon restart](#update). User
 compositor rules, system settings and includes are not reverted automatically.
 
 Run as your regular user. The installer does not invoke sudo or change
@@ -87,6 +87,11 @@ compositor configuration. It installs the executable or NixOS wrapper to
 `~/.local/bin/hks-shell`, the Niri fragment to
 `$XDG_DATA_HOME/hks-shell/niri.kdl` (default: `~/.local/share`), and copies
 the default configuration only if no user configuration exists.
+
+The launcher uses a local socket in `$XDG_RUNTIME_DIR`. Start it in a Wayland
+session with a private runtime directory owned by your user (mode 0700).
+A missing, shared or symlinked directory causes a startup error. The launcher
+never places its socket in a shared temporary directory.
 
 ## Niri integration
 
@@ -149,6 +154,12 @@ Native fractional scaling is supported; supersampling is not implemented.
 Existing configs retain their own values; changing a default in the
 repository does not overwrite your settings.
 
+An invalid value resets only its section to defaults in memory. An unknown
+key produces a warning and stays in the file when you edit other settings.
+If the TOML syntax is broken, the loader tries to recover independent
+sections. Fix syntax errors manually before saving changes in Settings.
+Loading the file never rewrites it.
+
 ## Runtime options
 
 Pass environment variables to the daemon process itself, not just to a
@@ -177,7 +188,7 @@ HKS_FRAME_CALLBACKS=1 HKS_GPU_PREWARM=1 \
   ~/.local/bin/hks-shell --daemon
 ```
 
-GPU prewarming and renderer retention are enabled by default. Frame callbacks remain opt-in. After updating, restart the hidden daemon rather than waiting for the first hotkey to start it cold.
+GPU prewarming and renderer retention are enabled by default. Frame callbacks remain opt-in.
 The [desktop profiler](docs/launcher-performance.md) builds a separate test instance
 and sets the diagnostic flags automatically. See
 [scene architecture](docs/scene-architecture.md) for measurement limitations.
@@ -189,18 +200,20 @@ git pull --ff-only
 bash install.sh
 ```
 
-Stop the old daemon and launch the new executable. For example, on a standard
-installation:
+On the first upgrade from a version without automatic updates, restart the
+old daemon once. If you use compositor autostart, signing out and back in
+is sufficient. The installer does not start a daemon.
 
-```bash
-pkill -TERM -u "$USER" -x hks-shell
-~/.local/bin/hks-shell --daemon
-```
+On later updates, the installed daemon waits until the launcher is hidden,
+checks the new executable and restarts in place. Its PID and hotkey socket
+stay the same. Open search input is left alone. Saved settings and history
+remain on disk. In-memory state such as clipboard history resets on restart.
+If the replacement fails the compatibility check, the old daemon keeps
+running and logs a warning.
 
-On NixOS the process may be named `hks-shell-bin`. If no daemon is running,
-pkill may return a nonzero exit status. Restart your compositor's startup
-command or run the daemon manually. The compatibility `run.sh` wrapper
-delegates to the installed program.
+This applies to both installed editions. Development builds and scripted
+profiling sessions do not switch binaries automatically. The compatibility
+`run.sh` wrapper delegates to the installed program.
 
 ## Uninstall
 

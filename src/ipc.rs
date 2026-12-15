@@ -1,122 +1,268 @@
-//! Single-instance IPC over a Unix socket.
-//!
-//! The first launch becomes the daemon and binds the socket; later launches
-//! connect to it and send "toggle", so a Niri keybind that just spawns
-//! `hks-shell` shows/hides the running launcher instead of starting a new one.
+//! Only a private XDG runtime directory may host the daemon socket.
+//! Serialize the entire bind / stale-socket recovery, including simultaneous
+//! hotkeys after a crash. A live daemon keeps its listener across an upgrade.
 
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-/// `$XDG_RUNTIME_DIR/hks-shell.sock` (falls back to `/tmp`).
-pub fn socket_path() -> PathBuf {
-    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(dir).join("hks-shell.sock")
-}
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-/// Tell a running daemon to toggle. Returns `true` if one answered (so this
-/// process should exit); `false` if there's no daemon to talk to.
-pub fn send_toggle() -> bool {
-    send_toggle_at(&socket_path())
-}
+const TOGGLE: &[u8] = b"toggle\n";
+const MAX_CLIENTS: usize = 32;
 
-/// Atomically claim the daemon role. Returns:
-/// - `Ok(Some(listener))` — we bound the socket and are the daemon;
-/// - `Ok(None)` — a *live* daemon already holds it (this process should defer);
-/// - `Err(_)` — an unexpected bind error.
-///
-/// The check is race-free because `bind` itself is the arbiter: only one
-/// process can own the path. A leftover socket from a crashed daemon is
-/// distinguished from a live one by trying to `connect` — a refused connection
-/// means the file is stale and is cleared before re-binding. This replaces the
-/// old "probe with `connect`, then `remove_file` + `bind`" sequence, which had a
-/// TOCTOU window where two simultaneous starts could both pass the probe and
-/// both bind.
-pub fn try_become_daemon() -> std::io::Result<Option<UnixListener>> {
-    try_become_daemon_at(&socket_path())
-}
-
-/// Path-parameterised core of [`send_toggle`] (so tests can use a temp socket).
-fn send_toggle_at(path: &Path) -> bool {
-    match UnixStream::connect(path) {
-        Ok(mut stream) => stream.write_all(b"toggle\n").is_ok(),
-        Err(_) => false,
+fn socket_path(runtime: Option<PathBuf>) -> io::Result<PathBuf> {
+    let dir = runtime.filter(|d| d.is_absolute()).ok_or_else(|| {
+        io::Error::other("XDG_RUNTIME_DIR must be set to an absolute, private directory")
+    })?;
+    let meta = dir.symlink_metadata()?;
+    if !meta.is_dir()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err(io::Error::other(
+            "XDG_RUNTIME_DIR must be a private directory owned by this user (0700)",
+        ));
     }
+    Ok(dir.join("hks-shell.sock"))
 }
 
-/// Path-parameterised core of [`try_become_daemon`] (so tests can use a temp
-/// socket path instead of the fixed runtime-dir one).
-fn try_become_daemon_at(path: &Path) -> std::io::Result<Option<UnixListener>> {
-    match UnixListener::bind(path) {
-        Ok(listener) => {
-            listener.set_nonblocking(true)?;
-            Ok(Some(listener))
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
-            // Someone holds the path. If we can connect, a daemon is alive and we
-            // must defer; if the connection is refused, it's a stale socket from
-            // a crashed daemon — clear it and take over.
-            if UnixStream::connect(path).is_ok() {
-                return Ok(None);
+fn bind_or_notify(path: &Path, toggle: bool) -> io::Result<Option<UnixListener>> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let listener = match UnixListener::bind(path) {
+        Ok(listener) => listener,
+        Err(err) if err.kind() == io::ErrorKind::AddrInUse => {
+            let meta = path.symlink_metadata()?;
+            if !meta.file_type().is_socket() || meta.uid() != rustix::process::geteuid().as_raw() {
+                return Err(err);
             }
-            let _ = std::fs::remove_file(path);
-            let listener = UnixListener::bind(path)?;
-            listener.set_nonblocking(true)?;
-            Ok(Some(listener))
+            match UnixStream::connect(path) {
+                Ok(mut stream) => {
+                    if toggle {
+                        stream.write_all(TOGGLE)?;
+                    }
+                    return Ok(None);
+                }
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    fs::remove_file(path)?;
+                    UnixListener::bind(path)?
+                }
+                Err(e) => return Err(e),
+            }
         }
-        Err(err) => Err(err),
+        Err(err) => return Err(err),
+    };
+    listener.set_nonblocking(true)?;
+    Ok(Some(listener))
+}
+
+struct Client {
+    stream: UnixStream,
+    data: [u8; 8],
+    used: usize,
+    since: Instant,
+}
+
+pub struct Server {
+    listener: UnixListener,
+    clients: Vec<Client>,
+}
+
+impl Server {
+    pub fn start(hidden: bool, inherited: bool) -> io::Result<Option<Self>> {
+        let path = socket_path(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))?;
+        let listener = if inherited {
+            // exec passes the listener as stdin. Clone with CLOEXEC, then
+            // detach stdin before any other processes or threads are started.
+            let listener = UnixListener::from(io::stdin().as_fd().try_clone_to_owned()?);
+            rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
+            if listener.local_addr()?.as_pathname() != Some(&path) {
+                return Err(io::Error::other("unexpected inherited launcher socket"));
+            }
+            listener.set_nonblocking(true)?;
+            listener
+        } else {
+            let Some(listener) = bind_or_notify(&path, !hidden)? else {
+                return Ok(None);
+            };
+            listener
+        };
+        Ok(Some(Self {
+            listener,
+            clients: Vec::new(),
+        }))
+    }
+
+    pub fn handoff(&self) -> io::Result<OwnedFd> {
+        self.listener.as_fd().try_clone_to_owned()
+    }
+
+    pub fn idle(&self) -> bool {
+        self.clients.is_empty()
+    }
+
+    pub fn wait(&self, wayland: BorrowedFd<'_>, timeout: &Timespec) -> (bool, bool) {
+        let mut fds = [
+            PollFd::new(&wayland, PollFlags::IN),
+            PollFd::new(&self.listener, PollFlags::IN),
+        ];
+        if self.clients.is_empty() {
+            let _ = poll(&mut fds, Some(timeout));
+            (
+                fds[0].revents().contains(PollFlags::IN),
+                fds[1].revents().contains(PollFlags::IN),
+            )
+        } else {
+            let mut all = Vec::from(fds);
+            all.extend(
+                self.clients
+                    .iter()
+                    .map(|c| PollFd::new(&c.stream, PollFlags::IN)),
+            );
+            let _ = poll(&mut all, Some(timeout));
+            (all[0].revents().contains(PollFlags::IN), true)
+        }
+    }
+
+    /// Keep a fragmented command for the next poll. Silent peers never hold
+    /// up Wayland dispatch and each connection can send at most one toggle.
+    pub fn drain(&mut self) -> usize {
+        for _ in 0..MAX_CLIENTS {
+            let Ok((stream, _)) = self.listener.accept() else {
+                break;
+            };
+            if self.clients.len() < MAX_CLIENTS && stream.set_nonblocking(true).is_ok() {
+                self.clients.push(Client {
+                    stream,
+                    data: [0; 8],
+                    used: 0,
+                    since: Instant::now(),
+                });
+            }
+        }
+        let mut toggles = 0;
+        self.clients.retain_mut(|client| {
+            match client.stream.read(&mut client.data[client.used..]) {
+                Ok(0) => return false,
+                Ok(n) => client.used += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => return false,
+            }
+            let bytes = &client.data[..client.used];
+            if bytes == TOGGLE {
+                toggles += 1;
+                return false;
+            }
+            TOGGLE.starts_with(bytes) && client.since.elapsed() < Duration::from_secs(1)
+        });
+        toggles
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::fs::{DirBuilderExt, symlink};
 
-    /// A unique socket path in the test tempdir (avoids the fixed runtime path).
-    fn temp_socket(tag: &str) -> PathBuf {
-        let mut p = std::env::temp_dir();
-        p.push(format!(
-            "hks-shell-test-{}-{}.sock",
-            tag,
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&p);
-        p
+    struct Runtime(PathBuf);
+    impl Runtime {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("hks-ipc-{}-{tag}", std::process::id()));
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            Self(path)
+        }
+
+        fn socket(&self) -> PathBuf {
+            socket_path(Some(self.0.clone())).unwrap()
+        }
+    }
+    impl Drop for Runtime {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
-    fn binds_when_free() {
-        let path = temp_socket("free");
-        let listener = try_become_daemon_at(&path).unwrap();
-        assert!(listener.is_some(), "should bind a free socket");
-        drop(listener);
-        let _ = std::fs::remove_file(&path);
+    fn rejects_missing_shared_or_redirected_runtime() {
+        let dir = Runtime::new("paths");
+        assert!(socket_path(None).is_err());
+        assert!(socket_path(Some("relative".into())).is_err());
+        let shared = dir.0.join("shared");
+        fs::create_dir(&shared).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(socket_path(Some(shared)).is_err());
+        let link = dir.0.join("link");
+        symlink(&dir.0, &link).unwrap();
+        assert!(socket_path(Some(link)).is_err());
     }
 
     #[test]
-    fn stale_socket_is_recovered() {
-        let path = temp_socket("stale");
-        // Bind then drop → the file lingers but nothing is listening (stale).
-        let dead = UnixListener::bind(&path).unwrap();
-        drop(dead);
-        assert!(path.exists(), "stale socket file should remain after drop");
-        let listener = try_become_daemon_at(&path).unwrap();
-        assert!(listener.is_some(), "stale socket must be reclaimed");
-        drop(listener);
-        let _ = std::fs::remove_file(&path);
+    fn preserves_non_socket_files() {
+        let runtime = Runtime::new("file");
+        let path = runtime.socket();
+        fs::write(&path, "keep").unwrap();
+        assert!(bind_or_notify(&path, true).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "keep");
     }
 
     #[test]
-    fn live_daemon_is_not_stolen() {
-        let path = temp_socket("live");
-        // A living daemon keeps its listener bound.
-        let alive = try_become_daemon_at(&path).unwrap();
-        assert!(alive.is_some());
-        // A second starter must defer, not steal the socket.
-        let second = try_become_daemon_at(&path).unwrap();
-        assert!(second.is_none(), "must not steal a live daemon's socket");
-        drop(alive);
-        let _ = std::fs::remove_file(&path);
+    fn one_owner_after_concurrent_stale_socket_recovery() {
+        let runtime = Runtime::new("race");
+        let path = runtime.socket();
+        drop(UnixListener::bind(&path).unwrap());
+        let barrier = std::sync::Barrier::new(8);
+        let owners = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        bind_or_notify(&path, false).unwrap()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .filter_map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(owners.len(), 1);
+        assert!(bind_or_notify(&path, true).unwrap().is_none());
+        let mut server = Server {
+            listener: owners.into_iter().next().unwrap(),
+            clients: Vec::new(),
+        };
+        assert_eq!(server.drain(), 1);
+    }
+
+    #[test]
+    fn silent_fragmented_and_invalid_peers_do_not_block_hotkeys() {
+        let runtime = Runtime::new("slow");
+        let path = runtime.socket();
+        let listener = bind_or_notify(&path, false).unwrap().unwrap();
+        let mut server = Server {
+            listener,
+            clients: Vec::new(),
+        };
+        let mut slow = UnixStream::connect(&path).unwrap();
+        let mut partial = UnixStream::connect(&path).unwrap();
+        partial.write_all(b"tog").unwrap();
+        assert!(bind_or_notify(&path, true).unwrap().is_none());
+        assert_eq!(server.drain(), 1);
+        slow.write_all(b"invalid").unwrap();
+        partial.write_all(b"gle\n").unwrap();
+        assert_eq!(server.drain(), 1);
+        assert!(server.idle());
     }
 }

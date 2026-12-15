@@ -49,7 +49,7 @@ esac
 cd "$repo"
 if [[ $platform == nix ]]; then
     command -v nix-shell >/dev/null || { echo 'nix-shell is required on NixOS.' >&2; exit 1; }
-    nix-shell "$repo/shell.nix" --run "$build_cmd"
+    nix-shell "$repo/shell.nix" --run "$build_cmd && test \"\$(target/release/hks-shell --edition)\" = $profile"
 else
     missing=0
     for tool in cargo rustc cc pkg-config; do
@@ -77,6 +77,10 @@ else
         exit 1
     fi
     cargo build "${build_args[@]}"
+    [[ $(target/release/hks-shell --edition) == "$profile" ]] || {
+        echo 'Built executable did not pass the edition check.' >&2
+        exit 1
+    }
 fi
 mkdir -p "$bin" "$data" "$config"
 # Copy to a temporary file before renaming: replacing a running executable is safe.
@@ -89,11 +93,11 @@ put() {
     fi
 }
 if [[ $platform == nix ]]; then
-    put 755 target/release/hks-shell "$data/hks-shell-bin"
     put 644 shell.nix "$data/shell.nix"
     put 755 scripts/hks-shell-nix "$bin/hks-shell"
+    executable="$data/hks-shell-bin"
 else
-    put 755 target/release/hks-shell "$bin/hks-shell"
+    executable="$bin/hks-shell"
 fi
 put 644 LICENSE "$data/LICENSE"
 put 644 assets/fonts/OFL.txt "$data/Inter-OFL.txt"
@@ -115,6 +119,8 @@ mv -fT -- "$profile_tmp" "$data/install-profile"
 if [[ ! -e "$config/config.toml" && ! -L "$config/config.toml" ]]; then
     (set -o noclobber; cat config/default.toml > "$config/config.toml")
 fi
+# Publish the executable last. Its inode is the running daemon's update signal.
+put 755 target/release/hks-shell "$executable"
 printf 'Installed: %s/hks-shell (%s edition)\n' "$bin" "$profile"
 case ":$PATH:" in
     *":$bin:"*) ;;
@@ -123,6 +129,6 @@ esac
 printf 'Start: %s/hks-shell --daemon\n' "$bin"
 printf 'Niri visual fragment: %s/niri.kdl\n' "$data"
 echo 'Compositor configuration was not modified. See INSTALL.md.'
-echo 'Switch editions by rerunning install.sh --launcher or --full, then restart the old daemon.'
-echo 'The installer never installs or replaces your compositor.'
-echo 'After an update, stop the old daemon and restart the installed binary with --daemon (GPU prewarm is enabled by default).'
+echo 'Switch editions by rerunning install.sh --launcher or --full.'
+echo 'Installed daemons with update support restart in place once the launcher is hidden.'
+echo 'If upgrading a legacy daemon, restart it manually once. See INSTALL.md.'
