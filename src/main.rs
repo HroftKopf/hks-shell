@@ -26,13 +26,7 @@ mod wallpaper;
 #[cfg(not(feature = "launcher-only"))]
 mod window;
 
-use smithay_client_toolkit::{
-    output::OutputState, registry::RegistryState, seat::SeatState, shell::wlr_layer::LayerShell,
-};
-use wayland_client::{Connection, globals::registry_queue_init, protocol::wl_compositor};
-use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
-use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
-use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use wayland_client::{Connection, globals::registry_queue_init};
 
 use std::io::Read;
 use std::os::fd::AsFd;
@@ -133,43 +127,7 @@ fn main() {
         registry_queue_init::<App>(&connection).expect("failed to init Wayland registry");
     let queue_handle = event_queue.handle();
 
-    let registry_state = RegistryState::new(&globals);
-    let seat_state = SeatState::new(&globals, &queue_handle);
-    let output_state = OutputState::new(&globals, &queue_handle);
-
-    let compositor: wl_compositor::WlCompositor = globals
-        .bind(&queue_handle, 1..=6, ())
-        .expect("compositor not available");
-    let layer_shell = LayerShell::bind(&globals, &queue_handle).expect("layer shell not available");
-    let viewporter: WpViewporter = globals
-        .bind(&queue_handle, 1..=1, ())
-        .expect("wp_viewporter not available");
-    // Optional: lets us switch the pointer to a "hand" over clickable elements.
-    // Absent on compositors without the cursor-shape protocol (cursor unchanged).
-    let cursor_shape_manager: Option<WpCursorShapeManagerV1> =
-        globals.bind(&queue_handle, 1..=1, ()).ok();
-    // Optional: reports the output's fractional scale so we can render crisply at
-    // any scale. Absent on compositors without the protocol (we fall back to 1.0).
-    let fractional_scale_manager: Option<WpFractionalScaleManagerV1> =
-        globals.bind(&queue_handle, 1..=1, ()).ok();
-
-    let background_manager: Option<wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1> =
-        globals.bind(&queue_handle, 1..=1, ()).ok();
-
-    let mut app = App::new(
-        registry_state,
-        seat_state,
-        output_state,
-        compositor,
-        layer_shell,
-        viewporter,
-        cursor_shape_manager,
-        fractional_scale_manager,
-        background_manager,
-        search::Search::new(),
-        config::Config::load(),
-    );
-
+    let mut app = App::new(&globals, &queue_handle);
     app.presentation_trace = perf::presentation::Trace::bind(&globals, &queue_handle);
 
     // Drain the initial output events (incl. xdg-output logical size) so the

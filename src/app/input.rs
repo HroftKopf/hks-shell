@@ -1,0 +1,619 @@
+//! Keyboard, pointer and seat events, including repeat and hit testing.
+
+use super::{App, UI_SCALE};
+use crate::renderer::{BAR_H, RESULTS_TOP, ROW_H, row_at};
+use crate::search::{Action, ResultSource};
+use smithay_client_toolkit::seat::keyboard::{
+    KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
+};
+use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::shell::WaylandSurface;
+use std::time::{Duration, Instant};
+use wayland_client::protocol::{wl_keyboard, wl_pointer, wl_seat, wl_surface};
+use wayland_client::{Connection, QueueHandle};
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+
+impl App {
+    /// Apply a key press to the search query. Shared by press and key-repeat.
+    fn handle_key(&mut self, event: &KeyEvent) {
+        if self.close_anim.is_some() || self.tab_input_locked {
+            return;
+        }
+        match event.keysym {
+            Keysym::Escape => self.hide(),
+            Keysym::Return | Keysym::KP_Enter => {
+                if self.mode_chooser_active() {
+                    self.close_mode_chooser(false, true);
+                    return;
+                }
+                if let Some(result) = self.launcher.results.get(self.launcher.selected).cloned() {
+                    // Match the pointer path: never activate (or dismiss on) a
+                    // non-selectable row — "Indexing…", "No results",
+                    // "Directory not found" and section separators do nothing.
+                    if !result.is_selectable() {
+                        return;
+                    }
+                    // Launch first, then bookkeep: recording (usage + recent)
+                    // must never sit between the keypress and the app starting.
+                    result.action.run();
+                    self.record_activation(&result);
+                    self.hide();
+                }
+            }
+            Keysym::Up => self.move_selection(-1),
+            Keysym::Down => {
+                if self.mode_merging {
+                    self.retarget_merge(0.0);
+                    return;
+                }
+                if self.mode_chooser_active() {
+                    self.close_mode_chooser(false, true);
+                    return;
+                }
+                // In the collapsed "bar only" state (empty query, nothing shown),
+                // Down expands the launcher into its browse listing; otherwise it
+                // moves the selection down the results.
+                if self.launcher.results.is_empty() && self.launcher.query.trim().is_empty() {
+                    self.on_query_changed();
+                } else {
+                    self.move_selection(1);
+                }
+            }
+            Keysym::Left => self.move_cursor(-1),
+            Keysym::Right => {
+                // At the end of the line, → accepts the inline `in:` completion
+                // (fish-style); otherwise it just moves the cursor.
+                if self.launcher.cursor == self.launcher.query.len()
+                    && let Some(accept) = self.launcher.ghost_accept.take()
+                {
+                    self.fill_query(accept);
+                    return;
+                }
+                if self.launcher.cursor == self.launcher.query.len()
+                    && let Some((_, accept)) = self.result_completion()
+                {
+                    self.fill_query(accept);
+                    return;
+                }
+                self.move_cursor(1);
+            }
+            Keysym::Home => self.set_cursor(0),
+            Keysym::End => self.set_cursor(self.launcher.query.len()),
+            // Cycle the search scope, Spotlight style; keep the typed query.
+            // Tab forward through the four scopes, Shift+Tab backward.
+            Keysym::Tab => self.cycle_mode_chooser(false),
+            Keysym::ISO_Left_Tab => self.cycle_mode_chooser(true),
+            Keysym::BackSpace => self.delete_back(),
+            Keysym::Delete => self.delete_forward(),
+            _ => {
+                if let Some(text) = &event.utf8
+                    && !text.is_empty()
+                    && !text.chars().any(char::is_control)
+                {
+                    self.launcher.query.insert_str(self.launcher.cursor, text);
+                    self.launcher.cursor += text.len();
+                    self.on_query_changed();
+                }
+            }
+        }
+    }
+
+    /// Move the text cursor left (`-1`) or right (`+1`) by one character,
+    /// snapping the caret solid; the query text is unchanged so we only redraw.
+    fn move_cursor(&mut self, dir: i32) {
+        let new = self.launcher.adjacent_cursor(dir);
+        self.set_cursor(new);
+    }
+
+    /// Place the caret at byte offset `pos` (clamped to a char boundary) and
+    /// redraw. Resets the blink so the caret is solid right after moving.
+    fn set_cursor(&mut self, pos: usize) {
+        let pos = pos.min(self.launcher.query.len());
+        if pos == self.launcher.cursor {
+            return;
+        }
+        self.launcher.cursor = pos;
+        self.caret_clock = Instant::now();
+        // The inline `in:` ghost only shows with the caret at the end of the
+        // line, so recompute it whenever the caret moves.
+        self.update_ghost();
+        self.refresh();
+    }
+
+    /// Delete the character before the caret (Backspace).
+    fn delete_back(&mut self) {
+        if self.launcher.cursor == 0 {
+            return;
+        }
+        let prev = self.launcher.adjacent_cursor(-1);
+        self.launcher
+            .query
+            .replace_range(prev..self.launcher.cursor, "");
+        self.launcher.cursor = prev;
+        self.on_query_changed();
+    }
+
+    /// Delete the character at the caret (Delete).
+    fn delete_forward(&mut self) {
+        if self.launcher.cursor >= self.launcher.query.len() {
+            return;
+        }
+        let next = self.launcher.adjacent_cursor(1);
+        self.launcher
+            .query
+            .replace_range(self.launcher.cursor..next, "");
+        self.on_query_changed();
+    }
+
+    /// Manual key-repeat (we don't drive sctk's calloop repeat): after an
+    /// initial delay, re-fire the held key at a fast interval — arrows step the
+    /// selection, Backspace deletes. Returns whether a repeatable key is held.
+    pub(super) fn key_held(&self) -> bool {
+        self.held_key.is_some()
+    }
+
+    pub(super) fn tick_key_repeat(&mut self) {
+        if self.tab_input_locked {
+            self.held_key = None;
+            return;
+        }
+        let Some(key) = self.held_key else {
+            return;
+        };
+        let now = Instant::now();
+        if now.duration_since(self.nav_press) < Duration::from_millis(250)
+            || now.duration_since(self.nav_last) < Duration::from_millis(28)
+        {
+            return;
+        }
+        self.nav_last = now;
+        match key {
+            Keysym::Up => self.move_selection(-1),
+            Keysym::Down => self.move_selection(1),
+            Keysym::Left => self.move_cursor(-1),
+            Keysym::Right => self.move_cursor(1),
+            Keysym::BackSpace => self.delete_back(),
+            Keysym::Delete => self.delete_forward(),
+            _ => {}
+        }
+    }
+
+    /// Handle a left click at design-space coords: a mode button switches the
+    /// scope; a result row selects + launches it.
+    fn handle_click(&mut self, dx: f32, dy: f32) {
+        if dy < BAR_H {
+            if let Some(mode) = self.mode_button_at(dx, dy) {
+                self.launcher.mode = mode;
+                self.close_mode_chooser(false, true);
+            }
+            return;
+        }
+        if self.mode_chooser_active() {
+            return;
+        }
+        // Result rows.
+        let Some(idx) = row_at(dy - RESULTS_TOP + self.scroll_px, self.browse_separator()) else {
+            return;
+        };
+        let Some(result) = self.launcher.results.get(idx).cloned() else {
+            return;
+        };
+        if matches!(result.action, Action::None) {
+            return;
+        }
+        // The calculator card copies only via its copy button — a click anywhere
+        // else on the card does nothing.
+        if result.source == ResultSource::Calculator && !self.over_copy_button(dx, dy) {
+            return;
+        }
+        self.launcher.selected = idx;
+        // Launch first, then bookkeep (see the keyboard path).
+        result.action.run();
+        self.record_activation(&result);
+        self.hide();
+    }
+
+    /// Whether design-space point `(dx, dy)` is over the calculator card's copy
+    /// button (the only place a click copies the answer).
+    fn over_copy_button(&self, dx: f32, dy: f32) -> bool {
+        self.launcher
+            .results
+            .first()
+            .is_some_and(|r| r.source == ResultSource::Calculator)
+            && {
+                let bx = self.surface_width as f32 - 34.0;
+                let by = RESULTS_TOP + 28.5 - self.scroll_px;
+                ((dx - bx).powi(2) + (dy - by).powi(2)).sqrt() <= 15.0
+            }
+    }
+
+    /// Update the calculator copy-button hover from a pointer position in design
+    /// space (`None` = pointer left the surface). Redraws only when it changes.
+    pub(super) fn update_copy_hover(&mut self, pos: Option<(f32, f32)>) {
+        let over = pos.is_some_and(|(dx, dy)| self.over_copy_button(dx, dy));
+        if over != self.copy_hover {
+            self.copy_hover = over;
+            if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
+                r.set_copy_hover(over);
+            }
+            self.render_now();
+        }
+    }
+
+    /// Whether design-space point `(dx, dy)` is over something clickable (a mode
+    /// button or a selectable result row) — mirrors `handle_click`'s hit-testing.
+    fn point_is_clickable(&self, dx: f32, dy: f32) -> bool {
+        if self.scrollbar_drag.is_some() || self.over_scrollbar(dx, dy) {
+            return true;
+        }
+        if dy < BAR_H {
+            return self.mode_button_at(dx, dy).is_some();
+        }
+        if self.mode_chooser_active() {
+            return false;
+        }
+        let Some(idx) = row_at(dy - RESULTS_TOP + self.scroll_px, self.browse_separator()) else {
+            return false;
+        };
+        match self.launcher.results.get(idx) {
+            // The calculator card is clickable only on its copy button.
+            Some(r) if r.source == ResultSource::Calculator => self.over_copy_button(dx, dy),
+            Some(r) => !matches!(r.action, Action::None),
+            None => false,
+        }
+    }
+
+    /// Switch the pointer between the "hand" (over clickable elements) and the
+    /// default arrow, based on a design-space position. No-op without the
+    /// cursor-shape protocol, or when the cursor is already right.
+    pub(super) fn update_mode_hover(&mut self, pos: Option<(f32, f32)>) {
+        let hover = pos
+            .and_then(|(x, y)| self.mode_button_at(x, y))
+            .and_then(|mode| mode.index().checked_sub(1));
+        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut())
+            && r.set_mode_hover(hover)
+        {
+            self.dirty = true;
+        }
+    }
+
+    fn update_cursor(&mut self, dx: f32, dy: f32) {
+        self.update_scrollbar_hover(Some((dx, dy)));
+        self.update_mode_hover(Some((dx, dy)));
+        let want_pointer = self.point_is_clickable(dx, dy);
+        if want_pointer == self.cursor_is_pointer {
+            return;
+        }
+        self.cursor_is_pointer = want_pointer;
+        if let Some(device) = &self.cursor_shape_device {
+            let shape = if want_pointer {
+                Shape::Pointer
+            } else {
+                Shape::Default
+            };
+            device.set_shape(self.pointer_serial, shape);
+        }
+    }
+
+    /// Update the mouse-hover row from a design-space position (`None` = pointer
+    /// left the surface). A hoverable row is a selectable, openable result that
+    /// isn't the calculator card. Refreshes only when the hovered row changes.
+    pub(super) fn update_hovered_row(&mut self, pos: Option<(f32, f32)>) {
+        let new_hover = pos.and_then(|(dx, dy)| {
+            if self.mode_merging
+                || self.scrollbar_drag.is_some()
+                || self.over_scrollbar(dx, dy)
+                || dy < BAR_H
+            {
+                return None;
+            }
+            let idx = row_at(dy - RESULTS_TOP + self.scroll_px, self.browse_separator())?;
+            match self.launcher.results.get(idx) {
+                // Any selectable result except the calculator card (copy button).
+                Some(r) if r.is_selectable() && r.source != ResultSource::Calculator => Some(idx),
+                _ => None,
+            }
+        });
+        if new_hover != self.hovered_row {
+            self.hovered_row = new_hover;
+            self.refresh();
+        }
+    }
+
+    fn panel_position(&self, x: f64, y: f64) -> (f32, f32) {
+        if let Some(ui) = self.ui.as_ref()
+            && let Some(r) = ui.renderer.as_ref()
+            && ui.background_effect.is_some()
+        {
+            return r.panel_position(x, y, ui.destination);
+        }
+        (x as f32 * UI_SCALE, y as f32 * UI_SCALE)
+    }
+}
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _seat: wl_seat::WlSeat,
+    ) {
+    }
+
+    fn new_capability(
+        &mut self,
+        _connection: &Connection,
+        queue_handle: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            let pointer = self
+                .seat_state
+                .get_pointer(queue_handle, &seat)
+                .expect("failed to obtain Wayland pointer");
+            // Cursor-shape device for this pointer (if the protocol exists).
+            self.cursor_shape_device = self
+                .cursor_shape_manager
+                .as_ref()
+                .map(|mgr| mgr.get_pointer(&pointer, queue_handle, ()));
+            self.pointer = Some(pointer);
+        }
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            let keyboard = self
+                .seat_state
+                .get_keyboard(queue_handle, &seat, None)
+                .expect("failed to obtain Wayland keyboard");
+            self.keyboard = Some(keyboard);
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
+        }
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
+        }
+    }
+
+    fn remove_seat(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _seat: wl_seat::WlSeat,
+    ) {
+    }
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _pointer: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        let Some(wl_surface) = self
+            .ui
+            .as_ref()
+            .map(|ui| ui.layer_surface.wl_surface().clone())
+        else {
+            return;
+        };
+        let mut scroll_delta: i32 = 0;
+
+        for event in events {
+            if event.surface != wl_surface {
+                continue;
+            }
+
+            if self.tab_input_locked {
+                // Preserve protocol bookkeeping but discard interaction events.
+                match &event.kind {
+                    PointerEventKind::Enter { serial } => {
+                        self.pointer_serial = *serial;
+                        self.cursor_is_pointer = false;
+                    }
+                    PointerEventKind::Leave { .. } => {
+                        self.cursor_is_pointer = false;
+                        self.scrollbar_drag = None;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            match &event.kind {
+                PointerEventKind::Axis { vertical, .. } => {
+                    if self.scrollbar_drag.is_some() {
+                        continue;
+                    }
+                    // value120 is the modern high-res field (deprecated `discrete`
+                    // is 0 on niri); fall back to the pixel amount.
+                    let step = if vertical.value120 != 0 {
+                        vertical.value120.signum()
+                    } else if vertical.discrete != 0 {
+                        vertical.discrete.signum()
+                    } else if vertical.absolute > 0.5 {
+                        1
+                    } else if vertical.absolute < -0.5 {
+                        -1
+                    } else {
+                        0
+                    };
+                    scroll_delta += step * 3; // rows per notch
+                }
+                // Pointer entered the surface: remember the serial (needed to set
+                // the cursor shape) and pick the right cursor for where it is.
+                PointerEventKind::Enter { serial } => {
+                    self.pointer_serial = *serial;
+                    let (dx, dy) = self.panel_position(event.position.0, event.position.1);
+                    self.cursor_is_pointer = !self.point_is_clickable(dx, dy);
+                    self.update_cursor(dx, dy);
+                }
+                // Left click: coords are on-screen logical → design space ×UI_SCALE.
+                PointerEventKind::Press { button, serial, .. } if *button == 0x110 => {
+                    self.pointer_serial = *serial;
+                    let (dx, dy) = self.panel_position(event.position.0, event.position.1);
+                    if self.begin_scrollbar_drag(dx, dy) {
+                        scroll_delta = 0;
+                        self.update_cursor(dx, dy);
+                        continue;
+                    }
+                    self.handle_click(dx, dy);
+                    return;
+                }
+                PointerEventKind::Release { button, .. } if *button == 0x110 => {
+                    if self.scrollbar_drag.take().is_some() {
+                        self.report_scroll("drag-release");
+                        let (dx, dy) = self.panel_position(event.position.0, event.position.1);
+                        self.update_cursor(dx, dy);
+                        self.update_hovered_row(Some((dx, dy)));
+                    }
+                }
+                // Track the pointer for the copy-button hover + cursor + row hover.
+                PointerEventKind::Motion { .. } => {
+                    let (dx, dy) = self.panel_position(event.position.0, event.position.1);
+                    if self.scrollbar_drag.is_some() {
+                        self.drag_scrollbar(dy);
+                        self.update_scrollbar_hover(Some((dx, dy)));
+                        continue;
+                    }
+                    self.update_copy_hover(Some((dx, dy)));
+                    self.update_cursor(dx, dy);
+                    self.update_hovered_row(Some((dx, dy)));
+                }
+                PointerEventKind::Leave { .. } => {
+                    self.scrollbar_drag = None;
+                    self.update_scrollbar_hover(None);
+                    self.update_mode_hover(None);
+                    self.update_copy_hover(None);
+                    self.cursor_is_pointer = false;
+                    self.update_hovered_row(None);
+                }
+                _ => {}
+            }
+        }
+
+        if scroll_delta != 0
+            && !self.mode_merging
+            && self.scrollbar_drag.is_none()
+            && self.max_scroll_px() > 0.0
+        {
+            // Nudge the target; tick_scroll eases scroll_px toward it.
+            let max = self.max_scroll_px();
+            self.scroll_target = (self.scroll_target + scroll_delta as f32 * ROW_H).clamp(0.0, max);
+            self.scroll_end_pinned = max > 0.0 && self.scroll_target >= max;
+            if self.scroll_end_pinned {
+                self.report_scroll("wheel-end-target");
+            }
+        }
+    }
+}
+
+impl KeyboardHandler for App {
+    fn enter(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _surface: &wl_surface::WlSurface,
+        _serial: u32,
+        _raw: &[u32],
+        _keysyms: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _surface: &wl_surface::WlSurface,
+        _serial: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        event: KeyEvent,
+    ) {
+        if self.tab_input_locked || self.close_anim.is_some() {
+            return;
+        }
+        self.handle_key(&event);
+        // Arm manual key-repeat for arrows and backspace.
+        if matches!(
+            event.keysym,
+            Keysym::Up
+                | Keysym::Down
+                | Keysym::Left
+                | Keysym::Right
+                | Keysym::BackSpace
+                | Keysym::Delete
+        ) {
+            self.held_key = Some(event.keysym);
+            let now = Instant::now();
+            self.nav_press = now;
+            self.nav_last = now;
+        }
+    }
+
+    fn repeat_key(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        event: KeyEvent,
+    ) {
+        // A held Tab must not start another transition when the lock clears.
+        if matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab) {
+            return;
+        }
+        self.handle_key(&event);
+    }
+
+    fn release_key(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        event: KeyEvent,
+    ) {
+        if self.held_key == Some(event.keysym) {
+            self.held_key = None;
+        }
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _connection: &Connection,
+        _queue_handle: &QueueHandle<Self>,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        _serial: u32,
+        _modifiers: Modifiers,
+        _raw_modifiers: RawModifiers,
+        _layout: u32,
+    ) {
+    }
+}
