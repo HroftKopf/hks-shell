@@ -160,7 +160,11 @@ impl SearchResult {
 #[derive(Clone)]
 pub enum Action {
     /// Spawn a program detached from the shell.
-    Launch { program: String, args: Vec<String> },
+    Launch {
+        program: String,
+        args: Vec<String>,
+        terminal: bool,
+    },
     /// Open a file with its default handler (`xdg-open`).
     Open { path: PathBuf },
     /// Copy text to the Wayland clipboard (`wl-copy`).
@@ -170,38 +174,19 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn run(&self) {
+    pub fn run(&self) -> std::io::Result<()> {
         match self {
-            Action::Launch { program, args } => {
-                // Detached: the launched app outlives the launcher process. Its
-                // std streams are redirected to /dev/null (a GUI app has no use
-                // for our terminal), and the child is handed to the reaper so it
-                // never lingers as a zombie in the long-lived daemon.
-                match std::process::Command::new(program)
-                    .args(args)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                {
-                    Ok(child) => crate::reap::reap(child),
-                    Err(err) => eprintln!("failed to launch {program}: {err}"),
-                }
+            Action::Launch {
+                program,
+                args,
+                terminal,
+            } => crate::launch::application(program, args, *terminal),
+            Action::Open { path } => crate::launch::open(path),
+            Action::Copy { text } => {
+                crate::clipboard::set(text);
+                Ok(())
             }
-            Action::Open { path } => {
-                match std::process::Command::new("xdg-open")
-                    .arg(path)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                {
-                    Ok(child) => crate::reap::reap(child),
-                    Err(err) => eprintln!("failed to open {}: {err}", path.display()),
-                }
-            }
-            Action::Copy { text } => crate::clipboard::set(text),
-            Action::None => {}
+            Action::None => Ok(()),
         }
     }
 }
@@ -266,10 +251,9 @@ impl Search {
         self.providers.iter().flat_map(|p| p.icon_names()).collect()
     }
 
-    /// Everything available in `mode` (the `/all` command), name-sorted and
-    /// capped so a huge scope (e.g. every file) stays cheap to render. Clipboard
-    /// history is owned by `App`, so it's passed in for the All scope.
-    pub fn all(&self, mode: Mode, clipboard: &[clipboard::Clip]) -> Vec<SearchResult> {
+    /// Resolve recent desktop IDs against the complete catalogue before
+    /// limiting the number of visible rows.
+    fn catalogue(&self, mode: Mode, clipboard: &[clipboard::Clip]) -> Vec<SearchResult> {
         let mut results: Vec<SearchResult> = self
             .providers
             .iter()
@@ -280,7 +264,6 @@ impl Search {
             results.extend(clipboard::matches(clipboard, "", 20));
         }
         results.sort_by_cached_key(|a| a.title.to_lowercase());
-        results.truncate(150);
         results
     }
 
@@ -347,15 +330,20 @@ impl Search {
         mode: Mode,
         clipboard: &[clipboard::Clip],
     ) -> (Vec<SearchResult>, Vec<SearchResult>) {
+        let full = match mode {
+            // No provider serves Clipboard; browse straight from the snapshot.
+            Mode::Clipboard => clipboard::matches(clipboard, "", 200),
+            _ => self.catalogue(mode, clipboard),
+        };
         // Recent section (selectable rows only — drop any "No recent…" filler).
         let recent: Vec<SearchResult> = match mode {
-            Mode::Apps => recent::recent_apps_capped(6),
+            Mode::Apps => recent::recent_apps_capped(&full, 6),
             Mode::Files => recent::recent_files_capped(8),
             Mode::Clipboard => clipboard::matches(clipboard, "", 5),
             Mode::All => {
                 // Keep the recent block compact so the separator and the "all"
                 // section are visible without scrolling past a wall of recents.
-                let mut r = recent::recent_apps_capped(3);
+                let mut r = recent::recent_apps_capped(&full, 3);
                 r.extend(recent::recent_files_capped(2));
                 r.extend(clipboard::matches(clipboard, "", 1));
                 r
@@ -376,13 +364,9 @@ impl Search {
             })
             .collect();
 
-        let full = match mode {
-            // No provider serves Clipboard; browse straight from the snapshot.
-            Mode::Clipboard => clipboard::matches(clipboard, "", 200),
-            _ => self.all(mode, clipboard),
-        };
         let rest: Vec<SearchResult> = full
             .into_iter()
+            .take(150)
             .filter(|r| r.is_selectable())
             .filter(|r| match (&r.id, &r.action) {
                 (Some(id), _) => !have_ids.contains(id.as_str()),

@@ -9,6 +9,9 @@
   your hardware separately.
 - `xdg-open` (usually provided by xdg-utils) for opening files with their
   default application.
+- A terminal emulator for applications marked `Terminal=true`. The user
+  systemd manager and `systemd-run` are optional. See
+  [application launching](README.md#application-launching).
 - Clipboard history requires compatible Wayland clipboard/data-control support.
 
 On Arch Linux:

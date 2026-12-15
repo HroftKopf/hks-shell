@@ -1,7 +1,7 @@
 //! Installed-application provider: indexes `.desktop` files once at startup and
 //! fuzzy-matches the query against application names.
 
-use std::path::Path;
+use crate::launch::executable_exists;
 
 use freedesktop_desktop_entry::{DesktopEntry, Iter, default_paths, get_languages_from_env};
 use fuzzy_matcher::FuzzyMatcher;
@@ -15,8 +15,7 @@ struct AppEntry {
     name: String,
     subtitle: Option<String>,
     icon: Option<String>,
-    program: String,
-    args: Vec<String>,
+    action: Action,
 }
 
 pub struct DesktopAppProvider {
@@ -38,28 +37,9 @@ impl DesktopAppProvider {
             if !should_list(&entry, &desktops) {
                 continue;
             }
-            let Some(name) = entry.name(&locales) else {
-                continue;
-            };
-            let Some((program, args)) = parse_program_args(&entry) else {
-                continue; // missing/blank/invalid Exec
-            };
-
-            let subtitle = entry
-                .comment(&locales)
-                .or_else(|| entry.generic_name(&locales))
-                .map(|c| c.into_owned())
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| Some(format!("Application · {}", program)));
-
-            apps.push(AppEntry {
-                id: app_id(&entry),
-                name: name.into_owned(),
-                subtitle,
-                icon: entry.icon().map(str::to_string),
-                program,
-                args,
-            });
+            if let Some(app) = AppEntry::from_desktop(&entry, &locales) {
+                apps.push(app);
+            }
         }
 
         Self {
@@ -69,9 +49,31 @@ impl DesktopAppProvider {
     }
 }
 
-/// The current desktop environments from `$XDG_CURRENT_DESKTOP` (a colon-
-/// separated list, e.g. `GNOME` or `niri`), used to evaluate `OnlyShowIn` /
-/// `NotShowIn`. Empty when the variable is unset.
+impl AppEntry {
+    fn from_desktop(entry: &DesktopEntry, locales: &[String]) -> Option<Self> {
+        let name = entry.name(locales)?.into_owned();
+        let (program, args) = parse_program_args(entry, &name)?;
+        let subtitle = entry
+            .comment(locales)
+            .or_else(|| entry.generic_name(locales))
+            .map(|c| c.into_owned())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| Some(format!("Application · {program}")));
+
+        Some(Self {
+            id: app_id(entry),
+            name,
+            subtitle,
+            icon: entry.icon().map(str::to_string),
+            action: Action::Launch {
+                program,
+                args,
+                terminal: entry.terminal(),
+            },
+        })
+    }
+}
+
 /// Stable identity for usage ranking / browse dedup: the desktop-entry id
 /// (e.g. `app:org.mozilla.firefox`), NOT the executable. Two entries that launch
 /// the same binary — Firefox vs Firefox Private Browsing, or two profiles —
@@ -87,17 +89,6 @@ fn current_desktops() -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
-}
-
-/// Whether an executable named by `TryExec` can be found: an absolute/relative
-/// path must exist as a file, a bare name must resolve on `$PATH`.
-fn executable_exists(name: &str) -> bool {
-    if name.contains('/') {
-        return Path::new(name).is_file();
-    }
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
-        .unwrap_or(false)
 }
 
 /// Whether an application entry should be listed, per the desktop-entry spec's
@@ -120,28 +111,54 @@ fn should_list(entry: &DesktopEntry, current_desktops: &[String]) -> bool {
         return false; // explicitly excluded from the current desktop
     }
     if let Some(try_exec) = entry.try_exec()
-        && !executable_exists(try_exec)
+        && !executable_exists(try_exec.as_ref())
     {
         return false; // probe binary not installed
     }
     true
 }
 
-/// Split an entry's `Exec` into `(program, args)` using the desktop-entry
-/// crate's spec-aware parser rather than a naive whitespace split: it honours a
-/// quoted Exec string and the standard field codes (`%f %F %u %U %i %c %k`,
-/// plus deprecated ones) instead of the old `split_whitespace().filter(!%)`,
-/// which dropped every token merely starting with `%`. Launched without URIs,
-/// so file/URL placeholders expand to nothing. Returns `None` when `Exec` is
-/// missing, empty, or malformed (e.g. an unmatched quote).
-///
-/// (Per-argument quoting and `%%` escaping are a known TODO in the library, so
-/// an argument containing spaces can still be split — but this is strictly more
-/// correct than the hand-rolled version and defers the spec to the crate.)
-fn parse_program_args(entry: &DesktopEntry) -> Option<(String, Vec<String>)> {
-    let mut argv = entry.parse_exec().ok()?.into_iter();
-    let program = argv.next()?;
-    Some((program, argv.collect()))
+/// DesktopEntry has already decoded string escapes. Split quoted arguments
+/// before expanding field codes, so a name or path with spaces stays one
+/// argument. shlex only tokenizes, it never evaluates a shell command.
+fn parse_program_args(entry: &DesktopEntry, name: &str) -> Option<(String, Vec<String>)> {
+    let mut words = shlex::split(entry.exec()?)?.into_iter();
+    let program = words.next()?.replace("%%", "%");
+    if program.is_empty() || program.contains('=') {
+        return None;
+    }
+    let mut args = Vec::new();
+    for word in words {
+        match word.as_str() {
+            // No files or URIs are supplied when activating a search result.
+            "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
+            "%i" => {
+                if let Some(icon) = entry.icon() {
+                    args.extend(["--icon".to_string(), icon.to_string()]);
+                }
+            }
+            _ if !word.contains('%') => args.push(word),
+            _ => {
+                let mut expanded = String::new();
+                let mut chars = word.chars();
+                while let Some(c) = chars.next() {
+                    if c != '%' {
+                        expanded.push(c);
+                        continue;
+                    }
+                    match chars.next()? {
+                        '%' => expanded.push('%'),
+                        'c' => expanded.push_str(name),
+                        'k' => expanded.push_str(&entry.path.to_string_lossy()),
+                        'f' | 'u' | 'd' | 'n' | 'v' | 'm' => {}
+                        _ => return None,
+                    }
+                }
+                args.push(expanded);
+            }
+        }
+    }
+    Some((program, args))
 }
 
 impl DesktopAppProvider {
@@ -154,10 +171,7 @@ impl DesktopAppProvider {
             subtitle: app.subtitle.clone(),
             icon: app.icon.clone(),
             score,
-            action: Action::Launch {
-                program: app.program.clone(),
-                args: app.args.clone(),
-            },
+            action: app.action.clone(),
         }
     }
 }
@@ -197,7 +211,7 @@ impl SearchProvider for DesktopAppProvider {
 
 #[cfg(test)]
 mod tests {
-    use super::{app_id, executable_exists, parse_program_args, should_list};
+    use super::*;
     use freedesktop_desktop_entry::DesktopEntry;
 
     #[test]
@@ -272,30 +286,86 @@ mod tests {
     }
 
     #[test]
-    fn executable_exists_resolves_absolute_path() {
+    fn try_exec_requires_execute_permission() {
+        use std::os::unix::fs::PermissionsExt;
         let f = std::env::temp_dir().join(format!("hks-exec-{}", std::process::id()));
         std::fs::write(&f, b"x").unwrap();
-        assert!(executable_exists(f.to_str().unwrap()));
-        assert!(!executable_exists("/no/such/hks-binary-zzz"));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!executable_exists(f.as_os_str()));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(executable_exists(f.as_os_str()));
         let _ = std::fs::remove_file(&f);
     }
 
     #[test]
+    fn terminal_is_opt_in_and_keeps_quoted_arguments() {
+        for (key, expected) in [
+            ("Terminal=true", true),
+            ("Terminal=false", false),
+            ("", false),
+        ] {
+            let item = entry_with(&[
+                "Type=Application",
+                "Name=Two Words",
+                "Icon=my-icon",
+                key,
+                r#"Exec="/path with space/tool" "a b" "" %i %c %k 100%% %F"#,
+            ]);
+            let app = AppEntry::from_desktop(&item, &[]).unwrap();
+            let Action::Launch {
+                program,
+                args,
+                terminal,
+            } = app.action
+            else {
+                panic!()
+            };
+            assert_eq!(terminal, expected);
+            assert_eq!(program, "/path with space/tool");
+            assert_eq!(
+                args,
+                [
+                    "a b",
+                    "",
+                    "--icon",
+                    "my-icon",
+                    "Two Words",
+                    "/apps/org.test.App.desktop",
+                    "100%"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_exec_is_ignored() {
+        for line in [
+            r#"app "unterminated"#,
+            "app %Z",
+            "BAD=value app",
+            r#""" --something"#,
+        ] {
+            assert!(parse_program_args(&entry(line), "Test").is_none());
+        }
+    }
+
+    #[test]
     fn drops_url_field_code() {
-        let (program, args) = parse_program_args(&entry("firefox %U")).unwrap();
+        let (program, args) = parse_program_args(&entry("firefox %U"), "Test").unwrap();
         assert_eq!(program, "firefox");
         assert!(args.is_empty(), "file/URL placeholders expand to nothing");
     }
 
     #[test]
     fn keeps_real_flags_and_drops_file_list() {
-        let (program, args) = parse_program_args(&entry("nautilus --new-window %F")).unwrap();
+        let (program, args) =
+            parse_program_args(&entry("nautilus --new-window %F"), "Test").unwrap();
         assert_eq!(program, "nautilus");
         assert_eq!(args, vec!["--new-window".to_string()]);
     }
 
     #[test]
     fn empty_exec_yields_none() {
-        assert!(parse_program_args(&entry("")).is_none());
+        assert!(parse_program_args(&entry(""), "Test").is_none());
     }
 }

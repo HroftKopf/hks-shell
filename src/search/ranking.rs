@@ -115,6 +115,7 @@ mod tests {
             score,
             action: Action::Launch {
                 program: title.to_string(),
+                terminal: false,
                 args: vec![],
             },
         }

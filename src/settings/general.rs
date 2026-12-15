@@ -22,15 +22,8 @@ impl Settings {
             self.status = Some("No configuration file yet; built-in defaults are active.".into());
             return;
         }
-        match std::process::Command::new("xdg-open")
-            .arg(&path)
-            .stdin(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                crate::reap::reap(child);
-                self.status = Some("Opened the configuration file.".into());
-            }
+        match crate::launch::open(&path) {
+            Ok(()) => self.status = Some("Opened the configuration file.".into()),
             Err(err) => self.status = Some(format!("Could not open configuration: {err}")),
         }
     }

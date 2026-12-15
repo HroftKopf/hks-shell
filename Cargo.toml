@@ -24,8 +24,9 @@ pollster = "1.0.1"
 quick-xml = "0.39"
 raw-window-handle = "0.6.2"
 resvg = "0.47.0"
-rustix = { version = "1.1.4", features = ["event"] }
+rustix = { version = "1.1.4", features = ["event", "fs", "process"] }
 serde = { version = "1.0", features = ["derive"] }
+shlex = "2.0.1"
 toml = "0.8"
 toml_edit = { version = "0.22.27", default-features = false, features = ["parse", "display"] }
 smithay-client-toolkit = { version = "0.20.0", default-features = false, features = ["xkbcommon"] }

@@ -9,6 +9,7 @@ mod displays;
 mod frame;
 mod geometry;
 mod ipc;
+mod launch;
 #[cfg(all(feature = "lab", not(feature = "launcher-only"), hks_liquid_rust_lab))]
 mod liquid_lab;
 #[cfg(not(feature = "launcher-only"))]
@@ -67,6 +68,13 @@ fn run_component(component: &str) {
 }
 
 fn main() {
+    if let Some(result) = launch::run_helper() {
+        if let Err(error) = result {
+            eprintln!("hks-shell: launch failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().any(|arg| arg == "--edition") {
         println!(
             "{}",

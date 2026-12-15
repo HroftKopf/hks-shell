@@ -112,6 +112,24 @@ Close it using the compositor's usual close-window shortcut.
 You can also select a search mode or result with the mouse. Input is temporarily
 locked during Tab-driven transitions.
 
+### Application launching
+
+Both editions start apps and file handlers in a new session. When available,
+`systemd-run --user --scope` also puts each launch in a separate cgroup so
+stopping the shell service leaves the app running. If the user manager is
+unavailable or setup takes over two seconds, the launcher starts the command
+directly. That fallback survives a normal daemon exit but shares its cgroup.
+
+For `.desktop` entries with `Terminal=true`, the daemon checks `$TERMINAL`
+(an executable name or path without arguments), then `xdg-terminal-exec`,
+then installed emulators such as Kitty, foot and Alacritty. For example, set
+`TERMINAL=kitty` in the daemon's environment to prefer Kitty. If no terminal
+is found, the launcher stays open and prints a diagnostic.
+
+Recent apps are stored by desktop ID and resolved against the installed
+catalogue built at startup. Older history entries appear only when their command
+and title still match an installed application.
+
 ## Configuration
 
 Edit `~/.config/hks-shell/config.toml` (or

@@ -2,7 +2,7 @@
 
 use super::{App, UI_SCALE};
 use crate::renderer::{BAR_H, RESULTS_TOP, ROW_H, row_at};
-use crate::search::{Action, ResultSource};
+use crate::search::{Action, ResultSource, SearchResult};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers,
 };
@@ -34,11 +34,7 @@ impl App {
                     if !result.is_selectable() {
                         return;
                     }
-                    // Launch first, then bookkeep: recording (usage + recent)
-                    // must never sit between the keypress and the app starting.
-                    result.action.run();
-                    self.record_activation(&result);
-                    self.hide();
+                    self.activate_result(&result);
                 }
             }
             Keysym::Up => self.move_selection(-1),
@@ -208,9 +204,17 @@ impl App {
             return;
         }
         self.launcher.selected = idx;
-        // Launch first, then bookkeep (see the keyboard path).
-        result.action.run();
-        self.record_activation(&result);
+        self.activate_result(&result);
+    }
+
+    /// Keep a failed request (e.g. no terminal installed) out of history.
+    /// Submit the launch before doing any usage bookkeeping.
+    fn activate_result(&mut self, result: &SearchResult) {
+        if let Err(error) = result.action.run() {
+            eprintln!("hks-shell: could not activate {}: {error}", result.title);
+            return;
+        }
+        self.record_activation(result);
         self.hide();
     }
 

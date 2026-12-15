@@ -17,83 +17,64 @@ use super::{Action, ResultSource, SearchResult};
 
 const MAX_RECENT: usize = 20;
 
-/// Record an activated result into the recent-apps history. Files are tracked
-/// by the system list, so only `Launch` actions are recorded here.
+/// Store only desktop IDs. Reopening an item always uses the current Exec,
+/// Terminal and icon from the catalogue, never a command copied from disk.
 pub fn record(result: &SearchResult) {
-    // Built-in actions are resolved afresh by their provider, not stored as
-    // executable paths that could point at an obsolete checkout after install.
-    #[cfg(not(feature = "launcher-only"))]
-    if result.source == ResultSource::Settings {
+    if result.source != ResultSource::App {
         return;
     }
-    let Action::Launch { program, args } = &result.action else {
+    let (Some(id), Some(path)) = (&result.id, apps_history_path()) else {
         return;
     };
-    let Some(path) = apps_history_path() else {
+    if id.contains(['\n', '\r', '\t']) {
         return;
-    };
-    // Tab-separated: program, title, icon, subtitle, then args.
-    let mut fields = vec![
-        program.clone(),
-        result.title.clone(),
-        result.icon.clone().unwrap_or_default(),
-        result.subtitle.clone().unwrap_or_default(),
-    ];
-    fields.extend(args.iter().cloned());
-    let line = fields.join("\t");
-
-    // Move-to-front, dedup by program, cap.
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .map(|t| t.lines().map(str::to_string).collect())
-        .unwrap_or_default();
-    lines.retain(|l| l.split('\t').next() != Some(program.as_str()));
-    lines.insert(0, line);
-    lines.truncate(MAX_RECENT);
-
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let lines = std::iter::once(id.as_str())
+        .chain(text.lines().filter(|line| !matches_app(line, result)))
+        .take(MAX_RECENT)
+        .collect::<Vec<_>>();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(&path, lines.join("\n"));
 }
 
-/// Recently launched apps, most recent first.
-pub fn recent_apps_capped(n: usize) -> Vec<SearchResult> {
-    if n == 0 {
-        return Vec::new();
+fn matches_app(line: &str, row: &SearchResult) -> bool {
+    if row.source != ResultSource::App {
+        return false;
     }
+    if !line.contains('\t') {
+        return row.id.as_deref() == Some(line);
+    }
+    // Older versions saved tab-separated program, title, icon, subtitle, args.
+    // Match the installed entry, including its arguments for profile variants.
+    let mut fields = line.split('\t');
+    matches!(&row.action, Action::Launch { program, args, .. }
+        if fields.next() == Some(program.as_str())
+        && fields.next() == Some(row.title.as_str())
+        && fields.skip(2).eq(args.iter().map(String::as_str)))
+}
+
+pub fn recent_apps_capped(catalogue: &[SearchResult], n: usize) -> Vec<SearchResult> {
     let Some(path) = apps_history_path() else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
+    resolve_recent(&text, catalogue, n)
+}
 
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let mut f = line.split('\t');
-        let (Some(program), Some(title)) = (f.next(), f.next()) else {
-            continue;
-        };
-        let icon = f.next().unwrap_or("");
-        let subtitle = f.next().unwrap_or("");
-        let args: Vec<String> = f.map(str::to_string).collect();
-        out.push(SearchResult {
-            id: Some(format!("app:{program}")),
-            source: ResultSource::App,
-            title: title.to_string(),
-            subtitle: (!subtitle.is_empty()).then(|| subtitle.to_string()),
-            icon: (!icon.is_empty()).then(|| icon.to_string()),
-            score: 0,
-            action: Action::Launch {
-                program: program.to_string(),
-                args,
-            },
-        });
-        if out.len() >= n {
-            break;
-        }
-    }
-    out
+fn resolve_recent(text: &str, catalogue: &[SearchResult], n: usize) -> Vec<SearchResult> {
+    let mut seen = HashSet::new();
+    text.lines()
+        .take(MAX_RECENT)
+        .filter_map(|line| catalogue.iter().find(|row| matches_app(line, row)))
+        .filter(|row| seen.insert(row.id.as_deref()))
+        .take(n)
+        .cloned()
+        .collect()
 }
 
 /// Recently opened files from `recently-used.xbel`, most recent first, skipping
@@ -218,6 +199,35 @@ fn file_uri_to_path(href: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_ids_and_legacy_profiles_resolve_current_terminal_setting() {
+        let app = |id: &str, profile: &str, terminal| SearchResult {
+            id: Some(format!("app:{id}")),
+            source: ResultSource::App,
+            title: "Editor".into(),
+            icon: None,
+            subtitle: None,
+            score: 0,
+            action: Action::Launch {
+                program: "editor".into(),
+                args: vec![profile.into()],
+                terminal,
+            },
+        };
+        let catalogue = [app("gui", "--gui", false), app("tui", "--tui", true)];
+        let history = "app:uninstalled\neditor\tEditor\t\t\t--tui\napp:tui\napp:gui";
+        let rows = resolve_recent(history, &catalogue, 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id.as_deref(), Some("app:tui"));
+        assert!(matches!(
+            rows[0].action,
+            Action::Launch { terminal: true, .. }
+        ));
+        assert_eq!(rows[1].id.as_deref(), Some("app:gui"));
+        assert_eq!(resolve_recent(history, &catalogue, 1).len(), 1);
+        assert!(resolve_recent("editor\tEditor\t\t\t--injected", &catalogue, 1).is_empty());
+    }
 
     #[test]
     fn parses_hrefs_timestamps_and_order_source() {

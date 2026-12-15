@@ -28,6 +28,7 @@ impl SettingsProvider {
             score,
             action: Action::Launch {
                 program: self.program.clone()?,
+                terminal: false,
                 args: vec!["--settings".into()],
             },
         })
@@ -96,7 +97,7 @@ mod tests {
                 assert!(!external.uses_own_icon_tile());
                 assert_eq!(results[0].icon.as_deref(), Some("filetype:settings-app"));
                 assert!(
-                    matches!(&results[0].action,Action::Launch{program,args} if program=="/preview/hks-shell" && args.len()==1 && args[0]=="--settings")
+                    matches!(&results[0].action,Action::Launch {program, args, terminal: false} if program=="/preview/hks-shell" && args.len()==1 && args[0]=="--settings")
                 );
             }
         }
