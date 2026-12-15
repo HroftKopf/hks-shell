@@ -78,7 +78,7 @@ impl App {
         let mut renderer = match renderer {
             Ok(renderer) => renderer,
             Err(error) => {
-                eprintln!("hks-shell: GPU prewarm unavailable: {error}");
+                crate::diagnostics::gpu_failure("gpu_prewarm_unavailable", &error);
                 return;
             }
         };
@@ -131,7 +131,7 @@ impl App {
                 }
             }
             None => {
-                eprintln!("[2.2.2a] renderer created at render_scale = {render_scale}");
+                log::debug!("event=renderer_create render_scale={render_scale}");
                 Renderer::new(display_ptr, surface_ptr, config, icon_cache)
             }
         };
@@ -141,7 +141,7 @@ impl App {
                 ui.renderer = Some(renderer);
             }
             Err(error) => {
-                eprintln!("hks-shell: cannot open launcher: {error}");
+                crate::diagnostics::gpu_failure("launcher_gpu_unavailable", &error);
                 self.hide_now();
             }
         }

@@ -712,7 +712,7 @@ fn gpu_startup_error(error: impl std::fmt::Display) -> ! {
 }
 
 pub fn run_settings() {
-    eprintln!("hks-shell: settings glass revision continuous-scroll-v3");
+    log::debug!("event=settings_open");
     run_window(WindowSpec::settings(), None);
 }
 fn notification_anchor(p: &str) -> Anchor {

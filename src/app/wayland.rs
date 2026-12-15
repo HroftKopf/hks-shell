@@ -126,13 +126,12 @@ impl LayerShellHandler for App {
             return;
         }
         let _configure = crate::perf::span(crate::perf::Stage::Configure);
-        // Diagnostic (2.2.1): log the ordering of the first configure vs the
-        // first preferred_scale, so we know whether the scale is known by the
-        // time the renderer is created — without relying on it as an invariant.
+        // Track whether the compositor reported its preferred scale before
+        // the first configure; either ordering is valid.
         if !self.first_configure_seen {
             self.first_configure_seen = true;
-            eprintln!(
-                "[2.2.1] first configure; preferred_scale so far = {:?}",
+            log::debug!(
+                "event=first_configure preferred_scale={:?}",
                 self.preferred_scale
             );
         }
@@ -267,11 +266,9 @@ impl Dispatch<WpFractionalScaleV1, ()> for App {
             let render_scale = render_scale_from_preferred(scale);
             state.preferred_scale = Some(render_scale);
             state.dirty = true;
-            // Diagnostic (2.2.1): raw numerator, computed f32, and whether this
-            // arrived before or after the first configure of the current show.
-            eprintln!(
-                "[2.2.1] preferred_scale raw={scale} -> render_scale={render_scale:.4} \
-                 (before_first_configure={})",
+            log::debug!(
+                "event=preferred_scale raw={scale} render_scale={render_scale:.4} \
+                 before_first_configure={}",
                 !state.first_configure_seen
             );
         }
@@ -316,7 +313,7 @@ impl App {
         {
             self.output_width = w;
             self.output_height = h;
-            eprintln!("[2.1] output logical size = {w}x{h}");
+            log::debug!("event=output_size width={w} height={h}");
         }
     }
 }

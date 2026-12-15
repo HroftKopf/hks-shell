@@ -115,7 +115,7 @@ impl App {
             "hks-shell"
         };
         let padding = crate::geometry::SHADOW_PAD;
-        eprintln!("hks-shell: namespace={namespace}, shadow padding={padding}");
+        log::debug!("event=surface_create namespace={namespace} shadow_padding={padding}");
         let layer_surface = self.layer_shell.create_layer_surface(
             queue_handle,
             surface,
@@ -128,8 +128,7 @@ impl App {
             .viewporter
             .get_viewport(layer_surface.wl_surface(), queue_handle, ());
         // Ask the compositor to report this surface's fractional scale. The
-        // preferred_scale event drives `self.preferred_scale`; step 2.2.1 only
-        // logs it — the renderer is untouched here.
+        // preferred_scale event drives the native raster scale.
         self.first_configure_seen = false;
         self.preferred_scale = None;
         let fractional_scale = self

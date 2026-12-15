@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod clipboard;
 mod config;
+mod diagnostics;
 #[cfg(not(feature = "launcher-only"))]
 mod displays;
 mod frame;
@@ -68,6 +69,7 @@ fn run_component(component: &str) {
 }
 
 fn main() {
+    diagnostics::init();
     if let Some(result) = launch::run_helper() {
         if let Err(error) = result {
             eprintln!("hks-shell: launch failed: {error}");
@@ -127,7 +129,7 @@ fn main() {
         }
     };
 
-    eprintln!("hks-shell: appearance-sync-v3 (live config, atomic replacement tracking)");
+    log::debug!("event=daemon_start");
     let connection =
         Connection::connect_to_env().expect("failed to connect to the Wayland compositor");
 

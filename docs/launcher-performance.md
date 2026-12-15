@@ -207,10 +207,10 @@ cargo test --release --locked --bin hks-shell clipboard_history_latency -- --ign
 
 The benchmark builds 50 log entries of 256 KiB each. The 12.5 MiB of
 original text stays in history. Each result references that text, even if a
-later clipboard update changes the order of the list. ASCII case folding
-uses a reusable 8 KiB buffer for ordinary queries. Longer patterns expand
-the buffer to twice the pattern size. A cross-block match keeps its original
-byte position for ranking.
+later clipboard update changes the order of the list. Unicode lowercase matching
+uses reusable bounded scratch space for ordinary queries. Longer patterns expand
+the buffer to twice the pattern size. A cross-block match uses its lowercased
+byte position for ranking. The timing figures below predate Unicode matching.
 
 In six paired release runs, the median search time for a match at the end of
 each log fell from 3.71 to 0.69 ms. Searching for an absent term took 0.90
