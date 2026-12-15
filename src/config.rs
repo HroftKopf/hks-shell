@@ -13,11 +13,11 @@ use crate::renderer::{
     theme::{Palette, Theme},
 };
 
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod shell;
-#[cfg(feature = "launcher-only")]
+#[cfg(not(full_shell))]
 use serde::de::{IgnoredAny as Sound, IgnoredAny as Notifications};
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 pub(crate) use shell::*;
 
 // Fixed launcher geometry; old config keys remain accepted for compatibility.
@@ -207,16 +207,16 @@ impl Config {
             theme: section(&mut table, "theme"),
             launcher: section(&mut table, "launcher"),
             glass: section(&mut table, "glass"),
-            #[cfg(not(feature = "launcher-only"))]
+            #[cfg(full_shell)]
             sound: section(&mut table, "sound"),
-            #[cfg(not(feature = "launcher-only"))]
+            #[cfg(full_shell)]
             notifications: section(&mut table, "notifications"),
-            #[cfg(feature = "launcher-only")]
+            #[cfg(not(full_shell))]
             sound: Sound,
-            #[cfg(feature = "launcher-only")]
+            #[cfg(not(full_shell))]
             notifications: Notifications,
         };
-        #[cfg(feature = "launcher-only")]
+        #[cfg(not(full_shell))]
         {
             table.remove("sound");
             table.remove("notifications");
@@ -237,7 +237,7 @@ impl Config {
             .map(|v| v.clamp(20, 60) as f32 / 100.0)
             .unwrap_or(VERTICAL_ANCHOR)
     }
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     pub fn position_percent(&self) -> u32 {
         (self.vertical_anchor() * 100.0).round() as u32
     }
@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(cfg.theme, super::Theme::Dark);
         assert_eq!(cfg.launcher.position_percent, Some(54));
         assert_eq!(cfg.glass, super::Glass::default());
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         assert!(!cfg.notifications.history);
     }
 
@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(cfg.theme, super::Theme::Dark);
         assert_eq!(cfg.launcher, super::Launcher::default());
         assert_eq!(cfg.glass.opacity, 0.6);
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         {
             assert!(!cfg.notifications.sounds);
             assert!(!cfg.notifications.apps["browser"].banners);
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(cfg.theme, super::Theme::Dark);
         assert_eq!(cfg.launcher.position_percent, Some(54));
         assert_eq!(cfg.glass, super::Glass::default());
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         assert!(!cfg.notifications.apps["browser"].sounds);
     }
 
@@ -428,7 +428,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.theme, super::Theme::Dark);
         assert_eq!(config.vertical_anchor(), 0.55);
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         {
             assert!(config.sound.interface_sounds);
             assert!(!config.notifications.apps["browser"].sounds);

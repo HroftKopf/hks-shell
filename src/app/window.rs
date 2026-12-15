@@ -50,12 +50,12 @@ impl App {
             return;
         }
         let first_present_start = crate::perf::opening_started();
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         let config = self.reload_config_now();
-        #[cfg(feature = "launcher-only")]
+        #[cfg(not(full_shell))]
         self.reload_config_now();
         self.window_phase = WindowPhase::Opening;
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         if config.sound.interface_sounds && !crate::perf::scripted() {
             crate::audio::play(&config.sound);
         }

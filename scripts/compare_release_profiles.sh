@@ -10,7 +10,7 @@ for profile in release release-tuned
 do
     echo "=== $profile ==="
     start=$SECONDS
-    cargo build --locked --profile "$profile" --target-dir "$target_dir" --bin hks-shell --features launcher-only
+    cargo build --locked --profile "$profile" --target-dir "$target_dir" --bin hks-shell --no-default-features --features launcher-only
     printf 'Build wall seconds: %s\n' "$((SECONDS-start))"
     binary="$target_dir/$profile/hks-shell"
     printf 'Binary bytes: %s\n' "$(stat -c %s "$binary")"

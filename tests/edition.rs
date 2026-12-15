@@ -12,7 +12,7 @@ fn run_headless(flag: &str) -> Output {
 #[test]
 fn reports_edition_without_wayland() {
     let output = run_headless("--edition");
-    let expected = if cfg!(feature = "launcher-only") {
+    let expected = if cfg!(not(full_shell)) {
         "launcher\n"
     } else {
         "full\n"
@@ -21,7 +21,7 @@ fn reports_edition_without_wayland() {
     assert_eq!(output.stdout, expected.as_bytes());
 }
 
-#[cfg(feature = "launcher-only")]
+#[cfg(not(full_shell))]
 #[test]
 fn launcher_rejects_shell_entry_points_before_startup() {
     for flag in [
@@ -42,7 +42,7 @@ fn launcher_rejects_shell_entry_points_before_startup() {
     }
 }
 
-#[cfg(not(any(feature = "launcher-only", feature = "lab")))]
+#[cfg(all(full_shell, not(feature = "lab")))]
 #[test]
 fn full_rejects_lab_before_startup() {
     for flag in [

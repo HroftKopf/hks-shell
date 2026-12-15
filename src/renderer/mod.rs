@@ -21,20 +21,20 @@ mod icons;
 pub(crate) mod theme;
 use theme::Palette;
 mod composition;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 pub(crate) mod groups;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 pub(crate) mod hierarchy;
 mod layers;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 pub(crate) mod layout;
 pub(crate) mod mode_selector;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 pub(crate) mod panels;
 mod resources;
 pub(crate) mod scale;
 mod scene;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod scene_text;
 use resources::CurveCache;
 mod gpu_profile;

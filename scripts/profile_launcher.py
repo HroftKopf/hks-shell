@@ -25,7 +25,7 @@ def build(launcher_only):
     cmd = ["cargo", "build", "--release", "--locked", "--bin", "hks-shell",
            "--message-format=json-render-diagnostics"]
     if launcher_only:
-        cmd.extend(["--features", "launcher-only"])
+        cmd.extend(["--no-default-features", "--features", "launcher-only"])
     output = subprocess.check_output(cmd, cwd=ROOT, text=True)
     for line in output.splitlines():
         item = json.loads(line)

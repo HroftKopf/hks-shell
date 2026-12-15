@@ -65,6 +65,8 @@ bash install.sh --full
 | Display, wallpaper and sound integrations | No | Yes |
 | Installs or replaces Niri | No | No |
 
+The installer uses `--no-default-features --features launcher-only` to skip
+Full dependencies such as the JSON audio decoder. Cargo builds Full by default.
 The `launcher-only` Cargo feature excludes the settings window, settings search
 provider, audio, notifications, display and wallpaper integrations, and their
 dedicated rendering code and assets. Launcher still reads the shared config.

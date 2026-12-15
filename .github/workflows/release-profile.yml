@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - name: Install build and graphics dependencies
         run: |
-          sudo apt-get update
+          bash scripts/ci_ubuntu_update.sh
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1 sway mesa-vulkan-drivers fonts-dejavu-core
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - name: Compare release profiles on headless Wayland

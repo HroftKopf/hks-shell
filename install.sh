@@ -28,8 +28,8 @@ esac
 build_args=(--release --locked)
 build_cmd='cargo build --release --locked'
 if [[ $profile == launcher ]]; then
-    build_args+=(--features launcher-only)
-    build_cmd+=' --features launcher-only'
+    build_args+=(--no-default-features --features launcher-only)
+    build_cmd+=' --no-default-features --features launcher-only'
 fi
 printf 'Installing hks-shell edition: %s\n' "$profile"
 id=unknown

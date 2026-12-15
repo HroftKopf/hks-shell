@@ -195,7 +195,7 @@ impl IconCache {
         }
         let source = self.sources.get(base as usize)?;
         let data = match source {
-            #[cfg(not(feature = "launcher-only"))]
+            #[cfg(full_shell)]
             IconSource::Raster(img)
                 if self.ids.iter().any(|(name, id)| {
                     name.starts_with("wallpaper-photo:") && *id == Some(base)
@@ -220,7 +220,7 @@ impl IconCache {
                     * (*level as f32 / super::mode_selector::BLUR_LEVELS as f32);
                 image::imageops::blur(&padded, sigma.max(0.1)).into_raw()
             }
-            #[cfg(not(feature = "launcher-only"))]
+            #[cfg(full_shell)]
             IconSource::Svg(tree)
                 if self.ids.iter().any(|(name, id)| {
                     (name.starts_with("filetype:settings-")
@@ -312,7 +312,7 @@ impl IconCache {
 /// theme). Keyed by the suffix after `filetype:` (see `search::files`).
 pub(crate) const COPY_ICON: &str = "filetype:copy";
 
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod shell;
 
 const FILETYPE_ICONS: &[(&str, &[u8])] = &[
@@ -379,23 +379,23 @@ fn resolve_icon(name: &str) -> Option<IconSource> {
 
 /// During launcher prewarm, keep the smaller PNG for future scale changes.
 fn decode_icon(name: &str, backup: Option<&mut Vec<u8>>) -> Option<IconSource> {
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     let (name, phase, dark) = shell::parse_name(name)?;
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     if name.starts_with("wallpaper-photo:") || name.starts_with("mixer-app:") {
         return shell::custom_source(name, dark);
     }
     // Bundled file-type icon: "filetype:<key>".
     if let Some(key) = name.strip_prefix("filetype:") {
         let icons = FILETYPE_ICONS.iter();
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         let icons = icons.chain(shell::SETTINGS_ICONS);
         let bytes = icons
             .copied()
             .find_map(|(k, bytes)| (k == key).then_some(bytes))?;
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         let themed = shell::tint_svg(bytes, phase);
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         let bytes = themed.as_deref().map_or(bytes, str::as_bytes);
         let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
         return Some(IconSource::Svg(Box::new(tree)));

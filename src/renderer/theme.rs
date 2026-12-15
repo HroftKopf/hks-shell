@@ -1,11 +1,11 @@
 //! Built-in appearance presets. Geometry and animation do not belong here.
 //! Additional light/dark palettes can be added here.
 use super::GlassParams;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod shell;
 use glyphon::Color;
 use serde::Deserialize;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 pub(crate) use shell::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -80,7 +80,7 @@ impl Palette {
     }
 }
 impl Theme {
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     pub fn is_dark(self) -> bool {
         self == Self::Dark
     }

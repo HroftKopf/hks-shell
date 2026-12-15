@@ -15,9 +15,9 @@ mod tests {
     }
 }
 
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod shell;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 pub(crate) use shell::*;
 
 pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {

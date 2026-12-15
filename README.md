@@ -234,11 +234,11 @@ with PyGObject. The IPC tests need permission to create local Unix sockets.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo clippy --locked --all-targets --features launcher-only -- -D warnings
+cargo clippy --locked --all-targets --no-default-features --features launcher-only -- -D warnings
 cargo clippy --locked --all-targets --features lab -- -D warnings
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
-cargo test --locked --features launcher-only
+cargo test --locked --no-default-features --features launcher-only
 cargo test --locked --features lab
 cargo test --locked --all-features
 python3 -B -m unittest discover -s scripts -p 'test_*.py'

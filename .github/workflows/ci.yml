@@ -32,7 +32,7 @@ jobs:
           cargo fmt --all -- --check
       - name: Test bridges and launcher profiler
         run: |
-          sudo apt-get update
+          bash scripts/ci_ubuntu_update.sh
           sudo apt-get install -y --no-install-recommends python3-gi gir1.2-glib-2.0
           /usr/bin/python3 -B -m unittest discover -s scripts -p 'test_*.py'
 
@@ -47,14 +47,14 @@ jobs:
           - edition: full
             args: ""
           - edition: launcher-only
-            args: --features launcher-only
+            args: --no-default-features --features launcher-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Wayland and graphics dependencies
         run: |
-          sudo apt-get update
+          bash scripts/ci_ubuntu_update.sh
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1 \
             sway mesa-vulkan-drivers fonts-dejavu-core foot wtype wl-clipboard dbus-user-session

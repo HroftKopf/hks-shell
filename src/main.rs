@@ -1,32 +1,32 @@
 mod animation;
 mod app;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod audio;
 mod clipboard;
 mod config;
 mod diagnostics;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod displays;
 mod frame;
 mod geometry;
 mod ipc;
 mod launch;
-#[cfg(all(feature = "lab", not(feature = "launcher-only"), hks_liquid_rust_lab))]
+#[cfg(all(feature = "lab", full_shell, hks_liquid_rust_lab))]
 mod liquid_lab;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod notifications;
 mod perf;
 mod reap;
 mod renderer;
 mod search;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod settings;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod system_glass;
 mod update;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod wallpaper;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod window;
 
 use wayland_client::{Connection, globals::registry_queue_init};
@@ -47,13 +47,13 @@ fn gpu_prewarm_enabled() -> bool {
     gpu_persistence_enabled() && std::env::var("HKS_GPU_PREWARM").as_deref() != Ok("0")
 }
 
-#[cfg(feature = "launcher-only")]
+#[cfg(not(full_shell))]
 fn run_component(_: &str) {
     eprintln!("hks-shell: this component requires the Full Shell edition");
     std::process::exit(2);
 }
 
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 fn run_component(component: &str) {
     match component {
         "--settings" | "--notification-center" => window::run_settings(),
@@ -84,7 +84,7 @@ fn main() {
     if std::env::args().any(|arg| arg == "--edition") {
         println!(
             "{}",
-            if cfg!(feature = "launcher-only") {
+            if cfg!(not(full_shell)) {
                 "launcher"
             } else {
                 "full"
@@ -145,7 +145,7 @@ fn main() {
         .expect("initial Wayland roundtrip failed");
 
     // The launcher owns the lifetime of the notification D-Bus bridge.
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     let mut notification_bridge = if !perf::scripted() {
         notifications::start_bridge()
     } else {
@@ -242,11 +242,11 @@ fn main() {
                     .as_mut()
                     .and_then(update::Installation::replacement)
             {
-                #[cfg(not(feature = "launcher-only"))]
+                #[cfg(full_shell)]
                 notifications::stop_bridge(&mut notification_bridge);
                 if let Err(error) = update::resume(file, &server) {
                     log::error!("daemon handoff failed: {error}");
-                    #[cfg(not(feature = "launcher-only"))]
+                    #[cfg(full_shell)]
                     {
                         notification_bridge = notifications::start_bridge();
                     }
@@ -261,7 +261,7 @@ fn main() {
             app.flush_render(&queue_handle);
         }
     }
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     notifications::stop_bridge(&mut notification_bridge);
     crate::perf::report();
 }

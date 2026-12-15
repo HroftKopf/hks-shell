@@ -270,7 +270,7 @@ mod root_tests {
 /// Color format and dimensions are fixed for the lifetime of a target.
 pub(super) struct ColorTarget {
     // Only the shell copies from the texture. The launcher retains its view.
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
 }
@@ -299,7 +299,7 @@ impl ColorTarget {
         });
         let view = texture.create_view(&Default::default());
         Self {
-            #[cfg(not(feature = "launcher-only"))]
+            #[cfg(full_shell)]
             texture,
             view,
         }

@@ -34,7 +34,7 @@ fn kind_hint(source: ResultSource, icon: Option<&str>) -> String {
         ResultSource::App => "app".to_string(),
         ResultSource::Clipboard => "clipboard".to_string(),
         ResultSource::Calculator => "calc".to_string(),
-        #[cfg(not(feature = "launcher-only"))]
+        #[cfg(full_shell)]
         ResultSource::Settings => "setting".to_string(),
         ResultSource::FileName => {
             let key = icon.and_then(|s| s.strip_prefix("filetype:")).unwrap_or("");

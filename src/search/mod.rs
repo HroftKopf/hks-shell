@@ -9,7 +9,7 @@ mod files;
 mod query;
 mod ranking;
 mod recent;
-#[cfg(not(feature = "launcher-only"))]
+#[cfg(full_shell)]
 mod settings;
 mod usage;
 
@@ -77,7 +77,7 @@ pub enum ResultSource {
     Clipboard,
     Calculator,
     /// Built-in hks-shell settings, launched from the current executable.
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     Settings,
     /// A non-selectable divider between the "recent" and "all" browse sections.
     Separator,
@@ -199,7 +199,7 @@ impl Action {
 pub enum ProviderId {
     Apps,
     Files,
-    #[cfg(not(feature = "launcher-only"))]
+    #[cfg(full_shell)]
     Settings,
 }
 
@@ -243,7 +243,7 @@ impl Search {
     pub fn new() -> Self {
         let (desktop, apps) = desktop::watch::Updates::start();
         let providers: Vec<Box<dyn SearchProvider>> = vec![
-            #[cfg(not(feature = "launcher-only"))]
+            #[cfg(full_shell)]
             Box::new(settings::SettingsProvider),
             Box::new(desktop),
         ];
