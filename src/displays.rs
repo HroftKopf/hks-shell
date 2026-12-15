@@ -34,7 +34,7 @@ impl Output {
     }
 }
 fn decode(s: &str) -> Option<String> {
-    if s.len() % 2 != 0 || !s.is_ascii() {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
     String::from_utf8(
@@ -128,10 +128,10 @@ impl Displays {
         });
     }
     pub fn select(&mut self, index: usize) {
-        if !self.busy() {
-            if let Some(o) = self.outputs.get(index) {
-                self.selected = Some(o.name.clone());
-            }
+        if !self.busy()
+            && let Some(o) = self.outputs.get(index)
+        {
+            self.selected = Some(o.name.clone());
         }
     }
     pub fn start(&mut self, field: &str, value: &str) {
@@ -232,7 +232,6 @@ impl Displays {
                     self.ready = true;
                     match result {
                         Ok(outputs) => {
-                            changed |= self.outputs != outputs || self.error.is_some();
                             self.outputs = outputs;
                             self.error = None;
                             if self.output().is_some()
@@ -244,10 +243,7 @@ impl Displays {
                                 self.selected = self.outputs.first().map(|o| o.name.clone());
                             }
                         }
-                        Err(e) => {
-                            changed = true;
-                            self.error = Some(e);
-                        }
+                        Err(e) => self.error = Some(e),
                     }
                     changed = true;
                 }
@@ -281,10 +277,10 @@ pub fn choices(o: &Output, kind: usize) -> Vec<Choice> {
         0 => {
             let mut sizes = Vec::new();
             for mode in &o.modes {
-                if let Some((size, _)) = mode.split_once('@') {
-                    if !sizes.iter().any(|(s, _)| s == size) {
-                        sizes.push((size.to_owned(), mode.clone()));
-                    }
+                if let Some((size, _)) = mode.split_once('@')
+                    && !sizes.iter().any(|(s, _)| s == size)
+                {
+                    sizes.push((size.to_owned(), mode.clone()));
                 }
             }
             sizes

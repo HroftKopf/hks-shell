@@ -216,10 +216,10 @@ pub(super) fn custom_source(name: &str, dark: bool) -> Option<IconSource> {
         for candidate in &candidates {
             if let Some(names) = index.get(&mixer_icon_key(candidate)) {
                 for icon in names {
-                    if !icon.starts_with("mixer-app:") {
-                        if let Some(source) = resolve_icon(icon) {
-                            return Some(source);
-                        }
+                    if !icon.starts_with("mixer-app:")
+                        && let Some(source) = resolve_icon(icon)
+                    {
+                        return Some(source);
                     }
                 }
             }
@@ -330,12 +330,10 @@ mod settings_icon_quality_tests {
             for size in [25, 28, 30, 34, 40, 52] {
                 let data = cache.full_bitmap(base, size, size).unwrap();
                 assert_eq!(data.len(), (size * size * 4) as usize);
-                assert!(
-                    data.chunks_exact(4)
-                        .all(|p| p[..3].iter().all(|c| *c <= p[3]))
-                );
-                assert!(data.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
-                assert!(data.chunks_exact(4).any(|p| p[3] == 255));
+                let (pixels, _) = data.as_chunks::<4>();
+                assert!(pixels.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+                assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255));
+                assert!(pixels.iter().any(|p| p[3] == 255));
                 assert_eq!(cache.full_bitmap(base, size, size).unwrap(), data);
             }
         }
@@ -356,7 +354,7 @@ pub(super) fn wallpaper_fill(img: &image::RgbaImage, w: u32, h: u32) -> Vec<u8> 
         .resize_to_fill(w, h, image::imageops::FilterType::Lanczos3)
         .to_rgba8()
         .into_raw();
-    for p in out.chunks_exact_mut(4) {
+    for p in out.as_chunks_mut::<4>().0 {
         let a = p[3];
         for c in &mut p[..3] {
             *c = (*c).min(a);
@@ -388,7 +386,7 @@ mod wallpaper_fill_tests {
         for (w, h) in [(344, 144), (192, 108), (108, 192)] {
             let b = wallpaper_fill(&img, w, h);
             assert_eq!(b.len(), (w * h * 4) as usize);
-            assert!(b.chunks_exact(4).all(|p| p == [30, 50, 80, 255]));
+            assert!(b.as_chunks::<4>().0.iter().all(|p| *p == [30, 50, 80, 255]));
         }
     }
 }

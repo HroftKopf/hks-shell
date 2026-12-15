@@ -87,10 +87,6 @@ pub fn settings_scene_palette(node: &mut crate::renderer::hierarchy::LayerNode, 
         settings_scene_palette(child, phase);
     }
 }
-#[allow(dead_code)]
-pub fn dark_settings_scene(node: &mut crate::renderer::hierarchy::LayerNode) {
-    settings_scene_palette(node, 1.0);
-}
 pub fn dark_scene_icon(name: &mut String) {
     if name.starts_with("mixer-app:")
         || matches!(

@@ -575,7 +575,9 @@ fn meter(name: &str, peak: Arc<AtomicU8>) -> Result<Meter, String> {
         let mut buf = [0u8; 640];
         while pipe.read_exact(&mut buf).is_ok() {
             let max = buf
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| i16::from_le_bytes([p[0], p[1]]).unsigned_abs() as u32)
                 .max()
                 .unwrap_or(0);
@@ -698,11 +700,8 @@ impl Audio {
         let worker_alive = alive.clone();
         std::thread::spawn(move || {
             let mut deferred = None;
-            loop {
-                let Some((mut id, mut action)) = deferred.take().or_else(|| commands.recv().ok())
-                else {
-                    break;
-                };
+            while let Some((mut id, mut action)) = deferred.take().or_else(|| commands.recv().ok())
+            {
                 if !worker_alive.load(Ordering::Acquire) {
                     break;
                 }
@@ -893,14 +892,14 @@ impl Audio {
     pub fn toggle_meter(&mut self) {
         if self.measuring {
             self.stop_meter();
-        } else if let Some(d) = self.state.device(true) {
-            if !self.muted(true) {
-                let name = d.name.clone();
-                self.measuring = true;
-                self.meter_source = Some(name.clone());
-                self.wanted.store(true, Ordering::Release);
-                self.send(Action::Meter(Some(name)));
-            }
+        } else if let Some(d) = self.state.device(true)
+            && !self.muted(true)
+        {
+            let name = d.name.clone();
+            self.measuring = true;
+            self.meter_source = Some(name.clone());
+            self.wanted.store(true, Ordering::Release);
+            self.send(Action::Meter(Some(name)));
         }
     }
     pub fn level(&self) -> u8 {

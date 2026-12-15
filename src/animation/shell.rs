@@ -35,7 +35,6 @@ impl Track {
             p >= 1.0,
         )
     }
-    #[allow(dead_code)]
     pub fn retarget(&mut self, to: f32, now: std::time::Instant, duration: std::time::Duration) {
         *self = Self::new(self.sample(now).0, to, now, duration);
     }
@@ -133,7 +132,7 @@ mod smooth_scroll_tests {
         m.wheel(x, -100.0, 150.0, now + Duration::from_millis(20));
         let before = x;
         m.tick(&mut x, 80.0, now + Duration::from_millis(40));
-        assert!(x < before && x >= 0.0 && x <= 80.0);
+        assert!(x < before && (0.0..=80.0).contains(&x));
         m.tick(&mut x, 80.0, now + Duration::from_secs(1));
         assert_eq!(x, 0.0);
     }

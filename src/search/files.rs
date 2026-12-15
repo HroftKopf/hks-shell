@@ -271,16 +271,16 @@ pub(super) fn file_details(path: &Path, ext: &str) -> String {
             format!("{:.1} GiB", size as f64 / 1073741824.0)
         };
         parts.push(size_label);
-        if let Ok(time) = meta.modified() {
-            if let Ok(elapsed) = time.duration_since(std::time::UNIX_EPOCH) {
-                let secs = elapsed.as_secs();
-                let (y, m, d) = civil_date((secs / 86400) as i64);
-                parts.push(format!(
-                    "{d:02}.{m:02}.{y:04} {:02}:{:02} UTC",
-                    (secs / 3600) % 24,
-                    (secs / 60) % 60
-                ));
-            }
+        if let Ok(time) = meta.modified()
+            && let Ok(elapsed) = time.duration_since(std::time::UNIX_EPOCH)
+        {
+            let secs = elapsed.as_secs();
+            let (y, m, d) = civil_date((secs / 86400) as i64);
+            parts.push(format!(
+                "{d:02}.{m:02}.{y:04} {:02}:{:02} UTC",
+                (secs / 3600) % 24,
+                (secs / 60) % 60
+            ));
         }
     }
     if let Some(parent) = path.parent() {

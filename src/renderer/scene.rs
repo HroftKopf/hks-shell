@@ -14,16 +14,6 @@ impl Default for Presentation {
         }
     }
 }
-impl Presentation {
-    /// Preserve the existing alpha-change notification for cached mode icons.
-    pub fn update(&mut self, sx: f32, sy: f32, opacity: f32) -> bool {
-        let changed = (self.opacity - opacity).abs() > f32::EPSILON;
-        self.scale = [sx, sy];
-        self.opacity = opacity;
-        changed
-    }
-}
-
 // Immutable paint descriptions; sampled from current renderer state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectionPaint {
@@ -69,14 +59,9 @@ pub struct Scene {
 mod tests {
     use super::*;
     #[test]
-    fn presentation_preserves_existing_change_semantics() {
-        let mut p = Presentation::default();
+    fn default_presentation_is_opaque_and_unscaled() {
+        let p = Presentation::default();
         assert_eq!(p.scale, [1.0, 1.0]);
-        assert!(!p.update(0.98, 0.97, 1.0));
-        assert_eq!(p.scale, [0.98, 0.97]);
-        assert!(p.update(0.98, 0.97, 0.4));
-        assert!(!p.update(0.95, 0.9, 0.4));
-        assert!(p.update(1.0, 1.0, 1.0));
-        assert_eq!(p, Presentation::default());
+        assert_eq!(p.opacity, 1.0);
     }
 }

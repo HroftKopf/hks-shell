@@ -305,6 +305,15 @@ impl ColorTarget {
         }
     }
 }
+/// Shared GPU destination for either the root or the result overlay.
+pub(super) struct CompositeTarget<'a> {
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub destination: &'a wgpu::TextureView,
+    pub scale: f32,
+    pub size: (u32, u32),
+}
+
 /// Whole-scene transform and blur. Owns the root target and its binding;
 /// material renderers remain responsible only for painting their content.
 pub(super) struct RootEffect {
@@ -432,15 +441,18 @@ impl RootEffect {
     /// or beyond the rounded result outline.
     pub fn encode_overlay(
         &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        destination: &wgpu::TextureView,
+        target: CompositeTarget<'_>,
         blur: f32,
-        scale: f32,
-        size: (u32, u32),
         pad: u32,
         bands: &[[i32; 4]],
     ) {
+        let CompositeTarget {
+            queue,
+            encoder,
+            destination,
+            scale,
+            size,
+        } = target;
         let Some(binding) = self.binding.as_ref() else {
             return;
         };
@@ -479,15 +491,18 @@ impl RootEffect {
     }
     pub fn encode(
         &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        destination: &wgpu::TextureView,
+        target: CompositeTarget<'_>,
         pose: [f32; 4],
-        scale: f32,
         center: [f32; 2],
-        size: (u32, u32),
         paint_bottom: Option<u32>,
     ) {
+        let CompositeTarget {
+            queue,
+            encoder,
+            destination,
+            scale,
+            size,
+        } = target;
         let Some(binding) = self.binding.as_ref() else {
             return;
         };

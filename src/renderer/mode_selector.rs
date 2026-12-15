@@ -5,12 +5,8 @@ pub const HEIGHT: f32 = 54.0;
 pub const DURATION: f32 = 0.440;
 pub const MERGE_DURATION: f32 = crate::animation::LIST_EXPAND_SECONDS;
 // Both directions sample the same height and content tracks.
-pub fn merge_height(t: f32, list_height: f32) -> f32 {
-    merge_height_with_extra(
-        t,
-        list_height,
-        ((list_height - HEIGHT) * 0.035).clamp(0.0, 8.0),
-    )
+pub fn merge_extra(list_height: f32) -> f32 {
+    ((list_height - HEIGHT) * 0.035).clamp(0.0, 8.0)
 }
 pub fn merge_height_with_extra(t: f32, list_height: f32, extra: f32) -> f32 {
     crate::animation::list_height(HEIGHT, list_height, extra, t)
@@ -134,15 +130,15 @@ pub fn unit(w: f32) -> f32 {
 fn raw_width(p: f32) -> f32 {
     if p <= 0.15 {
         let q = ((p - 0.0) / 0.15).clamp(0.0, 1.0);
-        return 0.0 + q * (0.0 + q * (26.3492063 + q * -6.3492063));
+        return 0.0 + q * (0.0 + q * (26.349_207 + q * -6.3492063));
     }
     if p <= 0.3 {
         let q = ((p - 0.15) / 0.15).clamp(0.0, 1.0);
-        return 20.0 + q * (33.6507937 + q * (154.932992 + q * -82.5837857));
+        return 20.0 + q * (33.650_795 + q * (154.933 + q * -82.583_786));
     }
     if p <= 0.43 {
         let q = ((p - 0.3) / 0.13).clamp(0.0, 1.0);
-        return 126.0 + q * (82.9966979 + q * (57.8457866 + q * -64.8424845));
+        return 126.0 + q * (82.996_7 + q * (57.845_787 + q * -64.842_48));
     }
     if p <= 0.55 {
         let q = ((p - 0.43) / 0.12).clamp(0.0, 1.0);
@@ -165,19 +161,19 @@ fn raw_x0(p: f32) -> f32 {
     }
     if p <= 0.3 {
         let q = ((p - 0.15) / 0.15).clamp(0.0, 1.0);
-        return -110.0 + q * (-5.4375 + q * (-53.6828673 + q * 30.1203673));
+        return -110.0 + q * (-5.4375 + q * (-53.682_87 + q * 30.120_367));
     }
     if p <= 0.43 {
         let q = ((p - 0.3) / 0.13).clamp(0.0, 1.0);
-        return -139.0 + q * (-19.4498484 + q * (-9.1003033 + q * 12.5501516));
+        return -139.0 + q * (-19.449_848 + q * (-9.100_304 + q * 12.550_152));
     }
     if p <= 0.55 {
         let q = ((p - 0.43) / 0.12).clamp(0.0, 1.0);
-        return -155.0 + q * (0.0 + q * (1.4381779 + q * -0.4381779));
+        return -155.0 + q * (0.0 + q * (1.438_178 + q * -0.4381779));
     }
     if p <= 0.68 {
         let q = ((p - 0.55) / 0.13).clamp(0.0, 1.0);
-        return -154.0 + q * (1.691974 + q * (8.6160521 + q * -6.308026));
+        return -154.0 + q * (1.691974 + q * (8.616_052 + q * -6.308026));
     }
     if p <= 0.83 {
         let q = ((p - 0.68) / 0.15).clamp(0.0, 1.0);
@@ -196,11 +192,11 @@ fn raw_x1(p: f32) -> f32 {
     }
     if p <= 0.3 {
         let q = ((p - 0.15) / 0.15).clamp(0.0, 1.0);
-        return -68.0 + q * (-5.4375 + q * (-65.1084682 + q * 41.5459682));
+        return -68.0 + q * (-5.4375 + q * (-65.108_47 + q * 41.545_967));
     }
     if p <= 0.43 {
         let q = ((p - 0.3) / 0.13).clamp(0.0, 1.0);
-        return -97.0 + q * (-9.5476609 + q * (1.0953218 + q * 2.4523391));
+        return -97.0 + q * (-9.547_661 + q * (1.0953218 + q * 2.4523391));
     }
     if p <= 0.55 {
         let q = ((p - 0.43) / 0.12).clamp(0.0, 1.0);
@@ -208,11 +204,11 @@ fn raw_x1(p: f32) -> f32 {
     }
     if p <= 0.66 {
         let q = ((p - 0.55) / 0.11).clamp(0.0, 1.0);
-        return -95.0 + q * (9.6687898 + q * (22.6624204 + q * -18.3312102));
+        return -95.0 + q * (9.668_79 + q * (22.662_42 + q * -18.331_211));
     }
     if p <= 0.76 {
         let q = ((p - 0.66) / 0.1).clamp(0.0, 1.0);
-        return -81.0 + q * (0.0 + q * (-7.7275542 + q * 3.7275542));
+        return -81.0 + q * (0.0 + q * (-7.7275542 + q * 3.727_554));
     }
     if p <= 0.89 {
         let q = ((p - 0.76) / 0.13).clamp(0.0, 1.0);
@@ -231,7 +227,7 @@ fn raw_x2(p: f32) -> f32 {
     }
     if p <= 0.3 {
         let q = ((p - 0.15) / 0.15).clamp(0.0, 1.0);
-        return -30.0 + q * (-5.2173913 + q * (-47.4287189 + q * 32.6461102));
+        return -30.0 + q * (-5.2173913 + q * (-47.428_72 + q * 32.646_11));
     }
     if p <= 0.43 {
         let q = ((p - 0.3) / 0.13).clamp(0.0, 1.0);
@@ -239,11 +235,11 @@ fn raw_x2(p: f32) -> f32 {
     }
     if p <= 0.55 {
         let q = ((p - 0.43) / 0.12).clamp(0.0, 1.0);
-        return -51.0 + q * (0.0 + q * (14.9066874 + q * -5.9066874));
+        return -51.0 + q * (0.0 + q * (14.906_688 + q * -5.9066874));
     }
     if p <= 0.7 {
         let q = ((p - 0.55) / 0.15).clamp(0.0, 1.0);
-        return -42.0 + q * (15.1166407 + q * (41.7667185 + q * -32.8833593));
+        return -42.0 + q * (15.116_641 + q * (41.766_72 + q * -32.883_358));
     }
     if p <= 0.81 {
         let q = ((p - 0.7) / 0.11).clamp(0.0, 1.0);
@@ -251,7 +247,7 @@ fn raw_x2(p: f32) -> f32 {
     }
     if p <= 0.92 {
         let q = ((p - 0.81) / 0.11).clamp(0.0, 1.0);
-        return -21.0 + q * (-4.3636364 + q * (-15.2727273 + q * 11.6363636));
+        return -21.0 + q * (-4.3636364 + q * (-15.272_727 + q * 11.636_364));
     }
     if p <= 1.0 {
         let q = ((p - 0.92) / 0.08).clamp(0.0, 1.0);
@@ -402,8 +398,7 @@ pub fn merge_region(
     t: f32,
     dest: (i32, i32),
     scale: (f32, f32),
-    left: f32,
-    top: f32,
+    [left, top]: [f32; 2],
 ) -> Vec<[i32; 4]> {
     let (sx, sy) = scale;
     let (dw, dh) = dest;
@@ -481,8 +476,14 @@ mod merge_tests {
     }
     #[test]
     fn merge_tracks_have_exact_endpoints() {
-        assert_eq!(merge_height(0.0, 567.0), HEIGHT);
-        assert_eq!(merge_height(1.0, 567.0), 567.0);
+        assert_eq!(
+            merge_height_with_extra(0.0, 567.0, merge_extra(567.0)),
+            HEIGHT
+        );
+        assert_eq!(
+            merge_height_with_extra(1.0, 567.0, merge_extra(567.0)),
+            567.0
+        );
         assert_eq!(merge_list_alpha(0.0), 0.0);
         assert_eq!(merge_list_alpha(1.0), 1.0);
         assert!(merge_list_alpha(0.25) > 0.0);
@@ -490,7 +491,10 @@ mod merge_tests {
         let mut last = (HEIGHT, 0.0);
         for i in 0..=100 {
             let t = i as f32 / 100.0;
-            let next = (merge_height(t, 567.0), merge_list_alpha(t));
+            let next = (
+                merge_height_with_extra(t, 567.0, merge_extra(567.0)),
+                merge_list_alpha(t),
+            );
             assert!(next.0 >= HEIGHT && next.0 <= 575.001 && next.1 >= last.1);
             if t < crate::animation::LIST_PEAK {
                 assert!(next.0 >= last.0);
@@ -773,11 +777,13 @@ pub fn region(
         if y1 <= y0 {
             continue;
         }
-        if let Some(q) = out.last_mut() {
-            if q[0] + q[2] == x && q[1] == y0 && q[3] == y1 - y0 {
-                q[2] += 1;
-                continue;
-            }
+        if let Some(q) = out.last_mut()
+            && q[0] + q[2] == x
+            && q[1] == y0
+            && q[3] == y1 - y0
+        {
+            q[2] += 1;
+            continue;
         }
         out.push([x, y0, 1, y1 - y0]);
     }

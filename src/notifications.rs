@@ -75,12 +75,14 @@ fn play_sound() {
     }
 }
 pub(crate) fn unhex(s: &str) -> Option<String> {
-    if s.len() % 2 != 0 || s.len() > 10000 {
+    if !s.len().is_multiple_of(2) || s.len() > 10000 {
         return None;
     }
     let bytes = s
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| {
             std::str::from_utf8(b)
                 .ok()
@@ -265,10 +267,10 @@ impl View {
                 let Ok(line) = line else {
                     break;
                 };
-                if let Some(s) = parse(&line) {
-                    if tx.send(s).is_err() {
-                        break;
-                    }
+                if let Some(s) = parse(&line)
+                    && tx.send(s).is_err()
+                {
+                    break;
                 }
             }
         });

@@ -179,9 +179,7 @@ impl IconCache {
         if let Some(&cached) = self.ids.get(&key) {
             return cached;
         }
-        if self.sources.get(base as usize).is_none() {
-            return None;
-        }
+        self.sources.get(base as usize)?;
         if self.sources.len() >= (u16::MAX as usize + 1) / ALPHA_BUCKETS as usize {
             return None;
         }
@@ -284,7 +282,9 @@ impl IconCache {
             let opacity = bucket as f32 / (ALPHA_BUCKETS - 1) as f32;
             return Some(RasterizedCustomGlyph {
                 data: full
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|p| (p[3] as f32 * opacity).round() as u8)
                     .collect(),
                 content_type: ContentType::Mask,
@@ -437,7 +437,7 @@ fn decode_icon(name: &str, backup: Option<&mut Vec<u8>>) -> Option<IconSource> {
 /// Convert the premultiplied filtering representation to straight RGBA
 /// required by Glyphon's standard source-alpha blend. Fade affects alpha only.
 fn straight_atlas_rgba(mut data: Vec<u8>, opacity: f32) -> Vec<u8> {
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a == 0 {
             px.fill(0);
@@ -522,7 +522,7 @@ fn rasterize_rgba(mut source: image::RgbaImage, w: u32, h: u32) -> Vec<u8> {
     );
     let mut data = padded.into_raw();
     // Lanczos may overshoot at high contrast edges. Keep RGB<=A.
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         let a = px[3];
         for c in &mut px[..3] {
             *c = (*c).min(a);
@@ -625,8 +625,8 @@ mod mode_blur_tests {
         let soft = c.full_bitmap(blur, 32, 32).unwrap();
         assert_eq!(soft.len(), 32 * 32 * 4);
         assert!(
-            soft.chunks_exact(4).map(|p| p[3]).max().unwrap()
-                < sharp.chunks_exact(4).map(|p| p[3]).max().unwrap()
+            soft.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap()
+                < sharp.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap()
         );
         assert_eq!(soft, c.full_bitmap(blur, 32, 32).unwrap());
     }
@@ -638,11 +638,11 @@ mod mode_blur_tests {
 pub(super) fn mode_symbol_masks(name: &str, size: u32, levels: u32) -> Vec<Vec<u8>> {
     let mut padded = image::RgbaImage::new(size, size);
     let inner = size * 3 / 4;
-    if let Some(data) = resolve_icon(name).and_then(|s| rasterize_source(&s, inner, inner)) {
-        if let Some(img) = image::RgbaImage::from_raw(inner, inner, data) {
-            let offset = ((size - inner) / 2) as i64;
-            image::imageops::replace(&mut padded, &img, offset, offset);
-        }
+    if let Some(data) = resolve_icon(name).and_then(|s| rasterize_source(&s, inner, inner))
+        && let Some(img) = image::RgbaImage::from_raw(inner, inner, data)
+    {
+        let offset = ((size - inner) / 2) as i64;
+        image::imageops::replace(&mut padded, &img, offset, offset);
     }
     (0..=levels)
         .map(|i| {

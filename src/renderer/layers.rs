@@ -193,11 +193,13 @@ mod shape_tests {
     use super::*;
     #[test]
     fn corner_channels_keep_the_shader_order() {
-        let mut p = GlassParams::default();
-        p.corner_smoothing_panel = 0.1;
-        p.corner_smoothing_row = 0.2;
-        p.corner_smoothing_card = 0.3;
-        p.corner_smoothing_small = 0.4;
+        let p = GlassParams {
+            corner_smoothing_panel: 0.1,
+            corner_smoothing_row: 0.2,
+            corner_smoothing_card: 0.3,
+            corner_smoothing_small: 0.4,
+            ..Default::default()
+        };
         assert_eq!(ShapeLayer::resolve(&p).corners, [0.1, 0.2, 0.3, 0.4]);
     }
 }

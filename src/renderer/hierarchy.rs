@@ -1,6 +1,5 @@
 //! Ordered tree of positioned panel descriptions. Positive uniform scaling
 //! preserves the local continuous contour; composition supports nested masks.
-#![allow(dead_code)]
 use super::panels::Panel;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,40 +79,6 @@ pub struct LayerNode {
     pub mask_extend_below: bool,
     pub children: Vec<LayerNode>,
 }
-impl LayerNode {
-    pub fn visit(&self, target: Rect, emit: &mut impl FnMut(Panel, Rect)) {
-        self.walk(Transform::default(), target, emit);
-    }
-    fn walk(&self, parent: Transform, clip: Rect, emit: &mut impl FnMut(Panel, Rect)) {
-        let t = parent.compose(self.transform);
-        if !t.scale.is_finite()
-            || t.scale <= 0.0
-            || !t.opacity.is_finite()
-            || t.opacity <= 0.0
-            || !t.origin.iter().all(|v| v.is_finite())
-        {
-            return;
-        }
-        let clip = match self.clip {
-            Some(local) => match clip.intersect(t.rect(local)) {
-                Some(r) => r,
-                None => return,
-            },
-            None => clip,
-        };
-        if let Some(mut panel) = self.panel {
-            panel.rect = t.rect(Rect(panel.rect)).0;
-            panel.radius *= t.scale;
-            panel.outline_width *= t.scale;
-            panel.shadow_softness *= t.scale;
-            panel.opacity *= t.opacity.clamp(0.0, 1.0);
-            emit(panel, clip);
-        }
-        for child in &self.children {
-            child.walk(t, clip, emit);
-        }
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,19 +121,24 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let mut out = Vec::new();
-        root.visit(Rect([0.0, 0.0, 100.0, 100.0]), &mut |p, c| out.push((p, c)));
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].0.rect, [10.0, 20.0, 40.0, 60.0]);
-        assert_eq!(out[1].0.rect, [20.0, 32.0, 40.0, 60.0]);
-        assert_eq!(out[1].0.opacity, 0.25);
-        assert_eq!(out[1].1, Rect([10.0, 20.0, 80.0, 80.0]));
+        let commands = root.composition(Rect([0.0, 0.0, 100.0, 100.0]));
+        use CompositeCommand::{Begin, Draw, End};
+        let [
+            Begin { opacity, .. },
+            Draw(parent, _),
+            Draw(child, clip),
+            End,
+        ] = commands.as_slice()
+        else {
+            panic!("unexpected command order: {commands:?}");
+        };
+        assert_eq!(parent.panel.rect, [10.0, 20.0, 40.0, 60.0]);
+        assert_eq!(child.panel.rect, [20.0, 32.0, 40.0, 60.0]);
+        assert_eq!(*opacity * child.panel.opacity, 0.25);
+        assert_eq!(*clip, Rect([10.0, 20.0, 80.0, 80.0]));
     }
 }
 
-// An isolated group is rendered into transparent storage before its opacity
-// and optional continuous mask are applied. Unlike visit(), overlap within
-// the group does not get the group alpha applied separately to each child.
 // Additional row alignment modes are opt-in; existing settings labels are unchanged.
 pub const BOLD_LEFT: u8 = 4;
 pub const COMPACT_WRAP: u8 = 5;

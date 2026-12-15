@@ -251,8 +251,7 @@ impl Curve {
         width: f32,
         height: f32,
         radius: f32,
-        sx: f32,
-        sy: f32,
+        [sx, sy]: [f32; 2],
         rim: f32,
         bounds: [i32; 4],
     ) -> Vec<[i32; 4]> {
@@ -276,11 +275,13 @@ impl Curve {
             if l >= rr {
                 continue;
             }
-            if let Some(last) = bands.last_mut() {
-                if last[0] == l && last[2] == rr && last[3] == y {
-                    last[3] = y + 1;
-                    continue;
-                }
+            if let Some(last) = bands.last_mut()
+                && last[0] == l
+                && last[2] == rr
+                && last[3] == y
+            {
+                last[3] = y + 1;
+                continue;
             }
             bands.push([l, y, rr, y + 1]);
         }
@@ -303,6 +304,7 @@ impl Curve {
 
     /// Same shape in a surface with a transparent shadow margin. `pad` is
     /// the actual physical padding converted back to design coordinates.
+    #[cfg(test)]
     pub fn region_padded(
         &self,
         design: (f32, f32),
@@ -617,8 +619,7 @@ mod tests {
                 540.0,
                 580.0,
                 27.0,
-                scale,
-                scale,
+                [scale, scale],
                 1.05,
                 [
                     (12.0 * scale).ceil() as i32,
@@ -640,9 +641,9 @@ mod tests {
         assert_eq!(compact, [0.23, 9.0, 4.0]);
         for h in 54..=720 {
             let [opacity, sigma, offset] = shadow_profile(540.0, h as f32, 0.23, 9.0, 4.0);
-            assert!(sigma >= 9.0 && sigma <= 11.5);
-            assert!(offset >= 4.0 && offset <= 4.5);
-            assert!(opacity >= 0.18 && opacity <= 0.23);
+            assert!((9.0..=11.5).contains(&sigma));
+            assert!((4.0..=4.5).contains(&offset));
+            assert!((0.18..=0.23).contains(&opacity));
         }
     }
 

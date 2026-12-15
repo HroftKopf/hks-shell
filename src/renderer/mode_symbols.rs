@@ -16,6 +16,15 @@ struct Uniform {
     viewport: [f32; 4],
     symbols: [Symbol; 3],
 }
+pub(super) struct ModePaint {
+    pub stretch: f32,
+    pub merging: bool,
+    pub selected: f32,
+    pub hover: Option<usize>,
+    pub symbol: [u8; 3],
+    pub opacity: f32,
+}
+
 pub(super) struct ModeSymbols {
     pipeline: wgpu::RenderPipeline,
     bind: wgpu::BindGroup,
@@ -179,17 +188,20 @@ impl ModeSymbols {
     pub fn prepare(
         &self,
         queue: &wgpu::Queue,
-        w: f32,
-        h: f32,
-        sx: f32,
-        sy: f32,
-        p: f32,
-        merging: bool,
-        selected: f32,
-        hover: Option<usize>,
-        symbol: [u8; 3],
-        opacity: f32,
+        context: super::RenderContext,
+        paint: ModePaint,
     ) -> bool {
+        let w = context.logical.0 as f32;
+        let h = context.logical.1 as f32;
+        let [sx, sy] = context.raster_scale();
+        let ModePaint {
+            stretch: p,
+            merging,
+            selected,
+            hover,
+            symbol,
+            opacity,
+        } = paint;
         let size = MODE_ICON * mode_selector::unit(w) * 4.0 / 3.0;
         let mut visible = false;
         let symbols = std::array::from_fn(|i| {

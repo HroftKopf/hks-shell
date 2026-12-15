@@ -200,7 +200,7 @@ fn report_samples(s: &mut Samples) {
         v.sort_by(f64::total_cmp);
         let n = v.len();
         let avg = v.iter().sum::<f64>() / n as f64;
-        let p95 = v[((n - 1) * 95 + 99) / 100];
+        let p95 = v[((n - 1) * 95).div_ceil(100)];
         eprintln!(
             "[perf] {stage:?} n={n} avg={avg:.3} p95={p95:.3} max={:.3}",
             v[n - 1]
@@ -248,7 +248,7 @@ fn gpu_report(s: &mut GpuSamples) {
         let avg = v.iter().sum::<f64>() / n as f64;
         eprintln!(
             "[gpu] {name} n={n} avg={avg:.3} p95={:.3} max={:.3} ms",
-            v[((n - 1) * 95 + 99) / 100],
+            v[((n - 1) * 95).div_ceil(100)],
             v[n - 1]
         );
         v.clear();

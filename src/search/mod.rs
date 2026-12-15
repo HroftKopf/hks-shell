@@ -50,16 +50,6 @@ impl Mode {
         MODES[(self.index() + MODES.len() - 1) % MODES.len()]
     }
 
-    /// Fixed chip width per mode (logical px, spec).
-    pub fn chip_width(self) -> f32 {
-        match self {
-            Mode::All => 52.0,
-            Mode::Apps => 62.0,
-            Mode::Files => 58.0,
-            Mode::Clipboard => 92.0,
-        }
-    }
-
     /// Index of the mode (drives the highlighted selector segment).
     pub fn index(self) -> usize {
         match self {
@@ -67,16 +57,6 @@ impl Mode {
             Mode::Apps => 1,
             Mode::Files => 2,
             Mode::Clipboard => 3,
-        }
-    }
-
-    /// Short label shown in the mode chip.
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::All => "All",
-            Mode::Apps => "Apps",
-            Mode::Files => "Files",
-            Mode::Clipboard => "Clipboard",
         }
     }
 
@@ -90,17 +70,12 @@ impl Mode {
 /// Which provider/source produced a result. Drives the kind label on the right
 /// and (later) how ranking and the usage store treat the row. Renderer/behaviour
 /// keys off this, never off the `icon`/`title` strings.
-// Several variants (FileContent, DirectorySuggestion) are reserved for
-// providers not yet wired up; they're already routed through ranking/rendering.
-#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ResultSource {
     App,
     FileName,
-    FileContent,
     Clipboard,
     Calculator,
-    DirectorySuggestion,
     /// Built-in hks-shell settings, launched from the current executable.
     #[cfg(not(feature = "launcher-only"))]
     Settings,
@@ -114,10 +89,7 @@ impl ResultSource {
     /// Whether activations of this source should feed the personal usage store
     /// (Stage 5). Clipboard/calculator/informational/command never persist.
     pub fn persists_usage(self) -> bool {
-        matches!(
-            self,
-            ResultSource::App | ResultSource::FileName | ResultSource::FileContent
-        )
+        matches!(self, ResultSource::App | ResultSource::FileName)
     }
 }
 
@@ -329,7 +301,7 @@ impl Search {
         let mut results: Vec<SearchResult> = self
             .providers
             .iter()
-            .filter(|provider| provider.supports(mode))
+            .filter(|provider| provider.supports(request.mode))
             .filter(|provider| !scoped || provider.id() == ProviderId::Files)
             .flat_map(|provider| provider.search(&request))
             .collect();

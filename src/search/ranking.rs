@@ -97,19 +97,12 @@ fn final_score(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::{Action, Scope};
+    use crate::search::{Action, Mode};
 
     const DAY: u64 = 86400;
 
     fn req(term: &str) -> SearchRequest {
-        SearchRequest {
-            mode: crate::search::Mode::Apps,
-            raw: term.to_string(),
-            term: term.to_string(),
-            extension: None,
-            scope: Scope::None,
-            browse: term.is_empty(),
-        }
+        SearchRequest::build(Mode::Apps, term)
     }
 
     fn app(title: &str, score: i64) -> SearchResult {

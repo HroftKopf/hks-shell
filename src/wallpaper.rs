@@ -113,16 +113,16 @@ fn history_path() -> Result<PathBuf, String> {
 }
 fn recent(current: &Path) -> Vec<PathBuf> {
     let mut files = vec![current.to_path_buf()];
-    if let Ok(path) = history_path() {
-        if let Ok(text) = fs::read_to_string(path) {
-            for line in text.lines() {
-                let p = PathBuf::from(line);
-                if valid_path(&p) && p.is_file() && !files.contains(&p) {
-                    files.push(p);
-                }
-                if files.len() >= HISTORY_LIMIT {
-                    break;
-                }
+    if let Ok(path) = history_path()
+        && let Ok(text) = fs::read_to_string(path)
+    {
+        for line in text.lines() {
+            let p = PathBuf::from(line);
+            if valid_path(&p) && p.is_file() && !files.contains(&p) {
+                files.push(p);
+            }
+            if files.len() >= HISTORY_LIMIT {
+                break;
             }
         }
     }
@@ -537,6 +537,8 @@ fn save_crop(editor: &CropEditor) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
+type TaskResult = (Result<View, String>, Option<String>);
+
 #[derive(Default)]
 pub struct Wallpaper {
     pub current: Option<PathBuf>,
@@ -544,15 +546,12 @@ pub struct Wallpaper {
     pub files: Vec<PathBuf>,
     pub status: Option<String>,
     previews: std::collections::HashMap<PathBuf, PathBuf>,
-    task: Option<Receiver<(Result<View, String>, Option<String>)>>,
+    task: Option<Receiver<TaskResult>>,
     picker: Option<Receiver<Result<Option<CropEditor>, String>>>,
     pub editor: Option<CropEditor>,
 }
 impl Wallpaper {
-    fn start(
-        &mut self,
-        job: impl FnOnce() -> (Result<View, String>, Option<String>) + Send + 'static,
-    ) {
+    fn start(&mut self, job: impl FnOnce() -> TaskResult + Send + 'static) {
         if self.busy() {
             return;
         }
@@ -575,11 +574,7 @@ impl Wallpaper {
     pub fn preview(&self, p: &Path) -> Option<&Path> {
         self.previews.get(p).map(PathBuf::as_path)
     }
-    fn apply_job(
-        path: PathBuf,
-        previous: Option<PathBuf>,
-        force_fill: bool,
-    ) -> (Result<View, String>, Option<String>) {
+    fn apply_job(path: PathBuf, previous: Option<PathBuf>, force_fill: bool) -> TaskResult {
         let result = path
             .canonicalize()
             .map_err(|e| e.to_string())

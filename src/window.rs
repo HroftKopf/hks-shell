@@ -208,10 +208,10 @@ impl Dispatch<wl_seat::WlSeat, ()> for Preview {
                 if let Some(cursor) = s.cursor.take() {
                     cursor.destroy();
                 }
-                if let Some(pointer) = s.pointer.take() {
-                    if pointer.version() >= 3 {
-                        pointer.release();
-                    }
+                if let Some(pointer) = s.pointer.take()
+                    && pointer.version() >= 3
+                {
+                    pointer.release();
                 }
                 s.hover(None);
             }
@@ -285,10 +285,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Preview {
                 value,
                 ..
             } => {
-                if let (Some(settings), Some(pos)) = (s.settings.as_mut(), s.pointer_position) {
-                    if settings.scroll_sidebar(s.size, pos, value as f32) {
-                        s.dirty = true;
-                    }
+                if let (Some(settings), Some(pos)) = (s.settings.as_mut(), s.pointer_position)
+                    && settings.scroll_sidebar(s.size, pos, value as f32)
+                {
+                    s.dirty = true;
                 }
                 s.hover(s.pointer_position);
             }
@@ -495,10 +495,10 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Preview {
                 version,
             } if interface == "wl_output" => s.bind_monitor(r, name, version, qh),
             wl_registry::Event::GlobalRemove { name } => {
-                if let Some(m) = s.monitors.remove(&name) {
-                    if m.proxy.version() >= 3 {
-                        m.proxy.release();
-                    }
+                if let Some(m) = s.monitors.remove(&name)
+                    && m.proxy.version() >= 3
+                {
+                    m.proxy.release();
                 }
                 s.entered_outputs.retain(|id| *id != name);
                 s.update_monitor();
@@ -691,16 +691,16 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for Preview {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = e {
-            if scale > 0 {
-                s.scale = scale as f32 / 120.0;
-                s.dirty = true;
-                if s.settings.is_some() {
-                    eprintln!(
-                        "[settings-scale] preferred_scale raw={scale}, output_scale={:.3}",
-                        s.scale
-                    );
-                }
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = e
+            && scale > 0
+        {
+            s.scale = scale as f32 / 120.0;
+            s.dirty = true;
+            if s.settings.is_some() {
+                eprintln!(
+                    "[settings-scale] preferred_scale raw={scale}, output_scale={:.3}",
+                    s.scale
+                );
             }
         }
     }
@@ -956,7 +956,7 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
     });
     let mut effect = None;
     let mut blur_size = None;
-    let mut banner_regions: Option<(Vec<[i32; 4]>, Vec<[i32; 4]>)> = None;
+    let mut banner_regions = None;
     let mut applied = None;
     #[cfg(feature = "lab")]
     let intro = crate::animation::Track::new(
@@ -994,11 +994,11 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
             if n.finished() {
                 break;
             }
-            if previous != n.position() {
-                if let Some(layer) = state.layer.as_ref() {
-                    layer.set_anchor(notification_anchor(n.position()));
-                    layer.commit();
-                }
+            if previous != n.position()
+                && let Some(layer) = state.layer.as_ref()
+            {
+                layer.set_anchor(notification_anchor(n.position()));
+                layer.commit();
             }
             let size = n.size();
             if size != state.size {
@@ -1259,15 +1259,15 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
     if let Some(cursor) = state.cursor.take() {
         cursor.destroy();
     }
-    if let Some(pointer) = state.pointer.take() {
-        if pointer.version() >= 3 {
-            pointer.release();
-        }
+    if let Some(pointer) = state.pointer.take()
+        && pointer.version() >= 3
+    {
+        pointer.release();
     }
-    if let Some(keyboard) = state.keyboard.take() {
-        if keyboard.version() >= 3 {
-            keyboard.release();
-        }
+    if let Some(keyboard) = state.keyboard.take()
+        && keyboard.version() >= 3
+    {
+        keyboard.release();
     }
     viewport.destroy();
     if let Some(top) = top {

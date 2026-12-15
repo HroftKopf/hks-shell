@@ -1,5 +1,4 @@
 //! Logical layout only; no GPU or Wayland dependencies.
-#![allow(dead_code)]
 use super::hierarchy::Rect;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SplitLayout {

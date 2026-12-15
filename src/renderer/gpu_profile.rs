@@ -90,8 +90,8 @@ impl GpuProfile {
                         }
                     };
                     let mut ticks = [0u64; 4];
-                    for (dst, bytes) in ticks.iter_mut().zip(view.chunks_exact(8)) {
-                        *dst = u64::from_ne_bytes(bytes.try_into().expect("timestamp size"));
+                    for (dst, bytes) in ticks.iter_mut().zip(view.as_chunks::<8>().0) {
+                        *dst = u64::from_ne_bytes(*bytes);
                     }
                     drop(view);
                     slot.readback.unmap();
@@ -99,10 +99,10 @@ impl GpuProfile {
                     if let Some(ms) = elapsed_ms(ticks[0], ticks[1], self.period) {
                         crate::perf::gpu_sample(0, ms);
                     }
-                    if slot.effect {
-                        if let Some(ms) = elapsed_ms(ticks[2], ticks[3], self.period) {
-                            crate::perf::gpu_sample(1, ms);
-                        }
+                    if slot.effect
+                        && let Some(ms) = elapsed_ms(ticks[2], ticks[3], self.period)
+                    {
+                        crate::perf::gpu_sample(1, ms);
                     }
                     if let Some(ms) = elapsed_ms(
                         ticks[0],

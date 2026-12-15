@@ -1,11 +1,7 @@
-//! Opt-in independent panel backend for future settings windows.
+//! Panel rendering for shell windows.
 //! Not constructed by the launcher. Each prepared panel owns its uniform
 //! buffer, so multiple draws in a single submission cannot overwrite data.
-#![allow(dead_code)]
-use super::{
-    hierarchy::{LayerNode, Rect},
-    scale::RenderContext,
-};
+use super::{hierarchy::Rect, scale::RenderContext};
 use crate::geometry::{Curve, PLANES};
 use wgpu::util::DeviceExt;
 
@@ -65,6 +61,7 @@ impl PanelUniform {
         }
         Some([x0, y0, x1 - x0, y1 - y0])
     }
+    #[cfg(test)]
     fn resolve(panel: Panel, context: RenderContext) -> Option<Self> {
         Self::resolve_clipped(
             panel,
@@ -72,27 +69,13 @@ impl PanelUniform {
             Rect([0.0, 0.0, context.logical.0 as f32, context.logical.1 as f32]),
         )
     }
-    pub(super) fn resolve_clipped(
-        panel: Panel,
-        context: RenderContext,
-        clip: Rect,
-    ) -> Option<Self> {
+    #[cfg(test)]
+    fn resolve_clipped(panel: Panel, context: RenderContext, clip: Rect) -> Option<Self> {
         if !panel.rect.iter().all(|v| v.is_finite()) || panel.rect[2] < 1.0 || panel.rect[3] < 1.0 {
             return None;
         }
         let curve = Curve::for_rect(panel.transition, panel.radius, panel.rect[2], panel.rect[3]);
-        Self::resolve_with_curve(panel, context, clip, &curve)
-    }
-    pub(super) fn resolve_with_curve(
-        panel: Panel,
-        context: RenderContext,
-        clip: Rect,
-        curve: &Curve,
-    ) -> Option<Self> {
-        if !panel.rect.iter().all(|v| v.is_finite()) || panel.rect[2] < 1.0 || panel.rect[3] < 1.0 {
-            return None;
-        }
-        Self::resolve_scaled(panel, context, clip, curve, 1.0)
+        Self::resolve_scaled(panel, context, clip, &curve, 1.0)
     }
     pub(super) fn resolve_scaled(
         panel: Panel,
@@ -189,16 +172,6 @@ impl PanelRenderer {
         Self { layout, pipeline }
     }
 
-    pub fn prepare(
-        &self,
-        device: &wgpu::Device,
-        panel: Panel,
-        context: RenderContext,
-    ) -> Option<PreparedPanel> {
-        let uniform = PanelUniform::resolve(panel, context)?;
-        Some(self.prepare_uniform(device, uniform))
-    }
-
     pub(super) fn prepare_uniform(
         &self,
         device: &wgpu::Device,
@@ -235,64 +208,10 @@ impl PanelRenderer {
             prepared.snapshot = uniform;
         }
     }
-    pub fn prepare_tree(
-        &self,
-        device: &wgpu::Device,
-        root: &LayerNode,
-        context: RenderContext,
-    ) -> Vec<PreparedPanel> {
-        let target = Rect([0.0, 0.0, context.logical.0 as f32, context.logical.1 as f32]);
-        let mut out = Vec::new();
-        root.visit(target, &mut |panel, clip| {
-            if let Some(u) = PanelUniform::resolve_clipped(panel, context, clip) {
-                out.push(self.prepare_uniform(device, u));
-            }
-        });
-        out
-    }
-
-    /// Reuse bindings by ordered command slot. Only changed uniform bytes
-    /// are uploaded; obsolete slots are released after a smaller scene.
-    pub fn update_tree(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        root: &LayerNode,
-        context: RenderContext,
-        prepared: &mut Vec<PreparedPanel>,
-    ) {
-        let target = Rect([0.0, 0.0, context.logical.0 as f32, context.logical.1 as f32]);
-        let mut index = 0;
-        root.visit(target, &mut |panel, clip| {
-            let Some(u) = PanelUniform::resolve_clipped(panel, context, clip) else {
-                return;
-            };
-            if let Some(old) = prepared.get_mut(index) {
-                if old.snapshot != u {
-                    queue.write_buffer(&old.uniform, 0, bytemuck::bytes_of(&u));
-                    old.snapshot = u;
-                }
-            } else {
-                prepared.push(self.prepare_uniform(device, u));
-            }
-            index += 1;
-        });
-        prepared.truncate(index);
-    }
-
     pub(super) fn draw_one(&self, pass: &mut wgpu::RenderPass<'_>, panel: &PreparedPanel) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &panel.bind_group, &[]);
         pass.draw(0..3, 0..1);
-    }
-
-    /// Caller supplies a full-target viewport/scissor. Slice order is back to front.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, panels: &[PreparedPanel]) {
-        pass.set_pipeline(&self.pipeline);
-        for panel in panels {
-            pass.set_bind_group(0, &panel.bind_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
     }
 }
 

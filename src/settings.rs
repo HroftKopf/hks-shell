@@ -121,10 +121,6 @@ impl Page {
             Self::About => "filetype:settings-about",
         }
     }
-    fn next(self, back: bool) -> Self {
-        let i = PAGES.iter().position(|p| *p == self).unwrap_or(0);
-        PAGES[(i + if back { PAGES.len() - 1 } else { 1 }) % PAGES.len()]
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,6 +298,16 @@ const ALERT_ITEMS: [(&str, &str); 4] = [
     ("pop", "Pop"),
     ("none", "None"),
 ];
+struct Dropdown<'a> {
+    tone: &'a str,
+    items: &'a [&'a str],
+    selected: Option<usize>,
+    hovered: bool,
+    hover_item: Option<usize>,
+    gap: f32,
+    opacity: f32,
+}
+
 pub struct Settings {
     page: Page,
     history: Vec<Page>,
@@ -426,7 +432,8 @@ fn layout(size: [u32; 2]) -> Option<crate::renderer::layout::SplitLayout> {
         260.0,
     )
 }
-pub fn panels(size: [u32; 2]) -> Vec<Rect> {
+#[cfg(test)]
+fn panels(size: [u32; 2]) -> Vec<Rect> {
     layout(size)
         .map(|l| {
             vec![l.sidebar, l.content]
@@ -617,7 +624,7 @@ fn wallpaper_add(c: Rect, aspect: f32) -> Rect {
     let [x, y, w, h] = wallpaper_header(c).0;
     let preview = wallpaper_preview(c, aspect);
     let tx = preview.0[0] + preview.0[2] + 16.0;
-    Rect([tx, y + h - 36.0, (x + w - tx).min(110.0).max(1.0), 26.0])
+    Rect([tx, y + h - 36.0, (x + w - tx).clamp(1.0, 110.0), 26.0])
 }
 fn wallpaper_spaces(c: Rect) -> Rect {
     let [x, y, w, h] = wallpaper_header(c).0;
@@ -1137,10 +1144,10 @@ fn hit(size: [u32; 2], page: Page, p: [f64; 2], scroll: f32, query: &str) -> Opt
     if page == Page::Focus && contains(toggle_rect(notification_row(l.content, 59.0, 0, 0.0)), p) {
         return Some(Hit::NotificationFlag(0));
     }
-    if page == Page::Launcher {
-        if let Some(h) = launcher_hit(l.content, p, 0.0) {
-            return Some(h);
-        }
+    if page == Page::Launcher
+        && let Some(h) = launcher_hit(l.content, p, 0.0)
+    {
+        return Some(h);
     }
     let view = sidebar_hit_view(l.sidebar);
     if !contains(view, p) {
@@ -1168,52 +1175,49 @@ impl Settings {
             }
             return contains(crop_image_rect(size, e), p).then_some(Hit::CropPan);
         }
-        if self.page == Page::Displays {
-            if let Some(l) = layout(size) {
-                if let Some(h) = self.display_hit(l.content, design_point(p)) {
-                    return Some(h);
-                }
+        if self.page == Page::Displays
+            && let Some(l) = layout(size)
+            && let Some(h) = self.display_hit(l.content, design_point(p))
+        {
+            return Some(h);
+        }
+        if self.page == Page::Notifications
+            && let Some(l) = layout(size)
+            && let Some(h) = self.notification_hit(l.content, design_point(p))
+        {
+            return Some(h);
+        }
+        if self.page == Page::Wallpaper
+            && let Some(l) = layout(size)
+        {
+            let p = design_point(p);
+            if !self.wallpaper.busy()
+                && contains(
+                    wallpaper_add(l.content, wallpaper_aspect(self.wallpaper_output)),
+                    p,
+                )
+            {
+                return Some(Hit::WallpaperAdd);
+            }
+            if !self.wallpaper.busy()
+                && contains(wallpaper_view(l.content), p)
+                && let Some((i, _)) = wallpaper_rows(
+                    l.content,
+                    self.wallpaper.files.len(),
+                    self.wallpaper_scroll,
+                    wallpaper_aspect(self.wallpaper_output),
+                )
+                .into_iter()
+                .find(|(_, r)| contains(*r, p))
+            {
+                return Some(Hit::WallpaperFile(i));
             }
         }
-        if self.page == Page::Notifications {
-            if let Some(l) = layout(size) {
-                if let Some(h) = self.notification_hit(l.content, design_point(p)) {
-                    return Some(h);
-                }
-            }
-        }
-        if self.page == Page::Wallpaper {
-            if let Some(l) = layout(size) {
-                let p = design_point(p);
-                if !self.wallpaper.busy()
-                    && contains(
-                        wallpaper_add(l.content, wallpaper_aspect(self.wallpaper_output)),
-                        p,
-                    )
-                {
-                    return Some(Hit::WallpaperAdd);
-                }
-                if !self.wallpaper.busy() && contains(wallpaper_view(l.content), p) {
-                    if let Some((i, _)) = wallpaper_rows(
-                        l.content,
-                        self.wallpaper.files.len(),
-                        self.wallpaper_scroll,
-                        wallpaper_aspect(self.wallpaper_output),
-                    )
-                    .into_iter()
-                    .find(|(_, r)| contains(*r, p))
-                    {
-                        return Some(Hit::WallpaperFile(i));
-                    }
-                }
-            }
-        }
-        if self.page == Page::Sound {
-            if let Some(l) = layout(size) {
-                if let Some(h) = self.sound_hit(sound_content(l.content), sound_point(p)) {
-                    return Some(Hit::Audio(h));
-                }
-            }
+        if self.page == Page::Sound
+            && let Some(l) = layout(size)
+            && let Some(h) = self.sound_hit(sound_content(l.content), sound_point(p))
+        {
+            return Some(Hit::Audio(h));
         }
         let p = design_point(p);
         let hit = if self.page == Page::Launcher
@@ -1274,10 +1278,10 @@ impl Settings {
             if self.audio.is_none() {
                 self.audio = Some(crate::audio::Audio::new());
             }
-        } else if let Some(audio) = self.audio.as_mut() {
-            if audio.measuring {
-                audio.stop_meter();
-            }
+        } else if let Some(audio) = self.audio.as_mut()
+            && audio.measuring
+        {
+            audio.stop_meter();
         }
         self.sound_scroll = 0.0;
         self.sound_input = false;
@@ -1376,14 +1380,14 @@ impl Settings {
             }
         }
         if let Some(grab) = self.sidebar_drag {
-            if let (Some(p), Some(l)) = (p, layout(size)) {
-                if let Some(bar) = sidebar_scrollbar(l.sidebar, self.sidebar_scroll, &self.query) {
-                    let y = design_point(p)[1] as f32;
-                    let old = self.sidebar_scroll;
-                    self.sidebar_scroll = bar.scroll_at(y, grab);
-                    self.hover = Some(Hit::SidebarScrollbar);
-                    return old != self.sidebar_scroll;
-                }
+            if let (Some(p), Some(l)) = (p, layout(size))
+                && let Some(bar) = sidebar_scrollbar(l.sidebar, self.sidebar_scroll, &self.query)
+            {
+                let y = design_point(p)[1] as f32;
+                let old = self.sidebar_scroll;
+                self.sidebar_scroll = bar.scroll_at(y, grab);
+                self.hover = Some(Hit::SidebarScrollbar);
+                return old != self.sidebar_scroll;
             }
             self.sidebar_drag = None;
             self.hover = None;
@@ -1831,16 +1835,15 @@ impl Settings {
         match target {
             Some(Hit::Search) => {}
             Some(Hit::SidebarScrollbar) => {
-                if let Some(l) = layout(size) {
-                    if let Some(bar) =
+                if let Some(l) = layout(size)
+                    && let Some(bar) =
                         sidebar_scrollbar(l.sidebar, self.sidebar_scroll, &self.query)
-                    {
-                        let y = design_point(p)[1] as f32;
-                        let grab = bar.grab_offset(y);
-                        self.sidebar_scroll = bar.scroll_at(y, grab);
-                        self.sidebar_drag = Some(grab);
-                        self.hover = Some(Hit::SidebarScrollbar);
-                    }
+                {
+                    let y = design_point(p)[1] as f32;
+                    let grab = bar.grab_offset(y);
+                    self.sidebar_scroll = bar.scroll_at(y, grab);
+                    self.sidebar_drag = Some(grab);
+                    self.hover = Some(Hit::SidebarScrollbar);
                 }
             }
             Some(Hit::ClearSearch) => self.edit_search("", false, true),
@@ -2193,10 +2196,8 @@ impl Settings {
                     self.notification_save("duration", toml_edit::value(i64::from(*value)));
                 }
             }
-            Some(2) => {
-                if i < NOTIFICATION_COUNTS.len() {
-                    self.notification_save("max_visible", toml_edit::value((i + 1) as i64));
-                }
+            Some(2) if i < NOTIFICATION_COUNTS.len() => {
+                self.notification_save("max_visible", toml_edit::value((i + 1) as i64));
             }
             _ => {}
         }
@@ -2240,10 +2241,10 @@ impl Settings {
         };
         let now = std::time::Instant::now();
         let old = self.notification_app.take();
-        if let Some(old) = old.as_ref() {
-            if let Some(m) = self.notification_app_motion.get_mut(old) {
-                m.retarget(false, now);
-            }
+        if let Some(old) = old.as_ref()
+            && let Some(m) = self.notification_app_motion.get_mut(old)
+        {
+            m.retarget(false, now);
         }
         if old.as_ref() != Some(&key) {
             let app = self
@@ -2338,23 +2339,23 @@ impl Settings {
         let view = self.notification_scroll_view(c);
         let scroll = self.notification_scroll.min(self.notification_limit(c));
         let row = |top, i| notification_row(c, top, i, scroll);
-        if self.notification_tab == 0 {
-            if let Some(kind) = self.notification_menu.kind {
-                if contains(view, p) {
-                    let header = notification_picker_rect(row(372.0, kind));
-                    if let Some(hit) = notification_menu_hit(
-                        kind,
-                        header,
-                        self.notification_menu.animation.open,
-                        self.notification_menu.animation.phase,
-                        self.notification_menu.gap(),
-                        p,
-                    ) {
-                        return Some(hit);
-                    }
-                } else if self.notification_menu.animation.open {
-                    return Some(Hit::NotificationMenuDismiss);
+        if self.notification_tab == 0
+            && let Some(kind) = self.notification_menu.kind
+        {
+            if contains(view, p) {
+                let header = notification_picker_rect(row(372.0, kind));
+                if let Some(hit) = notification_menu_hit(
+                    kind,
+                    header,
+                    self.notification_menu.animation.open,
+                    self.notification_menu.animation.phase,
+                    self.notification_menu.gap(),
+                    p,
+                ) {
+                    return Some(hit);
                 }
+            } else if self.notification_menu.animation.open {
+                return Some(Hit::NotificationMenuDismiss);
             }
         }
         if !contains(view, p) {
@@ -2434,13 +2435,15 @@ impl Settings {
         Self::dropdown_picker(
             root,
             header,
-            &self.notification_value(kind),
-            &items,
-            self.notification_selected(kind),
-            self.hover == Some(notification_picker_hit(kind)),
-            hovered,
-            gap,
-            opacity,
+            Dropdown {
+                tone: &self.notification_value(kind),
+                items: &items,
+                selected: self.notification_selected(kind),
+                hovered: self.hover == Some(notification_picker_hit(kind)),
+                hover_item: hovered,
+                gap,
+                opacity,
+            },
         );
     }
     pub fn displays_active(&self) -> bool {
@@ -2474,7 +2477,7 @@ impl Settings {
     }
     fn display_header(&self, c: Rect, kind: usize, scroll: f32) -> Rect {
         let [x, y, w, h] = notification_row(c, self.display_top(), kind, scroll).0;
-        let width = (w * 0.46).min(180.0).max(100.0);
+        let width = (w * 0.46).clamp(100.0, 180.0);
         Rect([x + w - 12.0 - width, y + 4.0, width, h - 8.0])
     }
     fn display_choices(&self, kind: usize) -> Vec<crate::displays::Choice> {
@@ -2549,32 +2552,32 @@ impl Settings {
         if !self.display_motion.open {
             return;
         }
-        if let Some(kind) = self.display_menu {
-            if let Some(choice) = self.display_choices(kind).get(i) {
-                if kind == 2 && choice.value == "custom" {
-                    if let Some(o) = self.displays.output() {
-                        self.display_custom =
-                            Some((o.name.clone(), crate::displays::scale_text(o.scale)));
-                    }
-                    self.search_focused = false;
-                    self.notification_search_focused = false;
-                    self.display_menu = None;
-                    self.display_motion = Default::default();
-                    self.hover = None;
-                    return;
+        if let Some(kind) = self.display_menu
+            && let Some(choice) = self.display_choices(kind).get(i)
+        {
+            if kind == 2 && choice.value == "custom" {
+                if let Some(o) = self.displays.output() {
+                    self.display_custom =
+                        Some((o.name.clone(), crate::displays::scale_text(o.scale)));
                 }
-                let field = match kind {
-                    0 | 1 => "mode",
-                    2 => "scale",
-                    _ => "transform",
-                };
-                if self
-                    .displays
-                    .output()
-                    .is_some_and(|o| !crate::displays::selected(o, kind, choice))
-                {
-                    self.displays.start(field, &choice.value);
-                }
+                self.search_focused = false;
+                self.notification_search_focused = false;
+                self.display_menu = None;
+                self.display_motion = Default::default();
+                self.hover = None;
+                return;
+            }
+            let field = match kind {
+                0 | 1 => "mode",
+                2 => "scale",
+                _ => "transform",
+            };
+            if self
+                .displays
+                .output()
+                .is_some_and(|o| !crate::displays::selected(o, kind, choice))
+            {
+                self.displays.start(field, &choice.value);
             }
         }
         self.display_menu = None;
@@ -2582,7 +2585,7 @@ impl Settings {
         self.hover = None;
     }
     fn custom_scale_rect(c: Rect) -> Rect {
-        let [x, y, w, h] = Self::display_confirm(c, false).0;
+        let [x, y, _w, h] = Self::display_confirm(c, false).0;
         Rect([x - 104.0, y, 96.0, h])
     }
     fn apply_custom_scale(&mut self) {
@@ -2727,13 +2730,15 @@ impl Settings {
         Self::dropdown_picker(
             root,
             self.display_header(c, kind, scroll),
-            current,
-            &items,
-            selected,
-            self.hover == Some(Hit::DisplayPicker(kind)),
-            hover,
-            gap,
-            opacity,
+            Dropdown {
+                tone: current,
+                items: &items,
+                selected,
+                hovered: self.hover == Some(Hit::DisplayPicker(kind)),
+                hover_item: hover,
+                gap,
+                opacity,
+            },
         );
     }
     fn display_scene(&self, root: &mut LayerNode, c: Rect) {
@@ -3090,10 +3095,11 @@ impl Settings {
                 &self.notification_query,
                 self.notification_search_focused,
             );
-            if self.notification_query.is_empty() && !self.notification_search_focused {
-                if let Some(label) = text.label.as_mut() {
-                    label.text = "Search applications".into();
-                }
+            if self.notification_query.is_empty()
+                && !self.notification_search_focused
+                && let Some(label) = text.label.as_mut()
+            {
+                label.text = "Search applications".into();
             }
             root.children.push(text);
             if !self.notification_query.is_empty() {
@@ -3410,21 +3416,21 @@ impl Settings {
             ));
         }
         // Paint the expanded picker last, above every row, without moving layout.
-        if self.notification_tab == 0 {
-            if let Some(kind) = self.notification_menu.kind {
-                let mut overlay = LayerNode {
-                    clip: Some(view),
-                    ..Default::default()
-                };
-                self.notification_picker(
-                    &mut overlay,
-                    notification_picker_rect(row(372.0, kind)),
-                    kind,
-                    self.notification_menu.gap(),
-                    self.notification_menu.animation.opacity(),
-                );
-                root.children.push(overlay);
-            }
+        if self.notification_tab == 0
+            && let Some(kind) = self.notification_menu.kind
+        {
+            let mut overlay = LayerNode {
+                clip: Some(view),
+                ..Default::default()
+            };
+            self.notification_picker(
+                &mut overlay,
+                notification_picker_rect(row(372.0, kind)),
+                kind,
+                self.notification_menu.gap(),
+                self.notification_menu.animation.opacity(),
+            );
+            root.children.push(overlay);
         }
     }
     fn change_position(&mut self, up: bool) {
@@ -3971,7 +3977,7 @@ impl Settings {
             });
         }
 
-        let [x, y, _, h] = search.0;
+        let [x, y, _, _h] = search.0;
         let [shadow, glass] = liquid_control_appearance(
             search_glass_surface(search, self.search_focused, self.material_level(), liquid),
             phase,
@@ -5298,12 +5304,11 @@ impl Settings {
             SoundHit::Tab(input) => {
                 if self.sound_input != input {
                     self.release();
-                    if !input {
-                        if let Some(a) = self.audio.as_mut() {
-                            if a.measuring {
-                                a.toggle_meter();
-                            }
-                        }
+                    if !input
+                        && let Some(a) = self.audio.as_mut()
+                        && a.measuring
+                    {
+                        a.toggle_meter();
                     }
                     self.scroll_motion[2].cancel();
                     self.sound_input = input;
@@ -5350,23 +5355,23 @@ impl Settings {
                 let Some(name) = self.sound_devices().get(index).map(|d| d.name.clone()) else {
                     return;
                 };
-                if let Some(a) = self.audio.as_mut() {
-                    if a.requested_device(input) != name.as_str() {
-                        if input && a.measuring {
-                            a.toggle_meter();
-                        }
-                        a.send(Action::Device(input, name));
+                if let Some(a) = self.audio.as_mut()
+                    && a.requested_device(input) != name.as_str()
+                {
+                    if input && a.measuring {
+                        a.toggle_meter();
                     }
+                    a.send(Action::Device(input, name));
                 }
             }
             SoundHit::MenuItem(index) => {
-                if self.alert_animation.open {
-                    if let Some((key, _)) = ALERT_ITEMS.get(index) {
-                        let mut prefs = self.config.sound.clone();
-                        prefs.alert_sound = (*key).into();
-                        self.save_sound(prefs);
-                        self.set_alert_open(false);
-                    }
+                if self.alert_animation.open
+                    && let Some((key, _)) = ALERT_ITEMS.get(index)
+                {
+                    let mut prefs = self.config.sound.clone();
+                    prefs.alert_sound = (*key).into();
+                    self.save_sound(prefs);
+                    self.set_alert_open(false);
                 }
             }
             SoundHit::DismissMenu => {
@@ -5474,28 +5479,29 @@ impl Settings {
         Self::dropdown_picker(
             root,
             header,
-            tone,
-            &items,
-            selected,
-            self.hover == Some(Hit::Audio(SoundHit::AlertSound)),
-            hover,
-            gap,
-            opacity,
+            Dropdown {
+                tone,
+                items: &items,
+                selected,
+                hovered: self.hover == Some(Hit::Audio(SoundHit::AlertSound)),
+                hover_item: hover,
+                gap,
+                opacity,
+            },
         );
     }
     // Shared Sound/Notifications overlay: one surface, same typography,
     // shadow, arrow, checkmark and reveal animation.
-    fn dropdown_picker(
-        root: &mut LayerNode,
-        header: Rect,
-        tone: &str,
-        items: &[&str],
-        selected: Option<usize>,
-        hovered: bool,
-        hover_item: Option<usize>,
-        gap: f32,
-        opacity: f32,
-    ) {
+    fn dropdown_picker(root: &mut LayerNode, header: Rect, menu: Dropdown<'_>) {
+        let Dropdown {
+            tone,
+            items,
+            selected,
+            hovered,
+            hover_item,
+            gap,
+            opacity,
+        } = menu;
         let [x, y, w, h] = header.0;
         let list_height = ALERT_ROW * items.len() as f32 + 10.0;
         let rect = alert_surface(header, gap);
@@ -6272,7 +6278,7 @@ fn alert_overlay_hit(
         rect.0[0] + 2.0,
         rect.0[1],
         rect.0[2] - 4.0,
-        (gap - 2.0).max(0.0).min(ALERT_HEIGHT),
+        (gap - 2.0).clamp(0.0, ALERT_HEIGHT),
     ]);
     if open && phase > 0.35 && contains(visible, p) {
         for i in 0..ALERT_ITEMS.len() {
@@ -6288,7 +6294,7 @@ fn alert_overlay_hit(
     }
 }
 fn meter_count(level: u8) -> usize {
-    (usize::from(level.min(100)) * METER_SEGMENTS + 99) / 100
+    (usize::from(level.min(100)) * METER_SEGMENTS).div_ceil(100)
 }
 fn audio_icon(input: bool, d: Option<&crate::audio::Device>) -> &'static str {
     if input {
@@ -7230,8 +7236,10 @@ mod tests {
     }
     #[test]
     fn sidebar_search_filters_rows_and_resets_scroll() {
-        let mut s = Settings::default();
-        s.sidebar_scroll = 100.0;
+        let mut s = Settings {
+            sidebar_scroll: 100.0,
+            ..Default::default()
+        };
         s.edit_search("app", false, false);
         assert_eq!(filtered_pages(&s.query), vec![Page::Appearance]);
         assert_eq!(s.sidebar_scroll, 0.0);
@@ -7639,10 +7647,7 @@ mod sidebar_drag_tests {
                     hit(size, Page::General, [x as f64, y as f64], limit * 0.4, ""),
                     Some(Hit::SidebarScrollbar)
                 );
-                assert_eq!(
-                    sidebar_scrollbar(l.sidebar, 0.0, "__no_matching_page__").is_none(),
-                    true
-                );
+                assert!(sidebar_scrollbar(l.sidebar, 0.0, "__no_matching_page__").is_none());
             }
         }
     }

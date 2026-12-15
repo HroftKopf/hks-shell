@@ -298,19 +298,29 @@ struct Uniforms {
 
 // Portable minimum uniform binding limit (16 KiB).
 const _: () = assert!(std::mem::size_of::<Uniforms>() <= 16 * 1024);
+struct PanelGeometry<'a> {
+    curve: &'a crate::geometry::Curve,
+    continuous: bool,
+    pad_px: u32,
+    destination: Option<(i32, i32)>,
+    visual_height: Option<f32>,
+}
+
 impl Uniforms {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         params: &GlassParams,
         context: RenderContext,
         scene: Scene,
-        curve: &crate::geometry::Curve,
-        continuous: bool,
-        pad_px: u32,
-        destination: Option<(i32, i32)>,
+        geometry: PanelGeometry<'_>,
         inner_curves: &mut CurveCache,
-        visual_height: Option<f32>,
     ) -> Self {
+        let PanelGeometry {
+            curve,
+            continuous,
+            pad_px,
+            destination,
+            visual_height,
+        } = geometry;
         let SelectionPaint {
             sel_top,
             sel_height,
@@ -529,6 +539,36 @@ fn non_outdated_acquisitions_do_not_reconfigure() {
     assert!(acquire_with_retry(|| None, || panic!("invalid surface")).is_none());
 }
 
+/// Configuration shared by a fresh renderer and an existing GPU context
+/// being attached to a new Wayland surface.
+#[derive(Clone, Copy)]
+pub(crate) struct SurfaceConfig {
+    pub size: (u32, u32),
+    pub scale: f32,
+    pub params: GlassParams,
+    pub continuous: bool,
+    pub canvas_height: Option<u32>,
+}
+
+#[derive(Default)]
+pub(crate) struct ResultRows<'a> {
+    pub titles: &'a [String],
+    pub subtitles: &'a [String],
+    pub icons: &'a [Option<String>],
+    pub own_icon_tiles: &'a [bool],
+    pub compact: bool,
+    pub emphasize: bool,
+    pub selected: usize,
+}
+
+struct RowShapeKey {
+    width: u32,
+    compact: bool,
+    emphasize: bool,
+    titles: Vec<String>,
+    subtitles: Vec<String>,
+}
+
 pub struct Renderer {
     surface: Option<wgpu::Surface<'static>>,
     instance: wgpu::Instance,
@@ -545,7 +585,7 @@ pub struct Renderer {
     transition_pose: [f32; 4],
     uniform_buffer: wgpu::Buffer,
     uniforms_dirty: std::cell::Cell<bool>,
-    row_shape_key: Option<(u32, bool, bool, Vec<String>, Vec<String>)>,
+    row_shape_key: Option<RowShapeKey>,
     hint_shape_key: Option<(u32, Vec<String>, Vec<String>)>,
     input_shape_key: Option<String>,
     chip_shape_key: Option<String>,
@@ -715,49 +755,19 @@ impl Renderer {
     pub fn new(
         display_ptr: *mut c_void,
         surface_ptr: *mut c_void,
-        width: u32,
-        height: u32,
-        render_scale: f32,
-        params: GlassParams,
+        config: SurfaceConfig,
         icon_cache: Rc<RefCell<IconCache>>,
-        continuous: bool,
-        canvas_height: Option<u32>,
     ) -> Self {
-        Self::initialize(
-            display_ptr,
-            surface_ptr,
-            width,
-            height,
-            render_scale,
-            params,
-            icon_cache,
-            continuous,
-            true,
-            canvas_height,
-        )
+        Self::initialize(display_ptr, surface_ptr, config, icon_cache, true)
     }
 
     pub fn prewarm(
         display_ptr: *mut c_void,
         surface_ptr: *mut c_void,
-        width: u32,
-        height: u32,
-        params: GlassParams,
+        config: SurfaceConfig,
         icon_cache: Rc<RefCell<IconCache>>,
-        continuous: bool,
     ) -> Self {
-        Self::initialize(
-            display_ptr,
-            surface_ptr,
-            width,
-            height,
-            1.0,
-            params,
-            icon_cache,
-            continuous,
-            false,
-            None,
-        )
+        Self::initialize(display_ptr, surface_ptr, config, icon_cache, false)
     }
 
     /// Some drivers defer compilation until the first draw. Submit the real
@@ -779,7 +789,7 @@ impl Renderer {
         self.set_hints(&[], &[]);
         self.set_answer(None);
         self.set_calc_expr(None);
-        self.set_results(&[], &[], &[], &[], false, false, 0);
+        self.set_results(ResultRows::default());
         // Exercise the transition pass as well as the content underneath.
         self.set_transition([1.0, 1.0, 0.5, 0.0]);
         self.draw_to(target.view);
@@ -802,15 +812,17 @@ impl Renderer {
     fn initialize(
         display_ptr: *mut c_void,
         surface_ptr: *mut c_void,
-        width: u32,
-        height: u32,
-        render_scale: f32,
-        params: GlassParams,
+        config: SurfaceConfig,
         icon_cache: Rc<RefCell<IconCache>>,
-        continuous: bool,
         attach: bool,
-        canvas_height: Option<u32>,
     ) -> Self {
+        let SurfaceConfig {
+            size: (width, height),
+            scale: render_scale,
+            params,
+            continuous,
+            canvas_height,
+        } = config;
         let instance = gpu_instance();
 
         let surface = Self::create_surface(&instance, display_ptr, surface_ptr)
@@ -1012,12 +1024,14 @@ impl Renderer {
                 },
                 presentation: Presentation::default(),
             },
-            &curve,
-            continuous,
-            pad_px,
-            None,
+            PanelGeometry {
+                curve: &curve,
+                continuous,
+                pad_px,
+                destination: None,
+                visual_height: None,
+            },
             &mut inner_curves,
-            None,
         );
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("glass uniforms"),
@@ -1237,16 +1251,16 @@ impl Renderer {
 
     /// Set the result rows: title, (possibly empty) subtitle, and optional icon
     /// name per row.
-    pub fn set_results(
-        &mut self,
-        titles: &[String],
-        subtitles: &[String],
-        icons: &[Option<String>],
-        own_icon_tiles: &[bool],
-        compact: bool,
-        emphasize: bool,
-        selected: usize,
-    ) {
+    pub fn set_results(&mut self, rows: ResultRows<'_>) {
+        let ResultRows {
+            titles,
+            subtitles,
+            icons,
+            own_icon_tiles,
+            compact,
+            emphasize,
+            selected,
+        } = rows;
         let attrs = Attrs::new().family(Family::Name("Inter"));
         let base = if compact { COMPACT_FONT } else { RESULT_FONT };
         // Empty-state message (a single informational row) reads a bit large.
@@ -1256,12 +1270,12 @@ impl Renderer {
         let lw = self.context.logical.0 as f32;
         let bh = (titles.len() as f32 + 1.0) * ROW_H;
         let width = self.context.logical.0;
-        let changed = !self.row_shape_key.as_ref().is_some_and(|(w, c, e, t, s)| {
-            *w == width
-                && *c == compact
-                && *e == emphasize
-                && t.as_slice() == titles
-                && s.as_slice() == subtitles
+        let changed = !self.row_shape_key.as_ref().is_some_and(|key| {
+            key.width == width
+                && key.compact == compact
+                && key.emphasize == emphasize
+                && key.titles == titles
+                && key.subtitles == subtitles
         });
         if changed {
             self.glyphs_dirty = true;
@@ -1285,13 +1299,13 @@ impl Renderer {
                 .set_text(&subtitles.join("\n"), &attrs, Shaping::Advanced, None);
             self.subs_buffer
                 .shape_until_scroll(&mut self.font_system, false);
-            self.row_shape_key = Some((
+            self.row_shape_key = Some(RowShapeKey {
                 width,
                 compact,
                 emphasize,
-                titles.to_vec(),
-                subtitles.to_vec(),
-            ));
+                titles: titles.to_vec(),
+                subtitles: subtitles.to_vec(),
+            });
         }
 
         // Empty-state rows carry no icon tile — just the message at the left pad.
@@ -1918,8 +1932,7 @@ impl Renderer {
             self.hint_shape_key = None;
             self.input_shape_key = None;
             self.chip_shape_key = None;
-            self.text_buffer
-                .set_size(Some(width as f32), Some(BAR_H as f32));
+            self.text_buffer.set_size(Some(width as f32), Some(BAR_H));
             self.icon_anchor
                 .set_size(Some(width as f32), Some(height as f32));
             self.rebuild_mode_glyphs();
@@ -1973,12 +1986,14 @@ impl Renderer {
             &self.params,
             self.context,
             self.paint_scene(),
-            &self.curve,
-            self.continuous,
-            self.pad_px,
-            self.destination,
+            PanelGeometry {
+                curve: &self.curve,
+                continuous: self.continuous,
+                pad_px: self.pad_px,
+                destination: self.destination,
+                visual_height: self.visual_height,
+            },
             &mut self.inner_curves.borrow_mut(),
-            self.visual_height,
         );
         if let Some(height) = self.visual_height {
             uniforms.resolution[1] = height;
@@ -2087,17 +2102,6 @@ impl Renderer {
     /// picks them up.
     pub fn set_transition(&mut self, pose: [f32; 4]) {
         self.transition_pose = pose;
-    }
-
-    pub fn set_intro(&mut self, scale_x: f32, scale_y: f32, fade: f32) {
-        let fade_changed = self.presentation.update(scale_x, scale_y, fade);
-        // Colored mode icons bake their alpha into the composed glyph, so refade
-        // them when the opacity changes (cheap — composes are cached by bucket).
-        if fade_changed {
-            self.glyphs_dirty = true;
-            self.rebuild_mode_glyphs();
-        }
-        self.write_uniforms();
     }
 
     pub(crate) fn visible_panel_height(&self) -> f32 {
@@ -2269,8 +2273,7 @@ impl Renderer {
                 1.0 - self.mode_stretch,
                 destination,
                 (sx, sy),
-                self.pad_px as f32 * vx,
-                self.pad_px as f32 * vy,
+                [self.pad_px as f32 * vx, self.pad_px as f32 * vy],
             );
         }
         if h <= BAR_H + 0.01 {
@@ -2384,13 +2387,15 @@ impl Renderer {
         &mut self,
         display_ptr: *mut c_void,
         surface_ptr: *mut c_void,
-        width: u32,
-        height: u32,
-        scale: f32,
-        params: GlassParams,
-        continuous: bool,
-        canvas_height: Option<u32>,
+        config: SurfaceConfig,
     ) -> bool {
+        let SurfaceConfig {
+            size: (width, height),
+            scale,
+            params,
+            continuous,
+            canvas_height,
+        } = config;
         if self.surface.is_some() || !scale.is_finite() || scale <= 0.0 || width == 0 || height == 0
         {
             return false;
@@ -2727,8 +2732,7 @@ impl Renderer {
                     body_width,
                     visible_h,
                     self.params.radius,
-                    sx,
-                    sy,
+                    [sx, sy],
                     rim,
                     [clip_left, clip_top, clip_right, clip_bottom],
                 )
@@ -2988,7 +2992,7 @@ impl Renderer {
                     let detailed = self
                         .row_shape_key
                         .as_ref()
-                        .and_then(|key| key.4.get(i))
+                        .and_then(|key| key.subtitles.get(i))
                         .is_some_and(|s| !s.is_empty())
                         && self.row_count > 0.0;
                     if top >= band_bot {
@@ -3106,20 +3110,17 @@ impl Renderer {
         }
         drop(glyphs);
         let encode = crate::perf::span(crate::perf::Stage::Encode);
-        let symbol_context = self.context;
-        let [symbol_sx, symbol_sy] = symbol_context.raster_scale();
         let draw_mode_symbols = self.mode_symbols.prepare(
             &self.queue,
-            symbol_context.logical.0 as f32,
-            symbol_context.logical.1 as f32,
-            symbol_sx,
-            symbol_sy,
-            self.mode_stretch,
-            self.mode_merging,
-            self.mode_pos,
-            self.mode_hover,
-            self.params.palette.symbol,
-            self.presentation.opacity,
+            self.context,
+            mode_symbols::ModePaint {
+                stretch: self.mode_stretch,
+                merging: self.mode_merging,
+                selected: self.mode_pos,
+                hover: self.mode_hover,
+                symbol: self.params.palette.symbol,
+                opacity: self.presentation.opacity,
+            },
         );
 
         let mut encoder = self
@@ -3189,12 +3190,14 @@ impl Renderer {
                     .expect("result text render failed");
             }
             self.result_effect.encode_overlay(
-                &self.queue,
-                &mut encoder,
-                source_view.as_ref().unwrap_or(&view),
+                composition::CompositeTarget {
+                    queue: &self.queue,
+                    encoder: &mut encoder,
+                    destination: source_view.as_ref().unwrap_or(&view),
+                    scale: self.render_scale,
+                    size: (self.config.width, self.config.height),
+                },
                 result_blur,
-                self.render_scale,
-                (self.config.width, self.config.height),
                 self.pad_px,
                 &result_clip_bands,
             );
@@ -3216,13 +3219,15 @@ impl Renderer {
                 scale::canvas_paint_height(h, self.render_scale, self.pad_px, self.config.height)
             });
             self.root_effect.encode(
-                &self.queue,
-                &mut encoder,
-                &view,
+                composition::CompositeTarget {
+                    queue: &self.queue,
+                    encoder: &mut encoder,
+                    destination: &view,
+                    scale: self.render_scale,
+                    size: (self.config.width, self.config.height),
+                },
                 self.transition_pose,
-                self.render_scale,
                 [self.config.width as f32 * 0.5, center_y],
-                (self.config.width, self.config.height),
                 paint_bottom,
             );
         }

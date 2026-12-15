@@ -1,6 +1,5 @@
 //! Isolated composition of positioned panels. The legacy launcher does not
 //! instantiate this backend. One reusable texture per simultaneous group depth.
-#![allow(dead_code)]
 use super::{
     hierarchy::{CompositeCommand, LayerNode, PositionedPanel, Rect},
     panels::{Panel, PanelRenderer, PanelUniform},
@@ -365,25 +364,23 @@ impl GroupRenderer {
                     }
                 }
                 CompositeCommand::Text(label, clip) => {
-                    if let Some(scissor) = glyph_scissor(clip, context) {
-                        if self
+                    if let Some(scissor) = glyph_scissor(clip, context)
+                        && self
                             .text
                             .prepare(device, queue, text_slot, &label, clip, context)
-                        {
-                            draws.push((groups.len(), PreparedDraw::Text(text_slot, scissor)));
-                            text_slot += 1;
-                        }
+                    {
+                        draws.push((groups.len(), PreparedDraw::Text(text_slot, scissor)));
+                        text_slot += 1;
                     }
                 }
                 CompositeCommand::Icon(icon, clip) => {
-                    if let Some(scissor) = glyph_scissor(clip, context) {
-                        if self
+                    if let Some(scissor) = glyph_scissor(clip, context)
+                        && self
                             .text
                             .prepare_icon(device, queue, text_slot, &icon, clip, context)
-                        {
-                            draws.push((groups.len(), PreparedDraw::Text(text_slot, scissor)));
-                            text_slot += 1;
-                        }
+                    {
+                        draws.push((groups.len(), PreparedDraw::Text(text_slot, scissor)));
+                        text_slot += 1;
                     }
                 }
                 CompositeCommand::End => {
@@ -696,14 +693,6 @@ fn begin<'a>(
 ) -> wgpu::RenderPass<'a> {
     super::composition::begin_color_pass(encoder, view, load, "group composition")
 }
-fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
-    drop(begin(
-        encoder,
-        view,
-        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-    ));
-}
-
 // Use inward rounding: a text or icon pixel may never straddle the
 // protected header boundary, even when glyphon produces rounded vertices.
 fn glyph_scissor(clip: Rect, context: RenderContext) -> Option<[u32; 4]> {

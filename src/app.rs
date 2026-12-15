@@ -48,8 +48,8 @@ use wayland_protocols::ext::background_effect::v1::client::{
 
 use crate::config::Config;
 use crate::renderer::{
-    BAR_H, GlassParams, IconCache, RESULTS_TOP, ROW_H, Renderer, SECTION_GAP, row_at, row_offset,
-    scrollbar_track_bottom,
+    BAR_H, GlassParams, IconCache, RESULTS_TOP, ROW_H, Renderer, ResultRows, SECTION_GAP,
+    SurfaceConfig, row_at, row_offset, scrollbar_track_bottom,
 };
 use crate::search::{Action, Mode, ResultSource, Scope, Search, SearchRequest, SearchResult};
 
@@ -112,17 +112,8 @@ fn config_stamp_detects_atomic_replacement() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// Evaluate a CSS cubic-bezier(x1,y1,x2,y2) easing at time `t` in 0..1.
-/// Solves bez_x(u)=t by bisection, then returns bez_y(u) (can exceed 1 for an
-/// overshoot when y1/y2 > 1). Returns exactly 1.0 at t=1.
-
-/// Open/close stretch geometry. The panel first appears stretched
-/// Launcher spawn animation: the whole panel opens slightly larger and fully
-/// transparent, then shrinks to its resting size while fading opaque — a gentle
-/// overshoot (one soft settle), not a bounce. Essentially a uniform scale
-/// (horizontal component near nil) about the top-centre, plus an opacity fade.
-/// Driven off a fixed clock; the first presented frame is already the opened
-/// (1.035 / opacity-0) state, so there's no flash of the resting size.
+/// The opening stretch and fade share a clock. The first frame starts
+/// transparent at 115% width and 95% height.
 const INTRO_DUR: f32 = 0.230;
 const CLOSE_DUR: f32 = 0.100;
 const CLOSE_BLUR_DELAY: Duration = Duration::from_millis(60);
@@ -164,8 +155,6 @@ fn kind_hint(source: ResultSource, icon: Option<&str>) -> String {
         ResultSource::App => "app".to_string(),
         ResultSource::Clipboard => "clipboard".to_string(),
         ResultSource::Calculator => "calc".to_string(),
-        ResultSource::FileContent => "content".to_string(),
-        ResultSource::DirectorySuggestion => "folder".to_string(),
         #[cfg(not(feature = "launcher-only"))]
         ResultSource::Settings => "setting".to_string(),
         ResultSource::FileName => {
@@ -568,11 +557,14 @@ impl App {
         let mut renderer = Renderer::prewarm(
             connection.backend().display_ptr() as *mut c_void,
             probe.id().as_ptr() as *mut c_void,
-            self.surface_width as u32,
-            SURFACE_HEIGHT as u32,
-            self.glass_params,
+            SurfaceConfig {
+                size: (self.surface_width as u32, SURFACE_HEIGHT as u32),
+                scale: 1.0,
+                params: self.glass_params,
+                continuous: self.background_manager.is_some() && self.blur_supported,
+                canvas_height: None,
+            },
             self.icon_cache.clone(),
-            self.background_manager.is_some() && self.blur_supported,
         );
         // Renderer::prewarm drops the WGPU probe before returning.
         probe.destroy();
@@ -821,11 +813,11 @@ impl App {
         self.intro_armed = false;
         self.dirty = false;
         if let Some(mut ui) = self.ui.take() {
-            if crate::gpu_persistence_enabled() {
-                if let Some(mut renderer) = ui.renderer.take() {
-                    renderer.detach_surface();
-                    self.parked_renderer = Some(renderer);
-                }
+            if crate::gpu_persistence_enabled()
+                && let Some(mut renderer) = ui.renderer.take()
+            {
+                renderer.detach_surface();
+                self.parked_renderer = Some(renderer);
             }
             if let Some(effect) = &ui.background_effect {
                 effect.destroy();
@@ -874,52 +866,31 @@ impl App {
         let surface_ptr = ui.layer_surface.wl_surface().id().as_ptr() as *mut c_void;
 
         let started = Instant::now();
-        let canvas_height = ui.canvas_height.map(|h| h as u32);
-        let parked = self.parked_renderer.take();
-        let mut renderer = if let Some(mut r) = parked {
-            if r.reattach_surface(
-                display_ptr,
-                surface_ptr,
-                ui.surface_width as u32,
-                ui.surface_height as u32,
-                render_scale,
-                glass_params,
-                ui.background_effect.is_some(),
-                canvas_height,
-            ) {
-                eprintln!(
-                    "[gpu-lifetime] reused renderer in {:.3} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
-                );
-                r
-            } else {
-                drop(r);
-                eprintln!("[gpu-lifetime] incompatible surface; rebuilding renderer");
-                Renderer::new(
-                    display_ptr,
-                    surface_ptr,
-                    ui.surface_width as u32,
-                    ui.surface_height as u32,
-                    render_scale,
-                    glass_params,
-                    icon_cache.clone(),
-                    ui.background_effect.is_some(),
-                    canvas_height,
-                )
+        let config = SurfaceConfig {
+            size: (ui.surface_width as u32, ui.surface_height as u32),
+            scale: render_scale,
+            params: glass_params,
+            continuous: ui.background_effect.is_some(),
+            canvas_height: ui.canvas_height.map(|h| h as u32),
+        };
+        let mut renderer = match self.parked_renderer.take() {
+            Some(mut renderer) => {
+                if renderer.reattach_surface(display_ptr, surface_ptr, config) {
+                    eprintln!(
+                        "[gpu-lifetime] reused renderer in {:.3} ms",
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                    renderer
+                } else {
+                    drop(renderer);
+                    eprintln!("[gpu-lifetime] incompatible surface; rebuilding renderer");
+                    Renderer::new(display_ptr, surface_ptr, config, icon_cache)
+                }
             }
-        } else {
-            eprintln!("[2.2.2a] renderer created at render_scale = {render_scale}");
-            Renderer::new(
-                display_ptr,
-                surface_ptr,
-                ui.surface_width as u32,
-                ui.surface_height as u32,
-                render_scale,
-                glass_params,
-                icon_cache,
-                ui.background_effect.is_some(),
-                canvas_height,
-            )
+            None => {
+                eprintln!("[2.2.2a] renderer created at render_scale = {render_scale}");
+                Renderer::new(display_ptr, surface_ptr, config, icon_cache)
+            }
         };
         renderer.set_transition(opening_pose(0.0));
         ui.renderer = Some(renderer);
@@ -980,11 +951,11 @@ impl App {
                     self.fill_query(accept);
                     return;
                 }
-                if self.cursor == self.query.len() {
-                    if let Some((_, accept)) = self.result_completion() {
-                        self.fill_query(accept);
-                        return;
-                    }
+                if self.cursor == self.query.len()
+                    && let Some((_, accept)) = self.result_completion()
+                {
+                    self.fill_query(accept);
+                    return;
                 }
                 self.move_cursor(1);
             }
@@ -1370,8 +1341,7 @@ impl App {
                 .as_ref()
                 .and_then(|u| u.canvas_height)
                 .map_or(0.0, |capacity| {
-                    ((self.merge_list_height - BAR_H) * 0.035)
-                        .clamp(0.0, 8.0)
+                    crate::renderer::mode_selector::merge_extra(self.merge_list_height)
                         .min((available - self.merge_list_height).max(0.0))
                         .min((capacity as f32 - self.merge_list_height).max(0.0))
                 });
@@ -1629,10 +1599,8 @@ impl App {
             return None;
         }
         let result = self.results.get(self.selected)?;
-        if !matches!(
-            result.source,
-            ResultSource::App | ResultSource::FileName | ResultSource::FileContent
-        ) || !matches!(&result.action, Action::Launch { .. } | Action::Open { .. })
+        if !matches!(result.source, ResultSource::App | ResultSource::FileName)
+            || !matches!(&result.action, Action::Launch { .. } | Action::Open { .. })
         {
             return None;
         }
@@ -1826,21 +1794,21 @@ impl App {
     fn update_mode_hover(&mut self, pos: Option<(f32, f32)>) {
         let hover = pos
             .and_then(|(x, y)| self.mode_button_at(x, y))
-            .and_then(|mode| (mode.index() as usize).checked_sub(1));
-        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
-            if r.set_mode_hover(hover) {
-                self.dirty = true;
-            }
+            .and_then(|mode| mode.index().checked_sub(1));
+        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut())
+            && r.set_mode_hover(hover)
+        {
+            self.dirty = true;
         }
     }
 
     fn update_scrollbar_hover(&mut self, pos: Option<(f32, f32)>) {
         let hover =
             pos.is_some_and(|(x, y)| self.scrollbar_drag.is_some() || self.over_scrollbar(x, y));
-        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
-            if r.set_scrollbar_hover(hover) {
-                self.dirty = true;
-            }
+        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut())
+            && r.set_scrollbar_hover(hover)
+        {
+            self.dirty = true;
         }
     }
 
@@ -2444,10 +2412,10 @@ impl App {
         }
         self.tick_scroll();
         self.tick_mode();
-        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
-            if r.tick_scope_icon() {
-                self.dirty = true;
-            }
+        if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut())
+            && r.tick_scope_icon()
+        {
+            self.dirty = true;
         }
         self.tick_sel_grow();
         self.tick_panel();
@@ -2892,15 +2860,15 @@ impl App {
             // (drawn as the separator), so hide the one under the bar.
             renderer.set_separator(separator_y, big_answer.is_some());
             renderer.set_scroll_offset(self.scroll_px);
-            renderer.set_results(
-                &titles,
-                &subtitles,
-                &icons,
-                &own_icon_tiles,
-                self.mode == Mode::Clipboard,
+            renderer.set_results(ResultRows {
+                titles: &titles,
+                subtitles: &subtitles,
+                icons: &icons,
+                own_icon_tiles: &own_icon_tiles,
+                compact: self.mode == Mode::Clipboard,
                 emphasize,
-                self.selected,
-            );
+                selected: self.selected,
+            });
             renderer.set_selection(selection);
             renderer.set_hover(hover_top);
             renderer.set_caret_alpha(caret);
