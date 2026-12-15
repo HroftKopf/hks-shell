@@ -37,6 +37,10 @@ do
     sleep 0.1
 done
 pactl set-default-sink hks_ci
+# There is no compositor in this step. The independent audio probe should
+# still report a working server and valid JSON without changing its state.
+target/debug/hks-shell --doctor > "$work/doctor.log" || test "$?" -eq 1
+grep -F '[OK] pactl -f json' "$work/doctor.log"
 pacat --playback --device=hks_ci --client-name=hks-ci-music --stream-name=hks-ci-tone </dev/zero &
 player=$!
 for _ in {1..100}

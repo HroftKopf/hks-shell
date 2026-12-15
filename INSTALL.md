@@ -48,11 +48,14 @@ on every distribution. The reported development environment is Arch Linux.
 
 ## Install
 
+Use Git to get the stabilization branch and choose one install command.
+Keep the checkout for updates and removal.
+
 ```bash
-git clone https://github.com/HroftKopf/hks-shell.git
+git clone --branch fix/stabilization https://github.com/HroftKopf/hks-shell.git
 cd hks-shell
 bash install.sh --launcher
-# Or:
+# Or install Full Shell
 bash install.sh --full
 ```
 
@@ -97,6 +100,43 @@ session with a private runtime directory owned by your user (mode 0700).
 A missing, shared or symlinked directory causes a startup error. The launcher
 never places its socket in a shared temporary directory.
 
+## Diagnostics
+
+The installer runs the installed program with `--doctor` after a successful
+build and file replacement. A missing graphical session is expected over SSH
+or before login. The installation still completes. Repeat the check in a
+terminal inside the desktop session where you run the launcher.
+
+```bash
+~/.local/bin/hks-shell --edition
+~/.local/bin/hks-shell --doctor
+echo "$?"
+```
+
+The report starts with the compiled edition and ends with failure and warning
+counts. `[OK]` means a check passed. `[WARN]` points to a fallback, configuration
+issue or optional integration. Any `[FAIL]` gives the diagnostic command exit
+code 1. Otherwise it returns 0, even with warnings. The installer keeps its
+own exit status so scripts can install before a compositor is running.
+
+| Check | What to do if it fails or warns |
+| --- | --- |
+| Runtime and IPC | Use a private `XDG_RUNTIME_DIR` owned by your user (0700). Inspect any non-socket file at `hks-shell.sock` before starting the daemon. |
+| Wayland | Check `WAYLAND_DISPLAY` in the desktop session. The compositor must advertise `wl_compositor`, `zwlr_layer_shell_v1` and `wp_viewporter`. Blur, fractional scale and clipboard history depend on optional protocols. |
+| GPU | Check the Vulkan driver and any `WGPU_BACKEND` override. A CPU adapter means software rendering. Adapter selection alone does not test presentation or performance. |
+| Config | Check the reported line and types against [default.toml](config/default.toml). Diagnostics skip files over 1 MiB and leave all values intact. |
+| File and terminal launch | Install xdg-utils and a terminal emulator. Set `TERMINAL` to a single executable name or path. The probe never opens the terminal. |
+| User scopes | Check `systemctl --user` and `systemd-run --help`. Older versions without `--expand-environment` may require direct launch for literal dollar arguments. |
+| Full Shell notifications | Check the session bus, Python 3.11+, SQLite, PyGObject (Gio and GLib) and the installed bridge. Install libnotify for the test button. |
+| Full Shell audio | Run `pactl -f json info` against PulseAudio or PipeWire-Pulse. Check `timeout`, `pacat` and `parec` for controls, playback and recording. |
+| Full Shell displays and appearance | Check `NIRI_SOCKET` and `niri msg --json outputs` inside Niri. Check `swaybg`, Zenity or KDialog, and the GLib desktop schema for wallpaper and theme integration. |
+
+Diagnostics query the session without opening a window, acquiring the launcher
+socket, starting the notification bridge or changing settings. External probes
+have individual timeouts. For a failed application launch, check the message
+below the result. The daemon also logs `event=activation_failed` without the
+search term or application arguments.
+
 ## Niri integration
 
 Niri 26.04+ with `ext-background-effect-v1` is the reference for client-defined
@@ -135,7 +175,7 @@ The current defaults are maintained in [config/default.toml](config/default.toml
 Edit your own file at `$XDG_CONFIG_HOME/hks-shell/config.toml` (default:
 `~/.config/hks-shell/config.toml`).
 
-The currently available built-in theme is:
+Choose `light` (the default) or `dark` for the built-in theme.
 
 ```toml
 theme = "light"
@@ -166,12 +206,13 @@ Loading the file never rewrites it.
 
 ## Runtime options
 
-Pass environment variables to the daemon process itself, not just to a
-subsequent toggle command.
+Set these variables in the daemon environment before it starts. A later
+toggle command cannot change the running daemon's environment.
 
 | Variable | Behavior |
 | --- | --- |
-| `WGPU_BACKEND` | Vulkan by default; explicit override, e.g. `all` |
+| `HKS_LOG` | Log level, default `warn`. Use `info` or `debug` for more detail. |
+| `WGPU_BACKEND` | Vulkan by default. Set to `all` to allow other compiled backends. |
 | `HKS_LOW_MEMORY=0` | Restore upstream WGPU memory allocation hint; MemoryUsage is otherwise the default |
 | `HKS_FIXED_CANVAS=0` | Disable the fixed backing surface; enabled by default when client blur is supported |
 | `HKS_FRAME_CALLBACKS=1` | Experimental Wayland frame-callback pacing |
@@ -182,8 +223,9 @@ subsequent toggle command.
 | `HKS_MEMORY_PROFILE=1` | Memory/cache/index diagnostic counters |
 
 `HKS_LOW_MEMORY`, `HKS_FIXED_CANVAS`, `HKS_PERSIST_GPU` and `HKS_GPU_PREWARM`
-recognize the value `0`. Unset the other HKS flags to disable them. They
-are enabled by their presence, including a value of `0`.
+recognize the value `0`. Unset the profiling flags to disable them. Setting
+`HKS_PROFILE`, `HKS_GPU_PROFILE` or `HKS_MEMORY_PROFILE` enables the corresponding
+profiler even with a value of `0`.
 
 Example of the measured Stage 5 development configuration:
 
@@ -237,6 +279,12 @@ source checkout are not removed.
 cargo test --locked
 cargo build --release --locked
 ```
+
+Run `bash scripts/check_install.sh` as a regular user to test both release
+editions in a temporary home. It verifies the default installation, edition
+changes, an update without flags and two uninstall passes. It compares the
+user configuration and recent apps after each change. The missing Wayland
+session in this test is intentional.
 
 On NixOS use the included nix-shell environment. Full Shell provides
 `--settings` and the Settings search result. For `--scene-preview` or

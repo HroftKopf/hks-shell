@@ -11,7 +11,8 @@ impl Preview {
     fn needs_poll(&self) -> bool {
         let banner = matches!(self.content, Content::Notification(_));
         let settings_active = self.content.settings().is_some_and(|s| {
-            s.sound_active()
+            s.opening_config()
+                || s.sound_active()
                 || s.wallpaper_pending()
                 || s.scroll_animating()
                 || s.toggles_animating()
@@ -71,7 +72,9 @@ impl Preview {
         events: &mut wayland_client::EventQueue<Self>,
     ) {
         if self.needs_poll() {
-            events.dispatch_pending(self).expect("preview dispatch");
+            events
+                .dispatch_pending(self)
+                .unwrap_or_else(|e| crate::diagnostics::wayland_failure("dispatch", e));
             let _ = conn.flush();
             // Read close/resize events even while continuously animating.
             if let Some(guard) = events.prepare_read() {
@@ -90,7 +93,9 @@ impl Preview {
                 }
             }
         } else {
-            events.blocking_dispatch(self).expect("preview dispatch");
+            events
+                .blocking_dispatch(self)
+                .unwrap_or_else(|e| crate::diagnostics::wayland_failure("dispatch", e));
         }
     }
 }

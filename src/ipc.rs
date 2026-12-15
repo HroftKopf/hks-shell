@@ -15,7 +15,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 const TOGGLE: &[u8] = b"toggle\n";
 const MAX_CLIENTS: usize = 32;
 
-fn socket_path(runtime: Option<PathBuf>) -> io::Result<PathBuf> {
+pub(crate) fn socket_path(runtime: Option<PathBuf>) -> io::Result<PathBuf> {
     let dir = runtime.filter(|d| d.is_absolute()).ok_or_else(|| {
         io::Error::other("XDG_RUNTIME_DIR must be set to an absolute, private directory")
     })?;

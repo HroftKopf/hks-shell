@@ -53,6 +53,17 @@ done
 exit 1
 EOF
 
+# The file is executable but cannot be loaded by the kernel. A successful
+# scope handoff alone must not count as a successful application launch.
+printf '#!/nonexistent/hks-interpreter\n' > "$work/broken"
+chmod 700 "$work/broken"
+cat > "$work/data/applications/hksbroken.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=hksbroken
+Exec=$work/broken
+EOF
+
 # Starting the launcher as a service lets the test stop its entire cgroup.
 # A child which only called setsid() would be killed along with it.
 systemd-run --user --quiet --unit="$unit" --collect --wait --pipe \
@@ -71,6 +82,28 @@ do
     sleep 0.1
 done
 grep -q 'FirstPresent' "$log"
+# A failed exec leaves the query editable and the history untouched.
+wtype -s 400 -d 30 hksbroken -s 300 -k Return
+for _ in {1..100}
+do
+    if grep -Fq 'event=activation_failed' "$log"
+    then
+        break
+    fi
+    sleep 0.1
+done
+grep -F 'event=activation_failed' "$log"
+if grep -q 'app:hksbroken' "$work/state/hks-shell/recent-apps" 2>/dev/null
+then
+    echo 'Failed launch entered recent history' >&2
+    exit 1
+fi
+erase=()
+for _ in {1..9}
+do
+    erase+=(-k BackSpace)
+done
+wtype "${erase[@]}"
 # Install after startup. Finding this entry requires the live catalogue update.
 mv "$work/hksprobe.pending" "$work/data/applications/hksprobe.desktop"
 # Replace the installed binary with the search surface still visible.
@@ -86,7 +119,10 @@ sleep 1.2
 wtype -s 400 -d 30 hksprobe -s 300 -k Return
 for _ in {1..150}
 do
-    [[ -f "$work/ready" ]] && break
+    if [[ -f "$work/ready" ]] && grep -Fxq 'app:hksprobe' "$work/state/hks-shell/recent-apps" 2>/dev/null
+    then
+        break
+    fi
     sleep 0.1
 done
 cat "$work/group"

@@ -2,7 +2,7 @@
 
 use super::{App, UI_SCALE};
 use crate::renderer::{BAR_H, RESULTS_TOP, ROW_H, row_at};
-use crate::search::{Action, ResultSource, SearchResult};
+use crate::search::{Action, ResultSource};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo,
 };
@@ -62,7 +62,7 @@ impl App {
                     if !result.is_selectable() {
                         return;
                     }
-                    self.activate_result(&result);
+                    self.activate_result(result);
                 }
             }
             Keysym::Up => self.move_selection(-1),
@@ -294,26 +294,10 @@ impl App {
             return;
         }
         self.launcher.selected = idx;
-        self.activate_result(&result);
+        self.activate_result(result);
     }
 
-    /// Keep a failed request (e.g. no terminal installed) out of history.
-    /// Submit the launch before doing any usage bookkeeping.
-    fn activate_result(&mut self, result: &SearchResult) {
-        if let Err(error) = result.action.run() {
-            log::warn!("event=activation_failed error={error:?}");
-            if let Some(row) = self.launcher.results.get_mut(self.launcher.selected) {
-                row.subtitle = Some(format!("Launch failed: {error}"));
-            }
-            self.refresh();
-            return;
-        }
-        self.record_activation(result);
-        self.hide();
-    }
-
-    /// Whether design-space point `(dx, dy)` is over the calculator card's copy
-    /// button (the only place a click copies the answer).
+    /// Only clicks on the calculator copy button copy the answer.
     fn over_copy_button(&self, dx: f32, dy: f32) -> bool {
         self.launcher
             .results

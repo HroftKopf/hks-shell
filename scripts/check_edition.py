@@ -16,11 +16,12 @@ def main():
     inputs = {Path(p).resolve() for p in shlex.split(rule)[1:]}
     full = args.edition == "full"
     checks = [
-        (True, ["src/app.rs", "src/launch.rs", "src/update.rs", "src/ipc.rs", "src/search/files.rs", "src/search/calc.rs",
+        (True, ["src/doctor.rs", "src/doctor/probe.rs", "src/doctor/session.rs",
+                "src/app.rs", "src/launch.rs", "src/update.rs", "src/ipc.rs", "src/search/files.rs", "src/search/calc.rs",
                 "src/clipboard.rs", "src/clipboard/history.rs", "src/clipboard/offer.rs",
                 "src/clipboard/transfer.rs", "src/clipboard/wayland.rs", "assets/shaders/glass.wgsl"]),
         (False, ["src/clipboard/bench.rs", "src/clipboard/wayland_tests.rs"]),
-        (full, ["src/settings.rs", "src/search/settings.rs", "src/window.rs",
+        (full, ["src/doctor/shell.rs", "src/settings.rs", "src/search/settings.rs", "src/window.rs",
                 "src/notifications.rs", "src/audio.rs", "src/displays.rs",
                 "src/wallpaper.rs", "src/system_glass.rs", "src/config/shell.rs",
                 "src/renderer/groups.rs", "assets/shaders/control_glass.wgsl",

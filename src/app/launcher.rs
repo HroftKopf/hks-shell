@@ -79,19 +79,6 @@ impl App {
         }
     }
 
-    /// Record an activation into both the recent-apps history (browse) and the
-    /// personal usage store (query-affinity + frecency ranking). Only App/File
-    /// results persist usage; clipboard/calculator have no stable id.
-    pub(super) fn record_activation(&mut self, result: &SearchResult) {
-        crate::search::record(result);
-        if result.source.persists_usage()
-            && let Some(id) = &result.id
-        {
-            let term = SearchRequest::build(self.launcher.mode, &self.launcher.query).term;
-            self.search.record_usage(id, &term);
-        }
-    }
-
     /// Replace the query with `text`, move the cursor to the end, and re-run the
     /// search — used to accept an inline `in:` completion.
     pub(super) fn fill_query(&mut self, text: String) {
@@ -213,6 +200,7 @@ impl App {
 
     /// Re-run the search after the query changed, resize the panel and redraw.
     pub(super) fn on_query_changed(&mut self) {
+        self.activation.dismiss();
         self.scroll.drag = None;
         if self.modes.merging && self.modes.merge_list_height > BAR_H {
             // Do not change the height endpoint or replace rows mid-morph.

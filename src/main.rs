@@ -7,6 +7,7 @@ mod config;
 mod diagnostics;
 #[cfg(full_shell)]
 mod displays;
+mod doctor;
 mod frame;
 mod geometry;
 mod ipc;
@@ -81,15 +82,12 @@ fn main() {
         println!("{}", update::VERSION);
         return;
     }
-    if std::env::args().any(|arg| arg == "--edition") {
-        println!(
-            "{}",
-            if cfg!(not(full_shell)) {
-                "launcher"
-            } else {
-                "full"
-            }
-        );
+    // Diagnostic commands must never bind IPC, start bridges or toggle a live launcher.
+    if let Some(code) = doctor::command(std::env::args_os().nth(1).as_deref()) {
+        std::process::exit(code);
+    }
+    if std::env::args_os().any(|arg| arg == "--edition") {
+        println!("{}", doctor::EDITION);
         return;
     }
     // Reject unavailable entry points before touching IPC, Wayland or the config.
@@ -127,11 +125,11 @@ fn main() {
     }
     let mut installation = update::Installation::detect();
     log::debug!("event=daemon_start");
-    let connection =
-        Connection::connect_to_env().expect("failed to connect to the Wayland compositor");
+    let connection = Connection::connect_to_env()
+        .unwrap_or_else(|e| crate::diagnostics::wayland_failure("connect", e));
 
-    let (globals, mut event_queue) =
-        registry_queue_init::<App>(&connection).expect("failed to init Wayland registry");
+    let (globals, mut event_queue) = registry_queue_init::<App>(&connection)
+        .unwrap_or_else(|e| crate::diagnostics::wayland_failure("registry", e));
     let queue_handle = event_queue.handle();
 
     let mut app = App::new(&globals, &queue_handle);
@@ -142,7 +140,7 @@ fn main() {
     // the fallback default.
     event_queue
         .roundtrip(&mut app)
-        .expect("initial Wayland roundtrip failed");
+        .unwrap_or_else(|e| crate::diagnostics::wayland_failure("roundtrip", e));
 
     // The launcher owns the lifetime of the notification D-Bus bridge.
     #[cfg(full_shell)]
@@ -176,7 +174,7 @@ fn main() {
             let _span = crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
             event_queue
                 .dispatch_pending(&mut app)
-                .expect("Wayland event dispatch error");
+                .unwrap_or_else(|e| crate::diagnostics::wayland_failure("dispatch", e));
         }
         let Some(read_guard) = event_queue.prepare_read() else {
             continue;
@@ -199,7 +197,7 @@ fn main() {
             let _span = crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
             event_queue
                 .dispatch_pending(&mut app)
-                .expect("Wayland event dispatch error");
+                .unwrap_or_else(|e| crate::diagnostics::wayland_failure("dispatch", e));
         }
 
         app.tick_animations();

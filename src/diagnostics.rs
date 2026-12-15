@@ -37,3 +37,13 @@ pub fn init() {
 pub fn gpu_failure(event: &str, error: &str) {
     log::log!(Level::Error, "event={event} error={error:?}");
 }
+
+/// A missing compositor or required protocol is a session failure. Report
+/// the failed operation without a panic or a backtrace on the user's desktop.
+pub(crate) fn wayland_failure(operation: &str, error: impl std::fmt::Display) -> ! {
+    log::error!(
+        "event=wayland_failed operation={operation} error={:?} hint=\"Run hks-shell --doctor in your Wayland session\"",
+        error.to_string()
+    );
+    std::process::exit(1)
+}

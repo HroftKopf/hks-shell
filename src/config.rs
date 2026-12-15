@@ -315,6 +315,7 @@ impl Config {
 /// Path to the user config file (may not exist).
 pub fn path() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))

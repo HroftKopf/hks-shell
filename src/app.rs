@@ -1,5 +1,6 @@
 //! Launcher coordinator. Wayland objects and shared services live for the daemon lifetime.
 
+mod activation;
 mod frames;
 mod input;
 mod launcher;
@@ -136,6 +137,7 @@ pub struct App {
     /// once (per daemon), not on the first query of every open. Pre-warmed.
     icon_cache: Rc<RefCell<IconCache>>,
     launcher: LauncherState,
+    activation: activation::Activation,
     search: Search,
     /// Last on-screen size committed to the surface, to skip redundant resizes
     /// (the stretch spans only ~15 integer widths, so most frames are no-ops).
@@ -174,12 +176,12 @@ impl App {
 
         let compositor: wl_compositor::WlCompositor = globals
             .bind(queue_handle, 1..=6, ())
-            .expect("compositor not available");
-        let layer_shell =
-            LayerShell::bind(globals, queue_handle).expect("layer shell not available");
+            .unwrap_or_else(|e| crate::diagnostics::wayland_failure("wl_compositor", e));
+        let layer_shell = LayerShell::bind(globals, queue_handle)
+            .unwrap_or_else(|e| crate::diagnostics::wayland_failure("zwlr_layer_shell_v1", e));
         let viewporter: WpViewporter = globals
             .bind(queue_handle, 1..=1, ())
-            .expect("wp_viewporter not available");
+            .unwrap_or_else(|e| crate::diagnostics::wayland_failure("wp_viewporter", e));
         // Optional: lets us switch the pointer to a "hand" over clickable elements.
         // Absent on compositors without the cursor-shape protocol (cursor unchanged).
         let cursor_shape_manager: Option<WpCursorShapeManagerV1> =
@@ -204,6 +206,7 @@ impl App {
             presentation_trace: None,
             icon_cache,
             launcher: LauncherState::default(),
+            activation: Default::default(),
             search,
             last_commit_wh: (-1, -1),
             dirty: false,

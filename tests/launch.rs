@@ -83,6 +83,7 @@ fn scoped_exit_failure_never_relaunches_or_interprets_arguments() {
             "$(echo test)",
             "--settings",
             "--edition",
+            "--doctor",
         ])
         .arg(OsStr::from_bytes(b"file-\xff"))
         .status()
@@ -90,7 +91,7 @@ fn scoped_exit_failure_never_relaunches_or_interprets_arguments() {
     assert!(status.success());
     assert_eq!(
         f.read("done"),
-        b"two words\0\0$HOME\0$(echo test)\0--settings\0--edition\0file-\xff\0"
+        b"two words\0\0$HOME\0$(echo test)\0--settings\0--edition\0--doctor\0file-\xff\0"
     );
     assert_eq!(f.read("launches"), b"yes\n");
     assert!(
@@ -148,5 +149,64 @@ fn abandoned_scope_cannot_start_an_app() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    assert!(!f.0.join("launches").exists());
+}
+
+#[test]
+fn exec_failure_is_reported_once_direct_and_scoped() {
+    for scoped in [false, true] {
+        let f = Fixture::new(if scoped { "scoped-err" } else { "direct-err" });
+        if scoped {
+            f.script(
+                "systemd-run",
+                r#"
+                while [ "$1" != -- ]; do shift; done
+                shift
+                exec "$@"
+            "#,
+            );
+        }
+        let path = f.0.join("test app");
+        fs::write(&path, "#!/nonexistent/hks-interpreter\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = f.launch().output().unwrap();
+        assert!(!out.status.success());
+        assert_eq!(out.stdout, b"E");
+    }
+}
+
+#[test]
+fn rejection_after_go_never_falls_back_to_direct_execution() {
+    let f = Fixture::new("after-go");
+    f.script(
+        "systemd-run",
+        r#"
+        printf R
+        test "$(/bin/dd bs=1 count=1 2>/dev/null)" = G
+        printf E
+    "#,
+    );
+    f.script("test app", "echo duplicated > launches");
+    let out = f.launch().output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"E");
+    assert!(!f.0.join("launches").exists());
+}
+
+#[test]
+fn an_unconfirmed_handoff_does_not_count_as_success_or_retry() {
+    let f = Fixture::new("unconfirmed");
+    f.script(
+        "systemd-run",
+        r#"
+        printf R
+        test "$(/bin/dd bs=1 count=1 2>/dev/null)" = G
+        exec /bin/sleep 3
+    "#,
+    );
+    f.script("test app", "echo duplicated > launches");
+    let out = f.launch().output().unwrap();
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"U");
     assert!(!f.0.join("launches").exists());
 }

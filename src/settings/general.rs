@@ -23,9 +23,35 @@ impl Settings {
             return;
         }
         match crate::launch::open(&path) {
-            Ok(()) => self.status = Some("Opened the configuration file.".into()),
+            Ok(pending) => {
+                self.config_opener = Some(pending);
+                self.status = Some("Opening configuration…".into());
+            }
             Err(err) => self.status = Some(format!("Could not open configuration: {err}")),
         }
+    }
+
+    pub(crate) fn opening_config(&self) -> bool {
+        self.config_opener.is_some()
+    }
+
+    pub(crate) fn poll_config_opener(&mut self) -> bool {
+        let Some(result) = self
+            .config_opener
+            .as_mut()
+            .and_then(|pending| pending.poll())
+        else {
+            return false;
+        };
+        self.config_opener = None;
+        self.status = Some(
+            match result {
+                Ok(()) => "Sent the configuration file to xdg-open.",
+                Err(message) => message,
+            }
+            .into(),
+        );
+        true
     }
 
     pub(super) fn general_scene(&self, content: &mut LayerNode, area: Rect) {

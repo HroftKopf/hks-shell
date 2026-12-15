@@ -40,20 +40,29 @@ impl Host {
         let interactive = spec.role != WindowRole::Lab(lab::Mode::Preview);
         #[cfg(not(feature = "lab"))]
         let interactive = true;
-        let compositor: wl_compositor::WlCompositor =
-            globals.bind(qh, 1..=6, ()).expect("compositor");
+        let compositor: wl_compositor::WlCompositor = globals
+            .bind(qh, 1..=6, ())
+            .unwrap_or_else(|e| crate::diagnostics::wayland_failure("wl_compositor", e));
         let wm: Option<xdg_wm_base::XdgWmBase> = if banner {
             None
         } else {
-            Some(globals.bind(qh, 1..=6, ()).expect("xdg shell"))
+            Some(
+                globals
+                    .bind(qh, 1..=6, ())
+                    .unwrap_or_else(|e| crate::diagnostics::wayland_failure("xdg_wm_base", e)),
+            )
         };
-        let layer_shell = if banner {
-            Some(LayerShell::bind(globals, qh).expect("layer shell"))
-        } else {
-            None
-        };
-        let viewporter: wp_viewporter::WpViewporter =
-            globals.bind(qh, 1..=1, ()).expect("viewporter");
+        let layer_shell =
+            if banner {
+                Some(LayerShell::bind(globals, qh).unwrap_or_else(|e| {
+                    crate::diagnostics::wayland_failure("zwlr_layer_shell_v1", e)
+                }))
+            } else {
+                None
+            };
+        let viewporter: wp_viewporter::WpViewporter = globals
+            .bind(qh, 1..=1, ())
+            .unwrap_or_else(|e| crate::diagnostics::wayland_failure("wp_viewporter", e));
         let fs_manager: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1> =
             globals.bind(qh, 1..=1, ()).ok();
         let bg_manager: Option<bg::ExtBackgroundEffectManagerV1> = globals.bind(qh, 1..=1, ()).ok();

@@ -108,9 +108,6 @@ if [[ $profile == launcher ]]; then
 else
     put 644 config/niri/hks-shell.kdl "$data/niri.kdl"
     put 644 scripts/notification-bridge.py "$data/notification-bridge.py"
-    if ! python3 -c 'from gi.repository import Gio, GLib' >/dev/null 2>&1; then
-        echo 'Optional notification runtime missing: install python-gobject (Arch), python3-gi (Debian), or python3-gobject (Fedora).'
-    fi
 fi
 profile_tmp=$(mktemp "$data/install-profile.XXXXXX")
 printf '%s\n' "$profile" > "$profile_tmp"
@@ -126,6 +123,12 @@ case ":$PATH:" in
     *":$bin:"*) ;;
     *) printf 'Add to your login environment: export PATH="$HOME/.local/bin:$PATH"\n' ;;
 esac
+# Installation can run over SSH or before the compositor is started.
+# Keep the verified binary and show how to retry the read-only checks.
+if ! "$bin/hks-shell" --doctor
+then
+    printf 'Installed successfully. Check the failures above and rerun %s/hks-shell --doctor in your Wayland session.\n' "$bin" >&2
+fi
 printf 'Start: %s/hks-shell --daemon\n' "$bin"
 printf 'Niri visual fragment: %s/niri.kdl\n' "$data"
 echo 'Compositor configuration was not modified. See INSTALL.md.'

@@ -67,6 +67,7 @@ impl Preview {
     pub(super) fn poll_content(&mut self) {
         match &mut self.content {
             Content::Settings(s) => {
+                self.dirty |= s.poll_config_opener();
                 self.dirty |= s.poll_sound();
                 self.dirty |= s.poll_toggles();
                 self.dirty |= s.poll_system_theme();

@@ -175,20 +175,21 @@ pub enum Action {
 }
 
 impl Action {
-    pub fn run(&self) -> std::io::Result<()> {
+    pub fn run(&self) -> Result<Option<crate::launch::Pending>, &'static str> {
         match self {
             Action::Launch {
                 program,
                 args,
                 terminal,
                 working_dir,
-            } => crate::launch::application(program, args, *terminal, working_dir.as_deref()),
-            Action::Open { path } => crate::launch::open(path),
+            } => crate::launch::application(program, args, *terminal, working_dir.as_deref())
+                .map(Some),
+            Action::Open { path } => crate::launch::open(path).map(Some),
             Action::Copy { text } => {
                 crate::clipboard::set(text);
-                Ok(())
+                Ok(None)
             }
-            Action::None => Ok(()),
+            Action::None => Ok(None),
         }
     }
 }

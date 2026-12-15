@@ -419,9 +419,10 @@ impl App {
         let mut own_icon_tiles = Vec::with_capacity(rows.len());
         for result in rows {
             titles.push(result.title.clone());
-            let subtitle = result
-                .subtitle
-                .as_deref()
+            let subtitle = self
+                .activation
+                .message(result)
+                .or(result.subtitle.as_deref())
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| {

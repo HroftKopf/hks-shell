@@ -125,6 +125,14 @@ jobs:
             exit 1
           fi
           export WAYLAND_DISPLAY="$display"
+          # Probe real globals and the software Vulkan adapter without starting IPC.
+          target/debug/hks-shell --doctor | tee "$runtime/doctor.log"
+          grep -F '[OK] zwlr_layer_shell_v1' "$runtime/doctor.log"
+          grep -F '[OK] wp_viewporter' "$runtime/doctor.log"
+          grep -E '^\[(OK|WARN)\] GPU .*Vulkan' "$runtime/doctor.log"
+          grep -F 'failures=0 ' "$runtime/doctor.log"
+          test ! -e "$runtime/hks-shell.sock"
+          test ! -e "$runtime/hks-shell.lock"
           # This test owns the selection only on this private compositor.
           HOME="$build_home" HKS_TEST_CLIPBOARD=1 cargo test --offline --locked \
             --config 'profile.dev.package."*".opt-level=0' ${{ matrix.args }} \

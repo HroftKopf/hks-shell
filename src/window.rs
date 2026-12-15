@@ -98,15 +98,17 @@ pub fn run_notifications() {
 }
 
 fn run_window(request: Request) {
-    let conn = Connection::connect_to_env().expect("Wayland connection");
-    let (globals, mut events) = registry_queue_init::<Preview>(&conn).expect("registry");
+    let conn = Connection::connect_to_env()
+        .unwrap_or_else(|e| crate::diagnostics::wayland_failure("connect", e));
+    let (globals, mut events) = registry_queue_init::<Preview>(&conn)
+        .unwrap_or_else(|e| crate::diagnostics::wayland_failure("registry", e));
     let qh = events.handle();
 
     let (mut host, mut state) = Host::open(request, &globals, &qh);
     while !state.configured && !state.closed {
         events
             .blocking_dispatch(&mut state)
-            .expect("initial configure");
+            .unwrap_or_else(|e| crate::diagnostics::wayland_failure("configure", e));
     }
 
     if !state.closed {

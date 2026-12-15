@@ -69,6 +69,7 @@ impl App {
         self.input.pointer_serial = 0;
         self.input.pointer_shape = None;
         self.launcher.reset();
+        self.activation.dismiss();
         self.feedback = super::ListFeedback {
             reveal_armed: true,
             ..Default::default()
@@ -209,6 +210,7 @@ impl App {
 
     pub(super) fn hide_now(&mut self) {
         self.search.cancel();
+        self.activation.dismiss();
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
             r.collect_gpu_profile();
         }

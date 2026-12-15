@@ -36,7 +36,7 @@ pub fn stop_bridge(bridge: &mut Option<Child>) {
     }
 }
 
-pub fn start_bridge() -> Option<Child> {
+pub(crate) fn bridge_path() -> Option<std::path::PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from)
@@ -51,6 +51,11 @@ pub fn start_bridge() -> Option<Child> {
     } else {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/notification-bridge.py")
     };
+    Some(script)
+}
+
+pub fn start_bridge() -> Option<Child> {
+    let script = bridge_path()?;
     // Bind the renderer to this daemon until its bridge exits on handoff.
     let exe = format!("/proc/{}/exe", std::process::id());
     match Command::new("python3")

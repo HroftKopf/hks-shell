@@ -93,6 +93,7 @@ impl App {
     }
 
     pub fn tick_animations(&mut self) {
+        self.poll_activation();
         if self.ui.is_none() {
             return;
         }
@@ -152,7 +153,7 @@ impl App {
     pub fn frame_poll_budget(&self, elapsed: Duration) -> Duration {
         let normal = crate::frame::poll_budget(
             self.has_ui(),
-            self.has_ui() && self.needs_animation_frames(),
+            self.has_ui() && (self.activation.pending() || self.needs_animation_frames()),
             elapsed,
         );
         let Some(ui) = self.ui.as_ref() else {

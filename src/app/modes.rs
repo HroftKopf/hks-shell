@@ -117,6 +117,7 @@ impl App {
     }
 
     pub(super) fn cycle_mode_chooser(&mut self, backward: bool) {
+        self.activation.dismiss();
         if self.modes.tab_input_locked {
             return;
         }

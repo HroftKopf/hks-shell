@@ -23,7 +23,7 @@ interface, continuous-corner geometry, and a resident daemon for quick access.
   and fading/blurred result reveals.
 - Native Wayland fractional-scale support, retained glyph preparation, bounded
   icon bitmap caches and optional persistent GPU resources.
-- Built-in light glass theme, with TOML configuration for supported options.
+- Light and dark glass themes with TOML configuration.
 
 ## Screenshots
 
@@ -59,13 +59,14 @@ Rust toolchain and a working Vulkan driver is required. Niri 26.04 was used
 for graphical development. Other compositors may have different blur, scaling
 and clipboard support. X11 is not supported.
 
-Install the platform-specific prerequisites in [INSTALL.md](INSTALL.md), then:
+Install the [platform prerequisites](INSTALL.md#requirements). To test the
+stabilization branch, clone it with Git and choose one edition.
 
 ```bash
-git clone https://github.com/HroftKopf/hks-shell.git
+git clone --branch fix/stabilization https://github.com/HroftKopf/hks-shell.git
 cd hks-shell
 bash install.sh --launcher
-# Or install the complete shell:
+# Or install the complete shell
 bash install.sh --full
 ```
 
@@ -73,14 +74,23 @@ bash install.sh --full
 via TOML. **Full Shell** also compiles native settings, audio, notifications
 and their system integrations. Both production builds exclude the lab windows.
 Both use the same source and executable name. Reinstall with the other flag
-to switch; without a flag, updates keep the selected edition (new installs
-default to Full for backward compatibility). The compositor is not replaced.
+to switch. Updates without a flag keep the selected edition. A fresh install
+defaults to Full. The compositor stays in place.
 
 The installer builds from the checked-in Cargo lockfile, installs into
 `~/.local/bin`, preserves existing configuration and never edits compositor
-settings or invokes sudo. Arch Linux, Debian/Ubuntu, Fedora and NixOS installation
-paths are provided; only Arch has been exercised in the reported development
-environment. See [INSTALL.md](INSTALL.md) for Niri integration and limitations.
+settings or invokes sudo. See [INSTALL.md](INSTALL.md) for distribution
+requirements and Niri integration.
+
+The installer runs [diagnostics](INSTALL.md#diagnostics) after copying the
+files. You can repeat the check in your Wayland session at any time.
+
+```bash
+~/.local/bin/hks-shell --doctor
+```
+
+Check any `[FAIL]` lines first. A `[WARN]` identifies a degraded feature or a
+configuration issue. Diagnostics leave the running launcher and settings alone.
 
 ## Usage
 
@@ -136,8 +146,14 @@ directly. That fallback survives a normal daemon exit but shares its cgroup.
 For `.desktop` entries with `Terminal=true`, the daemon checks `$TERMINAL`
 (an executable name or path without arguments), then `xdg-terminal-exec`,
 then installed emulators such as Kitty, foot and Alacritty. For example, set
-`TERMINAL=kitty` in the daemon's environment to prefer Kitty. If no terminal
-is found, the launcher stays open and prints a diagnostic.
+`TERMINAL=kitty` in the daemon's environment to prefer Kitty.
+
+If a program, terminal, working directory or `xdg-open` is missing, the
+launcher keeps the query open and displays the reason under the result.
+A failed executable handoff, such as a script with a missing interpreter,
+also stays out of recent apps. After successful execution, the application,
+terminal or file handler owns any later errors. The launcher never retries a
+command after handing it to the scope.
 
 The launcher watches XDG application directories for installed, changed and
 removed desktop entries, including user overrides. If inotify is unavailable,
@@ -159,11 +175,11 @@ Use `HKS_LOG=debug` to see the chosen output, size and scale.
 Edit `~/.config/hks-shell/config.toml` (or
 `$XDG_CONFIG_HOME/hks-shell/config.toml`). The reference configuration is
 [config/default.toml](config/default.toml). Existing configurations are not
-overwritten on update. The current `light` theme overrides legacy tint,
-opacity, outline and shadow settings. Launcher width (540 logical px), vertical
-anchor (0.45), corner radius (27 px) and corner transition (1.0) are fixed in
-code. Supported settings are reloaded by the daemon; compositor blur settings
-are managed separately in Niri.
+overwritten on update. Both `light` and `dark` override legacy tint, opacity,
+outline and shadow settings. Launcher width (540 logical px), corner radius
+(27 px) and corner transition (1.0) are fixed in code. The default vertical
+position is 45%. Adjust it with `launcher.position_percent`. The daemon reloads
+supported settings. Compositor blur settings are managed separately in Niri.
 
 See [INSTALL.md](INSTALL.md) for configuration details, the compositor
 fragment and runtime options.
