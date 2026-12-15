@@ -575,7 +575,9 @@ impl PointerHandler for App {
                     }
                     if let Some(pos) = self.query_cursor_at(dx, dy, false) {
                         self.place_text_cursor(pos, self.keyboard_shift);
-                        self.launcher.selection_anchor.get_or_insert(self.launcher.cursor);
+                        self.launcher
+                            .selection_anchor
+                            .get_or_insert(self.launcher.cursor);
                         self.launcher.text_drag = true;
                         self.update_cursor(dx, dy);
                         continue;

@@ -1466,18 +1466,13 @@ impl Renderer {
                 .fold(0.0_f32, f32::max)
         };
         let raw_caret = if placeholder {
-            left - 0.9 // right edge of the 1.8px caret touches the text origin
-        } else if cursor >= text.len() {
-            left + line_w() + 0.9 // caret immediately after the final glyph advance
+            left - 0.9
         } else {
-            // Caret before the glyph that begins at/after the cursor byte.
             let x = self
                 .text_buffer
-                .layout_runs()
-                .flat_map(|run| run.glyphs.iter())
-                .find(|g| g.start >= cursor)
-                .map_or_else(&line_w, |g| g.x);
-            left + x - 0.9
+                .cursor_position(&glyphon::cosmic_text::Cursor::new(0, cursor))
+                .map_or_else(&line_w, |(x, _)| x);
+            left + x + if cursor >= text.len() { 0.9 } else { -0.9 }
         };
         // Horizontal scroll: when the caret would run under the mode buttons on
         // the right, shift the whole input left so the caret/tail stays visible.
@@ -1503,27 +1498,10 @@ impl Renderer {
         }
     }
 
-    // The search glyphs are shaped in logical coordinates. Interpolate within
-    // a glyph cluster rather than assuming a fixed width for Cyrillic or Latin.
-    fn query_x(&self, text: &str, pos: usize) -> f32 {
-        if pos == 0 {
-            return 0.0;
-        }
-        if pos >= text.len() {
-            return self.query_line_w;
-        }
-        for glyph in self.text_buffer.layout_runs().flat_map(|run| run.glyphs.iter()) {
-            if glyph.start <= pos && pos < glyph.end
-                && let (Some(cluster), Some(prefix)) = (
-                    text.get(glyph.start..glyph.end),
-                    text.get(glyph.start..pos),
-                )
-            {
-                let fraction = prefix.chars().count() as f32 / cluster.chars().count().max(1) as f32;
-                return glyph.x + glyph.w * fraction;
-            }
-        }
-        self.query_line_w
+    fn query_x(&self, pos: usize) -> f32 {
+        self.text_buffer
+            .cursor_position(&glyphon::cosmic_text::Cursor::new(0, pos))
+            .map_or(self.query_line_w, |(x, _)| x)
     }
 
     pub(super) fn query_hit(&self, x: f32, y: f32) -> bool {
@@ -1534,15 +1512,17 @@ impl Renderer {
 
     pub(super) fn query_byte_at(&self, x: f32, text: &str) -> usize {
         let x = x - self.input_left / self.render_scale + self.input_scroll;
-        text.char_indices()
-            .map(|(i, _)| i)
-            .chain(std::iter::once(text.len()))
-            .min_by(|&a, &b| {
-                (self.query_x(text, a) - x)
-                    .abs()
-                    .total_cmp(&(self.query_x(text, b) - x).abs())
-            })
-            .unwrap_or(0)
+        if text.is_empty() {
+            return 0;
+        }
+        let y = self
+            .text_buffer
+            .layout_runs()
+            .next()
+            .map_or(0.0, |run| run.line_top + run.line_height * 0.5);
+        self.text_buffer
+            .hit(x, y)
+            .map_or(text.len(), |cursor| cursor.index.min(text.len()))
     }
 
     pub(super) fn set_query_selection(&mut self, selection: Option<std::ops::Range<usize>>) {
@@ -1553,14 +1533,14 @@ impl Renderer {
     }
 
     fn query_selection_edges(&self) -> [f32; 4] {
-        let (Some(range), Some(text)) = (&self.query_selection, &self.input_shape_key) else {
+        let Some(range) = &self.query_selection else {
             return [0.0; 4];
         };
         let left = self.input_left / self.render_scale;
         let right = self.mode_input_right(self.context.logical.0 as f32).max(left);
         let offset = left - self.input_scroll;
-        let a = (offset + self.query_x(text, range.start)).clamp(left, right);
-        let b = (offset + self.query_x(text, range.end)).clamp(left, right);
+        let a = (offset + self.query_x(range.start)).clamp(left, right);
+        let b = (offset + self.query_x(range.end)).clamp(left, right);
         [a.min(b), a.max(b), 0.0, 0.0]
     }
 
