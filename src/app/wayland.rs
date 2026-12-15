@@ -137,6 +137,9 @@ impl LayerShellHandler for App {
             );
         }
         self.ensure_renderer(connection);
+        if self.ui.is_none() {
+            return;
+        }
         // Fold in the intro stretch so the destination matches the committed
         // surface size (buffer stays design-size → uniform scale).
         let (dw, dh) = self.intro_offset();

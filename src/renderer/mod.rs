@@ -757,7 +757,7 @@ impl Renderer {
         surface_ptr: *mut c_void,
         config: SurfaceConfig,
         icon_cache: Rc<RefCell<IconCache>>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         Self::initialize(display_ptr, surface_ptr, config, icon_cache, true)
     }
 
@@ -766,7 +766,7 @@ impl Renderer {
         surface_ptr: *mut c_void,
         config: SurfaceConfig,
         icon_cache: Rc<RefCell<IconCache>>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         Self::initialize(display_ptr, surface_ptr, config, icon_cache, false)
     }
 
@@ -815,7 +815,7 @@ impl Renderer {
         config: SurfaceConfig,
         icon_cache: Rc<RefCell<IconCache>>,
         attach: bool,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let SurfaceConfig {
             size: (width, height),
             scale: render_scale,
@@ -826,7 +826,7 @@ impl Renderer {
         let instance = gpu_instance();
 
         let surface = Self::create_surface(&instance, display_ptr, surface_ptr)
-            .expect("failed to create wgpu surface");
+            .map_err(|error| format!("cannot create Wayland GPU surface: {error}"))?;
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
@@ -834,7 +834,7 @@ impl Renderer {
             force_fallback_adapter: false,
             apply_limit_buckets: false,
         }))
-        .expect("no suitable GPU adapter");
+        .map_err(|error| format!("no suitable GPU adapter (check Vulkan driver): {error}"))?;
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hks-shell device"),
@@ -847,7 +847,7 @@ impl Renderer {
             memory_hints: memory_hints(),
             trace: wgpu::Trace::Off,
         }))
-        .expect("failed to request device");
+        .map_err(|error| format!("cannot initialize GPU device: {error}"))?;
 
         let caps = surface.get_capabilities(&adapter);
         // Prefer a plain (non-sRGB) UNORM format so shader colors map directly.
@@ -861,14 +861,16 @@ impl Renderer {
                     wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
                 )
             })
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+            .ok_or("GPU surface has no supported formats")?;
         // Prefer premultiplied alpha for the translucent surface.
         let alpha_mode = caps
             .alpha_modes
             .iter()
             .copied()
             .find(|m| *m == wgpu::CompositeAlphaMode::PreMultiplied)
-            .unwrap_or(caps.alpha_modes[0]);
+            .or_else(|| caps.alpha_modes.first().copied())
+            .ok_or("GPU surface has no supported alpha modes")?;
 
         let context = RenderContext::new(width, height, render_scale, render_scale);
         let panel_px = context.buffer;
@@ -886,7 +888,7 @@ impl Renderer {
                 backing.buffer.0 + 2 * pad_px,
                 backing.buffer.1 + 2 * pad_px,
             )
-            .expect("surface not supported by adapter");
+            .ok_or("surface not supported by adapter")?;
         config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         config.format = format;
         config.alpha_mode = alpha_mode;
@@ -1205,7 +1207,7 @@ impl Renderer {
             icon_glyphs: Vec::new(),
         };
         renderer.rebuild_mode_glyphs();
-        renderer
+        Ok(renderer)
     }
 
     /// Retained icon batch: blurred icons come into focus as droplets settle.

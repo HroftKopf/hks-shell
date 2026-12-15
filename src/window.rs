@@ -706,6 +706,11 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for Preview {
     }
 }
 
+fn gpu_startup_error(error: impl std::fmt::Display) -> ! {
+    eprintln!("hks-shell: GPU initialization failed: {error}. Check the Vulkan driver.");
+    std::process::exit(1)
+}
+
 pub fn run_settings() {
     eprintln!("hks-shell: settings glass revision continuous-scroll-v3");
     run_window(WindowSpec::settings(), None);
@@ -868,25 +873,29 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
         NonNull::new(surface.id().as_ptr() as *mut c_void).unwrap(),
     ));
     let gpu_surface = unsafe {
-        instance
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(raw_display),
-                raw_window_handle: raw_window,
-            })
-            .expect("GPU surface")
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(raw_display),
+            raw_window_handle: raw_window,
+        })
     };
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let gpu_surface = match gpu_surface {
+        Ok(surface) => surface,
+        Err(error) => gpu_startup_error(error),
+    };
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: Some(&gpu_surface),
         force_fallback_adapter: false,
         apply_limit_buckets: false,
-    }))
-    .expect("GPU adapter");
+    })) {
+        Ok(adapter) => adapter,
+        Err(error) => gpu_startup_error(error),
+    };
     // Downlevel defaults cap 2D textures below common desktop resolutions.
     // Request the adapter's actual 2D limit while retaining other defaults.
     let mut limits = wgpu::Limits::downlevel_defaults();
     limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some(match spec.role {
             WindowRole::SettingsToplevel => "settings window",
             WindowRole::Notification => "notification window",
@@ -898,8 +907,10 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
         experimental_features: Default::default(),
         memory_hints: crate::renderer::memory_hints(),
         trace: wgpu::Trace::Off,
-    }))
-    .expect("GPU device");
+    })) {
+        Ok(device) => device,
+        Err(error) => gpu_startup_error(error),
+    };
     let caps = gpu_surface.get_capabilities(&adapter);
     let format = caps
         .formats
@@ -911,7 +922,8 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
             )
         })
-        .unwrap_or(caps.formats[0]);
+        .or_else(|| caps.formats.first().copied())
+        .unwrap_or_else(|| gpu_startup_error("no supported surface formats"));
     // liquid-rust requires linear-colour sampling and an sRGB or float target.
     #[cfg(all(feature = "lab", hks_liquid_rust_lab))]
     let format = if spec.role == WindowRole::Lab(lab::Mode::Scene) {
@@ -925,14 +937,15 @@ fn run_window(spec: WindowSpec, notification: Option<crate::notifications::View>
     };
     let mut config = gpu_surface
         .get_default_config(&adapter, 1, 1)
-        .expect("surface configuration");
+        .unwrap_or_else(|| gpu_startup_error("unsupported surface configuration"));
     config.format = format;
     config.alpha_mode = caps
         .alpha_modes
         .iter()
         .copied()
         .find(|m| *m == wgpu::CompositeAlphaMode::PreMultiplied)
-        .unwrap_or(caps.alpha_modes[0]);
+        .or_else(|| caps.alpha_modes.first().copied())
+        .unwrap_or_else(|| gpu_startup_error("no supported surface alpha modes"));
     if banner {
         eprintln!(
             "[notifications] surface alpha mode {:?}; available {:?}",

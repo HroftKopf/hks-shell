@@ -61,7 +61,7 @@ impl App {
         }
         let started = Instant::now();
         let probe = self.compositor.create_surface(qh, ());
-        let mut renderer = Renderer::prewarm(
+        let renderer = Renderer::prewarm(
             connection.backend().display_ptr() as *mut c_void,
             probe.id().as_ptr() as *mut c_void,
             SurfaceConfig {
@@ -75,6 +75,13 @@ impl App {
         );
         // Renderer::prewarm drops the WGPU probe before returning.
         probe.destroy();
+        let mut renderer = match renderer {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                eprintln!("hks-shell: GPU prewarm unavailable: {error}");
+                return;
+            }
+        };
         renderer.warm_first_frame(Mode::All.placeholder());
         // Keep startup spans separate from interactive frame statistics.
         crate::perf::report();
@@ -109,14 +116,14 @@ impl App {
             continuous: ui.background_effect.is_some(),
             canvas_height: ui.canvas_height.map(|h| h as u32),
         };
-        let mut renderer = match self.parked_renderer.take() {
+        let renderer = match self.parked_renderer.take() {
             Some(mut renderer) => {
                 if renderer.reattach_surface(display_ptr, surface_ptr, config) {
                     eprintln!(
                         "[gpu-lifetime] reused renderer in {:.3} ms",
                         started.elapsed().as_secs_f64() * 1000.0
                     );
-                    renderer
+                    Ok(renderer)
                 } else {
                     drop(renderer);
                     eprintln!("[gpu-lifetime] incompatible surface; rebuilding renderer");
@@ -128,8 +135,16 @@ impl App {
                 Renderer::new(display_ptr, surface_ptr, config, icon_cache)
             }
         };
-        renderer.set_transition(opening_pose(0.0));
-        ui.renderer = Some(renderer);
+        match renderer {
+            Ok(mut renderer) => {
+                renderer.set_transition(opening_pose(0.0));
+                ui.renderer = Some(renderer);
+            }
+            Err(error) => {
+                eprintln!("hks-shell: cannot open launcher: {error}");
+                self.hide_now();
+            }
+        }
     }
 
     /// Push the current calculator answer/expression (if any) to the renderer so
