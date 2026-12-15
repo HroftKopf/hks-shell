@@ -45,11 +45,9 @@ use glyphon::{ContentType, RasterizeCustomGlyphRequest, RasterizedCustomGlyph};
 const RESULT_ICON_SIZES: [u32; 1] = [32];
 
 /// A decoded icon source, rasterized on demand at the requested size.
-// The variants differ a lot in size (a parsed SVG tree vs an RGBA bitmap), but
-// there are only a handful of cached sources, so the enum is not boxed.
-#[allow(clippy::large_enum_variant)]
 pub enum IconSource {
-    Svg(resvg::usvg::Tree),
+    // Keep the inline cache entry small for PNG, bitmap and mode variants.
+    Svg(Box<resvg::usvg::Tree>),
     Raster(image::RgbaImage),
     /// Original file bytes after warming a large launcher icon. Decode only
     /// on a size miss, without depending on the theme file still existing.
@@ -400,7 +398,7 @@ fn decode_icon(name: &str, backup: Option<&mut Vec<u8>>) -> Option<IconSource> {
         #[cfg(not(feature = "launcher-only"))]
         let bytes = themed.as_deref().map_or(bytes, str::as_bytes);
         let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
-        return Some(IconSource::Svg(tree));
+        return Some(IconSource::Svg(Box::new(tree)));
     }
 
     let path: PathBuf = if Path::new(name).is_absolute() {
@@ -418,7 +416,7 @@ fn decode_icon(name: &str, backup: Option<&mut Vec<u8>>) -> Option<IconSource> {
             let data = std::fs::read(&path).ok()?;
             let tree =
                 resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default()).ok()?;
-            Some(IconSource::Svg(tree))
+            Some(IconSource::Svg(Box::new(tree)))
         }
         ("png", Some(backup)) if path.metadata().ok()?.len() <= 4 * 1024 * 1024 => {
             let bytes = std::fs::read(path).ok()?;
