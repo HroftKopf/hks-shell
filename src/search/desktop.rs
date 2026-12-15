@@ -253,9 +253,7 @@ impl SearchProvider for DesktopAppProvider {
         }
         self.apps
             .iter()
-            .filter_map(|app| {
-                self.score(app, term).map(|score| self.row(app, score))
-            })
+            .filter_map(|app| self.score(app, term).map(|score| self.row(app, score)))
             .collect()
     }
 }
