@@ -17,7 +17,8 @@ cleanup() {
     systemctl --user stop "$unit" 2>/dev/null || true
     if (( rc != 0 ))
     then
-        tail -80 "$log" || true
+        grep -E 'event=|panicked' "$log" | tail -25 || true
+        tail -20 "$log" || true
         cat "$work/app.log" 2>/dev/null || true
     fi
 }
@@ -98,12 +99,6 @@ then
     echo 'Failed launch entered recent history' >&2
     exit 1
 fi
-erase=()
-for _ in {1..9}
-do
-    erase+=(-k BackSpace)
-done
-wtype "${erase[@]}"
 # Install after startup. Finding this entry requires the live catalogue update.
 mv "$work/hksprobe.pending" "$work/data/applications/hksprobe.desktop"
 # Replace the installed binary with the search surface still visible.
@@ -116,7 +111,14 @@ cp target/debug/hks-shell "$binary.next"
 mv -fT "$binary.next" "$binary"
 sleep 1.2
 [[ ! "$binary" -ef "/proc/$pid/exe" ]]
-wtype -s 400 -d 30 hksprobe -s 300 -k Return
+# wtype creates a fresh virtual keyboard on every invocation. Give the
+# launcher time to bind it, then edit and submit with that same keyboard.
+erase=()
+for _ in {1..9}
+do
+    erase+=(-k BackSpace)
+done
+wtype -s 400 "${erase[@]}" -s 200 -d 30 hksprobe -s 300 -k Return
 for _ in {1..150}
 do
     if [[ -f "$work/ready" ]] && grep -Fxq 'app:hksprobe' "$work/state/hks-shell/recent-apps" 2>/dev/null
@@ -125,6 +127,11 @@ do
     fi
     sleep 0.1
 done
+if [[ ! -f "$work/ready" ]]
+then
+    echo 'Terminal did not start after editing the failed query' >&2
+    exit 1
+fi
 cat "$work/group"
 grep -Eq '/[^/]+\.scope$' "$work/group"
 grep -Fx 'app:hksprobe' "$work/state/hks-shell/recent-apps"
