@@ -66,7 +66,7 @@ impl App {
         self.launcher.text_drag = false;
         self.paste_cancelled = true;
         self.pointer_serial = 0;
-        self.cursor_is_pointer = false;
+        self.pointer_shape = None;
         self.launcher.reset();
         self.hovered_row = None;
         self.copy_hover = false;

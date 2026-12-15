@@ -373,17 +373,18 @@ impl App {
     fn update_cursor(&mut self, dx: f32, dy: f32) {
         self.update_scrollbar_hover(Some((dx, dy)));
         self.update_mode_hover(Some((dx, dy)));
-        let want_pointer = self.point_is_clickable(dx, dy);
-        if want_pointer == self.cursor_is_pointer {
+        let shape = if self.launcher.text_drag || self.query_cursor_at(dx, dy, false).is_some() {
+            Shape::Text
+        } else if self.point_is_clickable(dx, dy) {
+            Shape::Pointer
+        } else {
+            Shape::Default
+        };
+        if self.pointer_shape == Some(shape) {
             return;
         }
-        self.cursor_is_pointer = want_pointer;
+        self.pointer_shape = Some(shape);
         if let Some(device) = &self.cursor_shape_device {
-            let shape = if want_pointer {
-                Shape::Pointer
-            } else {
-                Shape::Default
-            };
             device.set_shape(self.pointer_serial, shape);
         }
     }
@@ -475,6 +476,7 @@ impl SeatHandler for App {
             && let Some(pointer) = self.pointer.take()
         {
             self.launcher.text_drag = false;
+            self.pointer_shape = None;
             pointer.release();
         }
         if capability == Capability::Keyboard
@@ -525,10 +527,10 @@ impl PointerHandler for App {
                 match &event.kind {
                     PointerEventKind::Enter { serial } => {
                         self.pointer_serial = *serial;
-                        self.cursor_is_pointer = false;
+                        self.pointer_shape = None;
                     }
                     PointerEventKind::Leave { .. } => {
-                        self.cursor_is_pointer = false;
+                        self.pointer_shape = None;
                         self.scrollbar_drag = None;
                         self.launcher.text_drag = false;
                     }
@@ -561,7 +563,7 @@ impl PointerHandler for App {
                 PointerEventKind::Enter { serial } => {
                     self.pointer_serial = *serial;
                     let (dx, dy) = self.panel_position(event.position.0, event.position.1);
-                    self.cursor_is_pointer = !self.point_is_clickable(dx, dy);
+                    self.pointer_shape = None;
                     self.update_cursor(dx, dy);
                 }
                 // Left click: coords are on-screen logical → design space ×UI_SCALE.
@@ -592,6 +594,7 @@ impl PointerHandler for App {
                             self.place_text_cursor(pos, true);
                         }
                         self.launcher.text_drag = false;
+                        self.update_cursor(dx, dy);
                     }
                     if self.scrollbar_drag.take().is_some() {
                         self.report_scroll("drag-release");
@@ -624,7 +627,7 @@ impl PointerHandler for App {
                     self.update_scrollbar_hover(None);
                     self.update_mode_hover(None);
                     self.update_copy_hover(None);
-                    self.cursor_is_pointer = false;
+                    self.pointer_shape = None;
                     self.update_hovered_row(None);
                 }
                 _ => {}

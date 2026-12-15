@@ -1537,7 +1537,9 @@ impl Renderer {
             return [0.0; 4];
         };
         let left = self.input_left / self.render_scale;
-        let right = self.mode_input_right(self.context.logical.0 as f32).max(left);
+        let right = self
+            .mode_input_right(self.context.logical.0 as f32)
+            .max(left);
         let offset = left - self.input_scroll;
         let a = (offset + self.query_x(range.start)).clamp(left, right);
         let b = (offset + self.query_x(range.end)).clamp(left, right);

@@ -27,7 +27,9 @@ use wayland_client::QueueHandle;
 use wayland_client::protocol::{wl_compositor, wl_keyboard, wl_pointer};
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
-use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
+use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::{
+    Shape, WpCursorShapeDeviceV1,
+};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
@@ -177,7 +179,7 @@ pub struct App {
     /// Latest pointer enter/press serial (needed to set the cursor shape).
     pointer_serial: u32,
     /// Whether the pointer currently shows the "hand" (avoids redundant sets).
-    cursor_is_pointer: bool,
+    pointer_shape: Option<Shape>,
 
     launcher: LauncherState,
     /// Reference time for the caret blink phase (reset on keystroke).
@@ -344,7 +346,7 @@ impl App {
             cursor_shape_manager,
             cursor_shape_device: None,
             pointer_serial: 0,
-            cursor_is_pointer: false,
+            pointer_shape: None,
             launcher: LauncherState::default(),
             caret_clock: Instant::now(),
             last_caret_alpha: -1.0,
