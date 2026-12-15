@@ -1,5 +1,5 @@
 //! Installed-application provider: indexes `.desktop` files once at startup and
-//! fuzzy-matches the query against application names.
+//! fuzzy-matches application names, generic names and keywords.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ struct AppEntry {
     /// Stable identity for usage/dedup — the desktop-entry id, not the program.
     id: String,
     name: String,
+    aliases: Vec<String>,
     subtitle: Option<String>,
     icon: Option<String>,
     action: Action,
@@ -86,6 +87,13 @@ impl AppEntry {
     fn from_desktop(entry: &DesktopEntry, locales: &[String]) -> Option<Self> {
         let name = entry.name(locales)?.into_owned();
         let (program, args) = parse_program_args(entry, &name)?;
+        let aliases = entry
+            .generic_name(locales)
+            .into_iter()
+            .chain(entry.keywords(locales).into_iter().flatten())
+            .map(|value| value.into_owned())
+            .filter(|value| !value.trim().is_empty())
+            .collect();
         let subtitle = entry
             .comment(locales)
             .or_else(|| entry.generic_name(locales))
@@ -96,6 +104,7 @@ impl AppEntry {
         Some(Self {
             id: app_id(entry),
             name,
+            aliases,
             subtitle,
             icon: entry.icon().map(str::to_string),
             action: Action::Launch {
@@ -195,6 +204,17 @@ fn parse_program_args(entry: &DesktopEntry, name: &str) -> Option<(String, Vec<S
 }
 
 impl DesktopAppProvider {
+    /// Prefer a name match; fall back to generic names and individual keywords.
+    fn score(&self, app: &AppEntry, term: &str) -> Option<i64> {
+        self.matcher.fuzzy_match(&app.name, term).or_else(|| {
+            app.aliases
+                .iter()
+                .filter_map(|alias| self.matcher.fuzzy_match(alias, term))
+                .max()
+                .map(|score| score.saturating_sub(12))
+        })
+    }
+
     /// Build a result row for `app` with the given match score.
     fn row(&self, app: &AppEntry, score: i64) -> SearchResult {
         SearchResult {
@@ -234,9 +254,7 @@ impl SearchProvider for DesktopAppProvider {
         self.apps
             .iter()
             .filter_map(|app| {
-                self.matcher
-                    .fuzzy_match(&app.name, term)
-                    .map(|score| self.row(app, score))
+                self.score(app, term).map(|score| self.row(app, score))
             })
             .collect()
     }
@@ -313,6 +331,30 @@ mod tests {
         names.sort_unstable();
         let _ = std::fs::remove_dir_all(&base);
         assert_eq!(names, ["Distinct", "Nested override", "User"]);
+    }
+
+    #[test]
+    fn searches_generic_names_and_individual_keywords() {
+        let item = entry_with(&[
+            "Type=Application",
+            "Name=Firefox",
+            "Exec=firefox",
+            "GenericName=Web Browser",
+            "Keywords=internet;navigation;",
+        ]);
+        let app = AppEntry::from_desktop(&item, &[]).unwrap();
+        let provider = DesktopAppProvider {
+            apps: Vec::new(),
+            matcher: SkimMatcherV2::default(),
+        };
+        assert_eq!(
+            provider.score(&app, "Firefox"),
+            provider.matcher.fuzzy_match("Firefox", "Firefox")
+        );
+        assert!(provider.score(&app, "browser").is_some());
+        assert!(provider.score(&app, "internet").is_some());
+        assert!(provider.score(&app, "navigation").is_some());
+        assert!(provider.score(&app, "zzzz").is_none());
     }
 
     #[test]
