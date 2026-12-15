@@ -63,7 +63,7 @@ impl App {
         self.held_key = None;
         self.keyboard_ctrl = false;
         self.keyboard_shift = false;
-        self.launcher.text_drag = false;
+        self.launcher.cancel_text_drag();
         self.paste_cancelled = true;
         self.pointer_serial = 0;
         self.pointer_shape = None;
@@ -206,7 +206,7 @@ impl App {
         self.held_key = None;
         self.keyboard_ctrl = false;
         self.keyboard_shift = false;
-        self.launcher.text_drag = false;
+        self.launcher.cancel_text_drag();
         self.paste_cancelled = true;
         self.scrollbar_drag = None;
         let pose = self
@@ -228,7 +228,7 @@ impl App {
         self.held_key = None;
         self.keyboard_ctrl = false;
         self.keyboard_shift = false;
-        self.launcher.text_drag = false;
+        self.launcher.cancel_text_drag();
         self.paste_cancelled = true;
         self.scrollbar_drag = None;
         self.intro_active = false;

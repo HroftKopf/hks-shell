@@ -94,6 +94,7 @@ impl App {
     /// Replace the query with `text`, move the cursor to the end, and re-run the
     /// search — used to accept an inline `in:` completion.
     pub(super) fn fill_query(&mut self, text: String) {
+        self.launcher.cancel_text_drag();
         self.launcher.query = text;
         self.launcher.selection_anchor = None;
         self.launcher.cursor = self.launcher.query.len();

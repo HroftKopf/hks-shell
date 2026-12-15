@@ -1,6 +1,24 @@
 //! Per-opening search state, independent of the compositor and GPU.
 
 use crate::search::{Mode, SearchResult};
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
+const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+
+#[derive(Clone, Copy)]
+struct TextClick {
+    time: Instant,
+    x: f32,
+    y: f32,
+}
+
+impl TextClick {
+    fn near(self, x: f32, y: f32) -> bool {
+        (self.x - x).hypot(self.y - y) <= DOUBLE_CLICK_DISTANCE
+    }
+}
 
 pub(super) struct LauncherState {
     /// Current search query text.
@@ -10,6 +28,8 @@ pub(super) struct LauncherState {
     pub(super) cursor: usize,
     pub(super) selection_anchor: Option<usize>,
     pub(super) text_drag: bool,
+    last_text_click: Option<TextClick>,
+    word_drag: Option<Range<usize>>,
     /// Active search scope (Apps/Files), switched with Tab.
     pub(super) mode: Mode,
     pub(super) results: Vec<SearchResult>,
@@ -37,6 +57,8 @@ impl Default for LauncherState {
             cursor: 0,
             selection_anchor: None,
             text_drag: false,
+            last_text_click: None,
+            word_drag: None,
             mode: Mode::All,
             results: Vec::new(),
             render_rows: Vec::new(),
@@ -55,7 +77,7 @@ impl LauncherState {
         self.query.clear();
         self.cursor = 0;
         self.selection_anchor = None;
-        self.text_drag = false;
+        self.cancel_text_drag();
         self.mode = Mode::All;
         self.results.clear();
         self.render_rows.clear();
@@ -130,11 +152,115 @@ impl LauncherState {
     }
 
     pub(super) fn replace_selection(&mut self, text: &str) {
+        self.cancel_text_drag();
         let range = self.selection_range().unwrap_or(self.cursor..self.cursor);
         let start = range.start;
         self.query.replace_range(range, text);
         self.cursor = start + text.len();
         self.selection_anchor = None;
+    }
+
+    /// Word or punctuation run at a UTF-8 caret boundary.
+    fn word_range_at(&self, pos: usize) -> Range<usize> {
+        if self.query.is_empty() {
+            return 0..0;
+        }
+        let mut pos = pos.min(self.query.len());
+        while !self.query.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        let class = |ch: char| {
+            if ch.is_alphanumeric() || ch == '_' {
+                0
+            } else if ch.is_whitespace() {
+                1
+            } else {
+                2
+            }
+        };
+        let previous = self.query[..pos].char_indices().next_back();
+        let next = self.query[pos..].chars().next();
+        // A hit on the right half of the final letter returns the boundary
+        // after that letter. Prefer the word on the left at that boundary.
+        if let Some((i, ch)) = previous
+            && (next.is_none() || (class(ch) == 0 && next.is_some_and(|c| class(c) != 0)))
+        {
+            pos = i;
+        }
+        let kind = class(self.query[pos..].chars().next().unwrap_or(' '));
+        let start = self.query[..pos]
+            .char_indices()
+            .rev()
+            .find(|&(_, ch)| class(ch) != kind)
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
+        let end = self.query[pos..]
+            .char_indices()
+            .find(|&(_, ch)| class(ch) != kind)
+            .map_or(self.query.len(), |(i, _)| pos + i);
+        start..end
+    }
+
+    pub(super) fn begin_text_drag(
+        &mut self,
+        pos: usize,
+        x: f32,
+        y: f32,
+        now: Instant,
+        extend: bool,
+    ) {
+        let double = !extend
+            && self.last_text_click.is_some_and(|click| {
+                now.saturating_duration_since(click.time) <= DOUBLE_CLICK_TIME && click.near(x, y)
+            });
+        self.word_drag = None;
+        self.last_text_click = if double || extend {
+            None
+        } else {
+            Some(TextClick { time: now, x, y })
+        };
+        if double {
+            let word = self.word_range_at(pos);
+            self.selection_anchor = Some(word.start);
+            self.cursor = word.end;
+            self.word_drag = Some(word);
+        } else {
+            self.place_cursor(pos, extend);
+            self.selection_anchor.get_or_insert(self.cursor);
+        }
+        self.text_drag = true;
+    }
+
+    pub(super) fn drag_text(&mut self, pos: usize, x: f32, y: f32) {
+        if self.last_text_click.is_some_and(|click| !click.near(x, y)) {
+            self.last_text_click = None;
+        }
+        if let Some(word) = self.word_drag.clone() {
+            if pos < word.start {
+                self.selection_anchor = Some(word.end);
+                self.cursor = self.word_range_at(pos).start;
+            } else if pos > word.end {
+                self.selection_anchor = Some(word.start);
+                self.cursor = self.word_range_at(pos).end;
+            } else {
+                self.selection_anchor = Some(word.start);
+                self.cursor = word.end;
+            }
+        } else {
+            self.place_cursor(pos, true);
+            if self.selection_range().is_some() {
+                self.last_text_click = None;
+            }
+        }
+    }
+
+    pub(super) fn finish_text_drag(&mut self) {
+        self.text_drag = false;
+        self.word_drag = None;
+    }
+
+    pub(super) fn cancel_text_drag(&mut self) {
+        self.finish_text_drag();
+        self.last_text_click = None;
     }
 
     /// First selectable row (skips separators / info rows), or 0 if none.
@@ -202,12 +328,53 @@ mod tests {
     }
 
     #[test]
+    fn double_click_selects_word_and_release_preserves_it() {
+        let mut state = LauncherState {
+            query: "привет мир".into(),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        state.begin_text_drag(4, 70.0, 27.0, now, false);
+        state.drag_text(4, 70.0, 27.0);
+        state.finish_text_drag();
+        state.begin_text_drag(4, 71.0, 27.0, now + Duration::from_millis(150), false);
+        assert_eq!(&state.query[state.selection_range().unwrap()], "привет");
+        state.drag_text(4, 71.0, 27.0);
+        state.finish_text_drag();
+        assert_eq!(&state.query[state.selection_range().unwrap()], "привет");
+        state.replace_selection("да");
+        assert_eq!(state.query, "да мир");
+    }
+
+    #[test]
+    fn double_click_requires_nearby_press_and_no_previous_drag() {
+        let mut state = LauncherState {
+            query: "one two".into(),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        state.begin_text_drag(1, 50.0, 27.0, now, false);
+        state.drag_text(3, 70.0, 27.0);
+        state.finish_text_drag();
+        state.begin_text_drag(2, 60.0, 27.0, now + Duration::from_millis(100), false);
+        assert!(state.selection_range().is_none());
+        state.finish_text_drag();
+        state.begin_text_drag(5, 95.0, 27.0, now + Duration::from_millis(200), false);
+        assert!(state.selection_range().is_none());
+        state.finish_text_drag();
+        state.begin_text_drag(5, 95.0, 27.0, now + Duration::from_millis(700), false);
+        assert!(state.selection_range().is_none());
+    }
+
+    #[test]
     fn reopening_clears_query_selection_and_pending_completion() {
         let mut state = LauncherState {
             query: "old".into(),
             cursor: 3,
             selection_anchor: Some(0),
             text_drag: true,
+            last_text_click: None,
+            word_drag: None,
             mode: Mode::Files,
             selected: 1,
             results: vec![SearchResult::info("No results", None)],

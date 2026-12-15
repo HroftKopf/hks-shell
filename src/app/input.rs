@@ -20,6 +20,7 @@ impl App {
         if self.close_anim.is_some() || self.tab_input_locked {
             return;
         }
+        self.launcher.cancel_text_drag();
         if self.keyboard_ctrl {
             match event.keysym {
                 Keysym::a | Keysym::A => {
@@ -475,7 +476,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
-            self.launcher.text_drag = false;
+            self.launcher.cancel_text_drag();
             self.pointer_shape = None;
             pointer.release();
         }
@@ -485,7 +486,7 @@ impl SeatHandler for App {
             self.held_key = None;
             self.keyboard_ctrl = false;
             self.keyboard_shift = false;
-            self.launcher.text_drag = false;
+            self.launcher.cancel_text_drag();
             self.paste_cancelled = true;
             keyboard.release();
         }
@@ -532,7 +533,7 @@ impl PointerHandler for App {
                     PointerEventKind::Leave { .. } => {
                         self.pointer_shape = None;
                         self.scrollbar_drag = None;
-                        self.launcher.text_drag = false;
+                        self.launcher.cancel_text_drag();
                     }
                     _ => {}
                 }
@@ -571,19 +572,26 @@ impl PointerHandler for App {
                     self.pointer_serial = *serial;
                     let (dx, dy) = self.panel_position(event.position.0, event.position.1);
                     if self.begin_scrollbar_drag(dx, dy) {
+                        self.launcher.cancel_text_drag();
                         scroll_delta = 0;
                         self.update_cursor(dx, dy);
                         continue;
                     }
                     if let Some(pos) = self.query_cursor_at(dx, dy, false) {
-                        self.place_text_cursor(pos, self.keyboard_shift);
-                        self.launcher
-                            .selection_anchor
-                            .get_or_insert(self.launcher.cursor);
-                        self.launcher.text_drag = true;
+                        self.launcher.begin_text_drag(
+                            pos,
+                            dx,
+                            dy,
+                            Instant::now(),
+                            self.keyboard_shift,
+                        );
+                        self.caret_clock = Instant::now();
+                        self.update_ghost();
+                        self.refresh();
                         self.update_cursor(dx, dy);
                         continue;
                     }
+                    self.launcher.cancel_text_drag();
                     self.handle_click(dx, dy);
                     return;
                 }
@@ -591,9 +599,12 @@ impl PointerHandler for App {
                     if self.launcher.text_drag {
                         let (dx, dy) = self.panel_position(event.position.0, event.position.1);
                         if let Some(pos) = self.query_cursor_at(dx, dy, true) {
-                            self.place_text_cursor(pos, true);
+                            self.launcher.drag_text(pos, dx, dy);
+                            self.caret_clock = Instant::now();
+                            self.update_ghost();
+                            self.refresh();
                         }
-                        self.launcher.text_drag = false;
+                        self.launcher.finish_text_drag();
                         self.update_cursor(dx, dy);
                     }
                     if self.scrollbar_drag.take().is_some() {
@@ -608,7 +619,10 @@ impl PointerHandler for App {
                     let (dx, dy) = self.panel_position(event.position.0, event.position.1);
                     if self.launcher.text_drag {
                         if let Some(pos) = self.query_cursor_at(dx, dy, true) {
-                            self.place_text_cursor(pos, true);
+                            self.launcher.drag_text(pos, dx, dy);
+                            self.caret_clock = Instant::now();
+                            self.update_ghost();
+                            self.refresh();
                         }
                         continue;
                     }
@@ -623,7 +637,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.scrollbar_drag = None;
-                    self.launcher.text_drag = false;
+                    self.launcher.cancel_text_drag();
                     self.update_scrollbar_hover(None);
                     self.update_mode_hover(None);
                     self.update_copy_hover(None);
@@ -677,7 +691,7 @@ impl KeyboardHandler for App {
         self.held_key = None;
         self.keyboard_ctrl = false;
         self.keyboard_shift = false;
-        self.launcher.text_drag = false;
+        self.launcher.cancel_text_drag();
         self.paste_cancelled = true;
     }
 
