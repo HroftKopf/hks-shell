@@ -202,6 +202,28 @@ jobs:
           test "$status" = 1
           grep -Fq 'event=wayland_failed' "$runtime/disconnect.log"
 
+  msrv:
+    name: Rust minimum supported version (1.97)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          bash scripts/ci_ubuntu_update.sh
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwayland-dev libxkbcommon-dev libvulkan1 libgl1
+      - name: Verify the declared compiler floor
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          bash scripts/check_rust_version.sh
+          cargo check --locked --all-targets
+          cargo check --locked --all-targets --features lab
+          cargo check --locked --all-targets --no-default-features --features launcher-only
+
   advisories:
     name: Dependency advisory report
     runs-on: ubuntu-24.04
