@@ -20,7 +20,7 @@ impl Renderer {
         &mut self,
         split_results: bool,
         result_alpha: f32,
-    ) -> Vec<[i32; 4]> {
+    ) -> Option<Vec<[i32; 4]>> {
         let mut result_clip_bands = Vec::new();
         let glyphs = crate::perf::span(crate::perf::Stage::Glyphs);
         // During blur, prepare both batches and the matching contour each frame.
@@ -45,39 +45,45 @@ impl Renderer {
                 .result_batch(&self.buffers, clip.bounds, result_alpha, copy.as_ref())
                 .into_areas_with_result_clip(clip.bounds[1], &clip.bands);
             if split_results {
-                self.result_renderer
-                    .prepare_with_custom(
-                        &self.device,
-                        &self.queue,
-                        &mut self.font_system,
-                        &mut self.text_atlas,
-                        &self.viewport,
-                        result_areas,
-                        &mut self.swash_cache,
-                        |req| icon_cache.rasterize(req),
-                    )
-                    .expect("result text prepare failed");
-                result_clip_bands = clip.bands;
-            } else {
-                header_areas.extend(result_areas);
-            }
-            self.text_renderer
-                .prepare_with_custom(
+                if let Err(error) = self.result_renderer.prepare_with_custom(
                     &self.device,
                     &self.queue,
                     &mut self.font_system,
                     &mut self.text_atlas,
                     &self.viewport,
-                    header_areas,
+                    result_areas,
                     &mut self.swash_cache,
                     |req| icon_cache.rasterize(req),
                 )
-                .expect("text prepare failed");
+                {
+                    log::warn!("event=glyph_prepare_failed batch=results error={error:?}");
+                    self.glyphs_dirty = true;
+                    return None;
+                }
+                result_clip_bands = clip.bands;
+            } else {
+                header_areas.extend(result_areas);
+            }
+            if let Err(error) = self.text_renderer.prepare_with_custom(
+                &self.device,
+                &self.queue,
+                &mut self.font_system,
+                &mut self.text_atlas,
+                &self.viewport,
+                header_areas,
+                &mut self.swash_cache,
+                |req| icon_cache.rasterize(req),
+            )
+            {
+                log::warn!("event=glyph_prepare_failed batch=header error={error:?}");
+                self.glyphs_dirty = true;
+                return None;
+            }
             self.glyphs_dirty = false;
         }
         drop(glyphs);
 
-        result_clip_bands
+        Some(result_clip_bands)
     }
 
     fn calculator_icons(

@@ -464,7 +464,9 @@ impl Renderer {
 
         {
             let _prepare = crate::perf::span(crate::perf::Stage::Prepare);
-            self.draw_to(frame.texture.create_view(&Default::default()));
+            if !self.draw_to(frame.texture.create_view(&Default::default())) {
+                return RenderOutcome::Retry;
+            }
         }
         {
             before_present();
