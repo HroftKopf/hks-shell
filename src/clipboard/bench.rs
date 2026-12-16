@@ -117,6 +117,9 @@ fn clipboard_indexed_latency() {
             black_box(rows);
         }
         times.sort_unstable();
-        println!("Indexed {label} median {:.3} ms", times[7].as_secs_f64() * 1000.);
+        println!(
+            "Indexed {label} median {:.3} ms",
+            times[7].as_secs_f64() * 1000.
+        );
     }
 }

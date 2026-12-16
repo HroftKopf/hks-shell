@@ -143,8 +143,7 @@ impl LargeIndex {
             // Two bytes of lookahead retain grams starting at a block edge.
             // These are byte slices, so the lookahead need not be a UTF-8 boundary.
             let lookahead = (lower_end + 2).min(lower.len());
-            let block_signature =
-                Signature::from_bytes(&lower.as_bytes()[lower_start..lookahead]);
+            let block_signature = Signature::from_bytes(&lower.as_bytes()[lower_start..lookahead]);
             signature.union(&block_signature);
             blocks.push(Block {
                 source_start,
