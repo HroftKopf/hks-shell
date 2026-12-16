@@ -80,7 +80,7 @@ impl Snapshot {
                 ));
             }
             if self.identity.is_none() {
-                renameat_with(CWD, &tmp, CWD, &self.target, RenameFlags::NOREPLACE)?;
+                install_new(&tmp, &self.target)?;
             } else {
                 fs::rename(&tmp, &self.target)?;
             }
@@ -91,6 +91,31 @@ impl Snapshot {
         }
         result
     }
+}
+
+// Some filesystems reject RENAME_NOREPLACE. A hard link also installs the
+// fully written inode atomically, and never replaces an existing entry.
+fn install_new(tmp: &Path, target: &Path) -> io::Result<()> {
+    match renameat_with(CWD, tmp, CWD, target, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP
+            ) =>
+        {
+            link_new(tmp, target)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn link_new(tmp: &Path, target: &Path) -> io::Result<()> {
+    fs::hard_link(tmp, target)?;
+    if let Err(error) = fs::remove_file(tmp) {
+        log::warn!("event=config_temp_cleanup_failed error={error:?}");
+    }
+    Ok(())
 }
 
 pub(super) fn edit(
