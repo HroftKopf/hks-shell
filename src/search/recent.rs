@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
@@ -16,6 +17,7 @@ use super::files::icon_for_ext;
 use super::{Action, ResultSource, SearchResult};
 
 const MAX_RECENT: usize = 20;
+const MAX_XBEL_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Store only desktop IDs. Reopening an item always uses the current Exec,
 /// Terminal and icon from the catalogue, never a command copied from disk.
@@ -85,7 +87,8 @@ pub fn recent_files_capped(n: usize) -> Vec<SearchResult> {
     let Some(path) = xbel_path() else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = std::fs::File::open(&path).and_then(|file| read_xbel(file, MAX_XBEL_BYTES))
+    else {
         return Vec::new();
     };
 
@@ -121,6 +124,20 @@ pub fn recent_files_capped(n: usize) -> Vec<SearchResult> {
         }
     }
     out
+}
+
+// Limit the actual bytes read, even if the file grows after opening.
+fn read_xbel(reader: impl Read, max_bytes: u64) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    reader.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Recent files history exceeds the size limit",
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 fn apps_history_path() -> Option<PathBuf> {
@@ -195,6 +212,16 @@ fn file_uri_to_path(href: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xbel_reader_rejects_oversize_and_invalid_utf8() {
+        assert_eq!(read_xbel(&b"abcd"[..], 4).unwrap(), "abcd");
+        assert_eq!(
+            read_xbel(&b"abcde"[..], 4).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(read_xbel(&[0xff][..], 4).is_err());
+    }
 
     #[test]
     fn recent_ids_and_legacy_profiles_resolve_current_terminal_setting() {
