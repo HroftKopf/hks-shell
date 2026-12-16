@@ -49,7 +49,12 @@ impl App {
             return;
         }
         match event.keysym {
-            Keysym::Escape => self.hide(),
+            Keysym::Escape => {
+                if crate::perf::scripted() {
+                    eprintln!("[profile] lifecycle reason=escape");
+                }
+                self.hide();
+            }
             Keysym::Return | Keysym::KP_Enter => {
                 if self.mode_chooser_active() {
                     self.close_mode_chooser(false, true);

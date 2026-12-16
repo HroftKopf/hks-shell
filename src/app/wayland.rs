@@ -123,6 +123,9 @@ impl LayerShellHandler for App {
         {
             return;
         }
+        if crate::perf::scripted() {
+            eprintln!("[profile] lifecycle reason=layer_closed");
+        }
         self.hide_now();
     }
 

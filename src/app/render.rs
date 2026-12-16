@@ -140,6 +140,9 @@ impl App {
             }
             Err(error) => {
                 crate::diagnostics::gpu_failure("launcher_gpu_unavailable", &error);
+                if crate::perf::scripted() {
+                    eprintln!("[profile] lifecycle reason=gpu_unavailable");
+                }
                 self.hide_now();
             }
         }

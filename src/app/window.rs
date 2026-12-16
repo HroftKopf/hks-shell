@@ -38,6 +38,12 @@ impl App {
 
     /// Toggle the launcher between shown and hidden (the hotkey action).
     pub fn toggle(&mut self, queue_handle: &QueueHandle<Self>) {
+        if crate::perf::scripted() {
+            eprintln!(
+                "[profile] lifecycle toggle phase={:?} locked={}",
+                self.window_phase, self.modes.tab_input_locked
+            );
+        }
         if self.modes.tab_input_locked {
             return;
         }
@@ -190,6 +196,9 @@ impl App {
     /// The process and search index stay alive; the close animation finishes
     /// before the surface is destroyed. No hotkey can interrupt teardown.
     pub(super) fn hide(&mut self) {
+        if crate::perf::scripted() {
+            eprintln!("[profile] lifecycle hide phase={:?}", self.window_phase);
+        }
         if self.transition.close_anim.is_some() || self.ui.is_none() {
             return;
         }
@@ -209,6 +218,9 @@ impl App {
     }
 
     pub(super) fn hide_now(&mut self) {
+        if crate::perf::scripted() {
+            eprintln!("[profile] lifecycle hide_now phase={:?}", self.window_phase);
+        }
         self.search.cancel();
         self.activation.dismiss();
         if let Some(r) = self.ui.as_mut().and_then(|u| u.renderer.as_mut()) {
@@ -252,6 +264,9 @@ impl App {
     /// and index survive, and the next open initializes a clean renderer.
     pub(super) fn discard_failed_surface(&mut self) {
         log::warn!("event=surface_invalid action=discard_renderer");
+        if crate::perf::scripted() {
+            eprintln!("[profile] lifecycle reason=surface_invalid");
+        }
         if let Some(ui) = self.ui.as_mut() {
             drop(ui.renderer.take());
         }
