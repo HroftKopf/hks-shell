@@ -44,6 +44,7 @@ impl WindowSpec {
     }
 }
 
+mod activation;
 mod content;
 mod gpu;
 mod host;
@@ -75,6 +76,7 @@ struct Preview {
     cursor: Option<WpCursorShapeDeviceV1>,
     pointer_position: Option<[f64; 2]>,
     pointer_serial: u32,
+    activation: activation::Activation,
     keymap: Option<xkbcommon::xkb::State>,
     monitors: std::collections::BTreeMap<u32, Monitor>,
     entered_outputs: Vec<u32>,
@@ -135,6 +137,7 @@ fn run_frames(
     );
 
     while !state.closed {
+        state.activation.tick();
         state.poll_content();
         if state.closed {
             break;

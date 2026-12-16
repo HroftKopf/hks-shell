@@ -38,6 +38,7 @@ XML = """<node><interface name="org.freedesktop.Notifications">
 <method name="CloseNotification"><arg type="u" direction="in"/></method>
 <method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/></method>
 <signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
+<signal name="ActivationToken"><arg type="u"/><arg type="s"/></signal>
 <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
 </interface></node>"""
 
@@ -668,7 +669,7 @@ class Server:
         self.emit("NotificationClosed", "(uu)", (ident, reason))
         return True
 
-    def action(self, ident, index):
+    def action(self, ident, index, token=None):
         item = self.items.get(ident)
         if item is None:
             return
@@ -678,6 +679,8 @@ class Server:
             actions = item["actions"]
             key = actions[index][0] if 0 <= index < len(actions) else None
         if key is not None:
+            if token and len(token.encode("utf-8")) <= 4096 and "\0" not in token:
+                self.emit("ActivationToken", "(us)", (ident, token))
             self.emit("ActionInvoked", "(us)", (ident, key))
             if not item["resident"]:
                 self.close(ident, 2)
@@ -797,8 +800,14 @@ class Server:
                     ident = int(parts[1])
                     if parts[0] == "close" and len(parts) == 2:
                         self.close(ident, 2)
-                    elif parts[0] == "action" and len(parts) == 3:
-                        self.action(ident, int(parts[2]))
+                    elif parts[0] == "action" and len(parts) in (3, 4):
+                        token = None
+                        if len(parts) == 4 and len(parts[3]) <= 8192:
+                            try:
+                                token = bytes.fromhex(parts[3]).decode("utf-8")
+                            except (ValueError, UnicodeError):
+                                pass
+                        self.action(ident, int(parts[2]), token)
                     self.update()
                 except (ValueError, IndexError):
                     pass

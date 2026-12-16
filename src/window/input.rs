@@ -133,7 +133,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Preview {
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         if s.pointer.as_ref() != Some(p) {
             return;
@@ -169,7 +169,6 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Preview {
             wl_pointer::Event::Button {
                 button: 0x110,
                 state: WEnum::Value(wl_pointer::ButtonState::Pressed),
-                #[cfg(feature = "lab")]
                 serial,
                 ..
             } => {
@@ -180,8 +179,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Preview {
                     s.hover(s.pointer_position);
                     return;
                 }
-                if let (Content::Notification(n), Some(pos)) = (&s.content, s.pointer_position) {
-                    n.click(pos);
+                if let (Content::Notification(n), Some(pos)) = (&s.content, s.pointer_position)
+                    && let Some(target) = n.click_target(pos)
+                {
+                    s.activation.click(target, serial, &s.surface, qh);
                 }
                 if let (Some(settings), Some(pos)) = (s.content.settings_mut(), s.pointer_position)
                 {

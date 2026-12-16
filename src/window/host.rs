@@ -1,4 +1,5 @@
 //! Bind the Wayland objects for a single toplevel or layer-shell overlay.
+use super::activation::Activation;
 use super::content::{Content, Request};
 #[cfg(feature = "lab")]
 use super::lab;
@@ -120,6 +121,14 @@ impl Host {
             None
         };
 
+        let activation = Activation::new(
+            if banner {
+                globals.bind(qh, 1..=1, ()).ok()
+            } else {
+                None
+            },
+            _seat.clone(),
+        );
         let content = match request {
             Request::Settings => Content::Settings(Box::new({
                 if std::env::args().any(|a| a == "--notification-center") {
@@ -153,6 +162,7 @@ impl Host {
             cursor: None,
             pointer_position: None,
             pointer_serial: 0,
+            activation,
             keymap: None,
             monitors: Default::default(),
             entered_outputs: Vec::new(),
@@ -184,6 +194,7 @@ impl Host {
         )
     }
     pub(super) fn close(self, conn: &Connection, state: &mut Preview) {
+        state.activation.cancel();
         self.regions.destroy();
         if let Some(f) = self.fractional {
             f.destroy();

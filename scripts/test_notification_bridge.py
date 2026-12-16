@@ -127,6 +127,23 @@ class Policies(unittest.TestCase):
         self.assertEqual(s.position(),"top-right")
         self.assertEqual(bridge.app_key("Other",{"desktop-entry":"ORG.App.desktop"}),"org.app")
 
+    def test_activation_token_precedes_action_and_is_optional(self):
+        s = self.server({})
+        s.items = {7: {"default": True, "actions": [], "resident": True}}
+        s.emit = Mock()
+        s.action(7, -1, "opaque-token")
+        self.assertEqual(
+            [c.args for c in s.emit.call_args_list],
+            [("ActivationToken", "(us)", (7, "opaque-token")),
+             ("ActionInvoked", "(us)", (7, "default"))],
+        )
+        s.emit.reset_mock()
+        s.action(7, -1)
+        s.emit.assert_called_once_with("ActionInvoked", "(us)", (7, "default"))
+        s.emit.reset_mock()
+        s.action(7, 0, "unused")
+        s.emit.assert_not_called()
+
     def test_explicit_replacement_id_is_preserved(self):
         s = self.server({})
         s.items = {}

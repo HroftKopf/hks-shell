@@ -512,19 +512,8 @@ impl View {
         self.hover = next;
         changed
     }
-    pub fn click(&self, p: [f64; 2]) {
-        if let Some((id, action)) = self.hit(p) {
-            if action == -3 {
-                return;
-            }
-            let mut out = std::io::stdout().lock();
-            if action == -2 {
-                let _ = writeln!(out, "close\t{id}");
-            } else {
-                let _ = writeln!(out, "action\t{id}\t{action}");
-            }
-            let _ = out.flush();
-        }
+    pub fn click_target(&self, p: [f64; 2]) -> Option<(u32, i32)> {
+        self.hit(p).filter(|(_, action)| *action != -3)
     }
     pub fn scene(&self, backdrop: bool) -> LayerNode {
         let mut root = LayerNode::default();
@@ -688,6 +677,24 @@ fn close_rect(r: Rect) -> Rect {
     let [x, y, w, _] = r.0;
     Rect([x + w - 32.0, y + 8.0, 20.0, 20.0])
 }
+/// Activation tokens are opaque and must not be written to logs or history.
+pub(crate) fn send_click((id, action): (u32, i32), token: Option<&str>) {
+    let mut out = std::io::stdout().lock();
+    if action == -2 {
+        let _ = writeln!(out, "close\t{id}");
+    } else {
+        let _ = write!(out, "action\t{id}\t{action}");
+        if let Some(token) = token.filter(|t| !t.is_empty() && t.len() <= 4096) {
+            let _ = write!(out, "\t");
+            for byte in token.bytes() {
+                let _ = write!(out, "{byte:02x}");
+            }
+        }
+        let _ = writeln!(out);
+    }
+    let _ = out.flush();
+}
+
 fn action_rects(r: Rect, n: usize) -> Vec<Rect> {
     if n == 0 {
         return Vec::new();
