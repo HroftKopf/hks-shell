@@ -203,6 +203,38 @@ impl FileProvider {
     }
 }
 
+/// Re-score the small previous result set while the worker handles the new
+/// unscoped query. No filesystem reads or metadata refresh on the UI thread.
+pub(super) fn retain_matching_rows(rows: &mut Vec<SearchResult>, request: &SearchRequest) {
+    let needle = request.term.to_lowercase();
+    rows.retain_mut(|row| {
+        let Action::Open { path } = &row.action else {
+            return false;
+        };
+        if row.source != ResultSource::FileName {
+            return false;
+        }
+        if let Some(ext) = &request.extension
+            && path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_ref()
+                != Some(ext)
+        {
+            return false;
+        }
+        let name = row.title.to_lowercase();
+        let score = if needle.is_empty() {
+            Some(-(name.len() as i64))
+        } else {
+            subsequence_score(&name, &needle)
+        };
+        if let Some(score) = score {
+            row.score = score;
+            true
+        } else {
+            false
+        }
+    });
+}
+
 /// The "still indexing" placeholder row (sorts first via `i64::MAX`).
 pub(super) fn indexing_row() -> SearchResult {
     SearchResult {

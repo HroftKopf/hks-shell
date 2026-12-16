@@ -59,7 +59,24 @@ fn clipboard_history_latency() {
 #[test]
 #[ignore = "manual release timing, 50 synthetic 1 MiB Cyrillic entries"]
 fn clipboard_cyrillic_latency() {
+    let before = anon_kib();
     let history: Vec<Clip> = (0..50).map(|_| clip("Ж".repeat(512 * 1024))).collect();
+    let original_bytes: usize = history.iter().map(|entry| entry.text.capacity()).sum();
+    let cache_bytes: usize = history
+        .iter()
+        .map(|entry| match &entry.search {
+            SearchText::Lowercase(text) => text.capacity(),
+            _ => 0,
+        })
+        .sum();
+    println!(
+        "Clipboard original {:.2} MiB, normalized cache {:.2} MiB",
+        original_bytes as f64 / 1048576.0,
+        cache_bytes as f64 / 1048576.0
+    );
+    if let (Some(a), Some(b)) = (before, anon_kib()) {
+        println!("Anonymous PSS delta for history: {} KiB", b - a);
+    }
     let mut times = [Duration::ZERO; 15];
     for elapsed in &mut times {
         let start = Instant::now();

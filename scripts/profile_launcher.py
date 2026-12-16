@@ -334,7 +334,12 @@ class Events:
                 return
             if event:
                 if event != expected:
-                    raise RuntimeError(f"Expected {expected}, got {event}")
+                    context = "\n".join(self.tail)
+                    raise RuntimeError(
+                        f"Expected {expected}, got {event}; "
+                        f"hidden events={self.presentation.cycle}, "
+                        f"first presents={len(self.samples['FirstPresent'])}.\n{context}"
+                    )
                 return
 
 
@@ -364,12 +369,15 @@ def measure(child, path, cycles, idle_seconds, started):
     for i in range(1, cycles + 1):
         tick_start = cpu_ticks((proc / "stat").read_text())
         cycle_start = time.monotonic()
-        toggle(path)
-        events.wait("visible")
-        if i == 1:
-            samples.append(memory(proc, "visible", i))
-        toggle(path)
-        events.wait("hidden")
+        try:
+            toggle(path)
+            events.wait("visible")
+            if i == 1:
+                samples.append(memory(proc, "visible", i))
+            toggle(path)
+            events.wait("hidden")
+        except (OSError, RuntimeError) as error:
+            raise RuntimeError(f"Cycle {i}/{cycles}: {error}") from error
         active_seconds += time.monotonic() - cycle_start
         active_ticks += cpu_ticks((proc / "stat").read_text()) - tick_start
         if len(events.samples["FirstPresent"]) != i:

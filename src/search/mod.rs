@@ -234,6 +234,7 @@ pub struct Search {
     apps: Option<desktop::watch::Updates>,
     worker: Option<background::Worker>,
     pending: bool,
+    provisional_mode: Option<Mode>,
     snapshot: background::Snapshot,
     providers: Vec<Box<dyn SearchProvider>>,
     /// Personal usage stats (frecency + query affinity) folded into ranking.
@@ -258,7 +259,18 @@ impl Search {
     }
 
     pub fn begin(&mut self, mode: Mode, raw: &str) {
-        self.snapshot = background::Snapshot::default();
+        let request = SearchRequest::build(mode, raw);
+        let plain = matches!(mode, Mode::All | Mode::Files)
+            && request.wants_results()
+            && matches!(request.scope, Scope::None)
+            && !raw.trim_start().starts_with('/');
+        let mut next = background::Snapshot::default();
+        if plain && self.provisional_mode == Some(mode) {
+            next.rows = std::mem::take(&mut self.snapshot.rows);
+            files::retain_matching_rows(&mut next.rows, &request);
+        }
+        self.provisional_mode = plain.then_some(mode);
+        self.snapshot = next;
         self.pending = self
             .worker
             .as_ref()
@@ -270,6 +282,7 @@ impl Search {
             worker.cancel();
         }
         self.pending = false;
+        self.provisional_mode = None;
         self.snapshot = background::Snapshot::default();
     }
 
@@ -506,4 +519,29 @@ fn clipboard_query_is_case_insensitive_in_all_and_clipboard_modes() {
             assert!(matches!(&rows[0].action, Action::Copy { .. }));
         }
     }
+}
+
+#[test]
+fn provisional_file_rows_follow_new_query_and_clear_on_mode_change() {
+    let mut search = Search::default();
+    search.begin(Mode::Files, "rep");
+    search.snapshot.rows = ["report.pdf", "report.txt", "other.pdf"]
+        .into_iter()
+        .map(|name| SearchResult {
+            id: Some(name.to_owned()),
+            source: ResultSource::FileName,
+            title: name.to_owned(),
+            subtitle: None,
+            icon: None,
+            score: 0,
+            action: Action::Open {
+                path: PathBuf::from("/tmp").join(name),
+            },
+        })
+        .collect();
+    search.begin(Mode::Files, ".pdf report");
+    assert_eq!(search.snapshot.rows.len(), 1);
+    assert_eq!(search.snapshot.rows[0].title, "report.pdf");
+    search.begin(Mode::All, "report");
+    assert!(search.snapshot.rows.is_empty());
 }

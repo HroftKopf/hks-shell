@@ -78,6 +78,16 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(profile.distribution(events.samples["Frame"]),
                          dict(n=3, median=7, p95=150, p99=150, max=150))
 
+    def test_unexpected_visibility_reports_context(self):
+        events = profile.Events(io.StringIO(
+            "[diagnostic] surface closed\n[profile] hidden\n"
+        ))
+        with self.assertRaises(RuntimeError) as caught:
+            events.wait("visible")
+        self.assertIn("Expected visible, got hidden", str(caught.exception))
+        self.assertIn("hidden events=1", str(caught.exception))
+        self.assertIn("surface closed", str(caught.exception))
+
     def test_surface_events_and_first_refresh_exclude_warmup_and_later_opens(self):
         events = profile.Events(io.StringIO(
             "[profile] surface configure_new=1\n[profile] samples Refresh [41.0]\n"
