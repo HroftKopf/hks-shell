@@ -7,7 +7,7 @@ With rustup, Cargo selects it automatically; system-packaged toolchains must
 satisfy the version declared in `Cargo.toml`.
 
 - Linux and Wayland with layer-shell and viewporter protocols.
-- A recent Rust toolchain compatible with the locked dependencies, C compiler,
+- Rust 1.97 or newer compatible with the locked dependencies, C compiler,
   pkg-config, Wayland and xkbcommon development libraries.
 - Vulkan loader and a working GPU driver. Install the appropriate driver for
   your hardware separately.
@@ -203,6 +203,25 @@ key produces a warning and stays in the file when you edit other settings.
 If the TOML syntax is broken, the loader tries to recover independent
 sections. Fix syntax errors manually before saving changes in Settings.
 Loading the file never rewrites it.
+
+## Additional file index roots
+
+The default automatic index scans the home directory without crossing nested
+mounts. To include a separate local filesystem, add its absolute path to the
+existing `[launcher]` table in your configuration, for example:
+
+```toml
+[launcher]
+index_roots = ["/mnt/data"]
+```
+
+Do not create a second `[launcher]` table if one already exists. The roots
+share the file, directory and time budgets; nested mount boundaries are still
+respected. Keep the list small (at most eight extra roots). Only include
+filesystems you trust and expect to be available: blocked filesystem reads may
+outlast the scan budget. Restart the daemon for an immediate full rebuild;
+otherwise the next on-demand index refresh reads the configured roots.
+An explicit `in:/mnt/data report` scope is available without adding a root.
 
 ## Runtime options
 

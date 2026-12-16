@@ -385,6 +385,80 @@ impl App {
         self.dirty = true;
     }
 
+    /// Build normal and selected row hints for the current result snapshot.
+    fn result_hints(
+        &self,
+        rows: &[SearchResult],
+        hovered: Option<usize>,
+    ) -> (Vec<String>, Vec<String>) {
+        let hints: Vec<String> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if matches!(r.action, Action::None) || i == self.launcher.selected {
+                    String::new()
+                } else if Some(i) == hovered {
+                    "↵ open".to_string()
+                } else {
+                    kind_hint(r.source, r.icon.as_deref())
+                }
+            })
+            .collect();
+        let sel_hints: Vec<String> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if i != self.launcher.selected {
+                    String::new()
+                } else {
+                    match r.action {
+                        Action::None => String::new(),
+                        // The calculator card shows a copy button (drawn in the
+                        // shader) instead of a text hint.
+                        _ if r.source == ResultSource::Calculator => String::new(),
+                        _ => "↵ open".to_string(),
+                    }
+                }
+            })
+            .collect();
+        (hints, sel_hints)
+    }
+
+    /// Build the completion suffix and action label without touching the renderer.
+    fn inline_query_hint(
+        &self,
+        placeholder: bool,
+        big_answer: Option<&str>,
+    ) -> (String, Option<String>, bool) {
+        // A completion is continuation of the main query, not small hint
+        // text. The action label remains a separate, smaller run.
+        if self.launcher.collapsing
+            || self.mode_chooser_active()
+            || placeholder
+            || self.launcher.selection_range().is_some()
+            || self.launcher.cursor != self.launcher.query.len()
+        {
+            (String::new(), None, false)
+        } else if let Some(answer) = big_answer {
+            (String::new(), Some(format!("= {answer}")), true)
+        } else if !self.launcher.ghost_tail.is_empty() {
+            (self.launcher.ghost_tail.clone(), None, false)
+        } else if let Some(result) = self.launcher.results.get(self.launcher.selected) {
+            let action = match &result.action {
+                Action::Launch { .. } | Action::Open { .. } => Some("Open"),
+                Action::Copy { .. } => Some("Copy"),
+                Action::None => None,
+            };
+            let tail = self
+                .result_completion()
+                .map(|(tail, _)| tail)
+                .unwrap_or_default();
+            (tail, action.map(|label| format!("— {label}")), false)
+        } else {
+            (String::new(), None, false)
+        }
+    }
+
     /// Push the current query + results to the renderer and redraw.
     pub(super) fn refresh(&mut self) {
         let _refresh = crate::perf::span(crate::perf::Stage::Refresh);
@@ -471,36 +545,7 @@ impl App {
                 .hovered_row
                 .filter(|&i| i != self.launcher.selected && i < rows.len())
         };
-        let hints: Vec<String> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                if matches!(r.action, Action::None) || i == self.launcher.selected {
-                    String::new()
-                } else if Some(i) == hovered {
-                    "↵ open".to_string()
-                } else {
-                    kind_hint(r.source, r.icon.as_deref())
-                }
-            })
-            .collect();
-        let sel_hints: Vec<String> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                if i != self.launcher.selected {
-                    String::new()
-                } else {
-                    match r.action {
-                        Action::None => String::new(),
-                        // The calculator card shows a copy button (drawn in the
-                        // shader) instead of a text hint.
-                        _ if r.source == ResultSource::Calculator => String::new(),
-                        _ => "↵ open".to_string(),
-                    }
-                }
-            })
-            .collect();
+        let (hints, sel_hints) = self.result_hints(rows, hovered);
 
         // Selection plate top (logical px, scroll-adjusted); the shader clips it
         // to the results area, so off-screen selections simply don't draw.
@@ -548,33 +593,8 @@ impl App {
         let sel_grow = self.feedback.sel_grow;
         let reveal_t = self.reveal_t();
         let cursor = self.launcher.cursor.min(text.len());
-        // A completion is continuation of the main query, not small hint
-        // text. The action label remains a separate, smaller run.
-        let (completion, inline_hint, calculator_hint) = if self.launcher.collapsing
-            || self.mode_chooser_active()
-            || placeholder
-            || self.launcher.selection_range().is_some()
-            || self.launcher.cursor != self.launcher.query.len()
-        {
-            (String::new(), None, false)
-        } else if let Some(answer) = big_answer.as_ref() {
-            (String::new(), Some(format!("= {answer}")), true)
-        } else if !self.launcher.ghost_tail.is_empty() {
-            (self.launcher.ghost_tail.clone(), None, false)
-        } else if let Some(result) = self.launcher.results.get(self.launcher.selected) {
-            let action = match &result.action {
-                Action::Launch { .. } | Action::Open { .. } => Some("Open"),
-                Action::Copy { .. } => Some("Copy"),
-                Action::None => None,
-            };
-            let tail = self
-                .result_completion()
-                .map(|(tail, _)| tail)
-                .unwrap_or_default();
-            (tail, action.map(|label| format!("— {label}")), false)
-        } else {
-            (String::new(), None, false)
-        };
+        let (completion, inline_hint, calculator_hint) =
+            self.inline_query_hint(placeholder, big_answer.as_deref());
         if let Some(ui) = self.ui.as_mut()
             && let Some(renderer) = ui.renderer.as_mut()
         {

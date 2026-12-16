@@ -38,6 +38,23 @@ for subsequent revisions.
 | Installation | A local release run of `bash scripts/check_install.sh` installed both editions from scratch, switched editions, updated without flags and uninstalled twice. Configuration and recent apps matched byte for byte. |
 | Rendering | A local comparison with the pre-refactor `90784ee` snapshot matched 1,000 packed shader parameter blocks and 204 settings scenes with hit-test samples. This compares inputs to rendering. Pixel appearance still needs a desktop check. |
 
+## Latest stabilization verification
+
+[CI at 6b11308](https://github.com/HroftKopf/hks-shell/actions/runs/49899680651)
+passed all five jobs: Full, Launcher-only, Rust 1.97, formatting/Python, and
+the dependency advisory report. The Full production test run reported 339
+passed unit tests (7 ignored) and 13 passed integration tests, with additional
+headless checks. This is not a new independent review or a guarantee of runtime
+compatibility on every compositor.
+
+The [December 16 review follow-up](review-2026-12-16.md) records the current
+N1–N14 fixes and desktop benchmarks. Typed clipboard searches now use a
+separate cancellable worker; the user reported the follow-up working locally,
+but did not supply the new numerical benchmark output. Do not present the
+previous 417.905 ms collision measurement as a measurement of this revision.
+A rare earlier visibility failure and Present stall were not reproduced in
+one later successful run; diagnostic tracing is available if they recur.
+
 ## NVIDIA desktop measurements
 
 The four desktop reports identify profiler checkout
@@ -258,7 +275,12 @@ Both warnings remain visible in CI. Recheck the locked graph and the
   that the Vulkan adapter is the expected GPU. Review optional warnings.
 - [ ] Check opening, scrolling and closing during scrolling by eye. Test both
   themes and glass modes, especially at screen edges and after changing outputs.
-- [ ] Complete an independent code review and resolve outstanding findings.
+- [ ] Verify file/clipboard search, rapid typing and Enter, extra index roots,
+  notification action delivery, audio and live theme changes in real Niri.
+- [ ] Run installation/edition-switch/uninstall smoke tests on the final candidate.
+- [ ] Complete an independent code review and resolve release-blocking findings.
+  Noncritical large-function cleanup may be deferred to 0.1.1; document any
+  deferred findings explicitly.
 - [ ] Recheck advisories on the final revision before tagging.
 - [ ] After approval, merge the reviewed revision, point installation examples
   at the published branch or tag, rerun checks on the final commit and then

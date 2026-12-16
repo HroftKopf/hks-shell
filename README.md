@@ -137,7 +137,10 @@ The launcher skips offers marked with the KDE password manager hint before
 requesting their contents. Applications can copy sensitive text without
 this hint, so unmarked secrets can still enter history. Ctrl+V explicitly
 reads the current clipboard into the search field, including marked text,
-up to 16 KiB. Pasting alone adds nothing to clipboard history. Launching
+up to 16 KiB. Pasting alone adds nothing to clipboard history. Typed clipboard
+searches run on a separate latest-only worker; large Unicode entries use a
+compact search index, and candidate matches are verified against the text.
+Launching
 an app or opening a file can save the search term for ranking.
 
 ### Application launching
@@ -174,10 +177,12 @@ to ranking history. New writes replace `usage` and `recent-apps` with
 owner-only files. An existing file gets those permissions on its next save.
 
 File searches, metadata reads and directory suggestions run on a worker.
-The first file search or browse request after a minute refreshes the home
-index. The automatic scan skips hidden entries, symlinks and nested mounts
-(including local and bind mounts). It collects up to 100,000 files, schedules
-up to 32,768 directories and stops after five seconds, keeping partial results.
+The first file search or browse request after a minute requests a background
+refresh; the previous index remains available while its replacement is built.
+The automatic scan skips hidden entries, symlinks and nested mounts
+(including local and bind mounts). Explicit additional roots can be listed
+in `launcher.index_roots`. The roots share limits of 100,000 files, 32,768
+directories and five seconds, keeping partial results.
 
 Use an explicit scope such as `in:~/remote report` to search a mounted
 directory. A scan outside the index includes hidden entries and stays on
@@ -324,6 +329,8 @@ See [Glass Lab](APPEARANCE.md#standalone-glass-lab) for the other modes.
 The [v0.1.0 release checklist](docs/release-0.1.0.md) tracks the stabilization
 branch, repeatable measurements and remaining desktop checks. The version
 in Cargo.toml identifies the development build. No release tag is implied.
+See the [independent review follow-up](docs/review-2026-12-16.md) for recent
+fixes, measured performance and known limitations.
 
 ## License
 
