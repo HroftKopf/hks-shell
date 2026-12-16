@@ -285,9 +285,7 @@ impl Search {
             *provider = Box::new(next);
             changed = matches!(mode, Mode::All | Mode::Apps);
         }
-        if self.pending
-            && let Some(result) = self.worker.as_ref().and_then(|w| w.take())
-        {
+        if let Some(result) = self.worker.as_ref().and_then(|w| w.take()) {
             self.pending = false;
             self.snapshot = result;
             changed = true;

@@ -1,5 +1,5 @@
-//! Only this worker walks directories, stats ranked files and reads recent
-//! items. Keep one pending request and one reply, regardless of typing speed.
+//! Search the current file index while a separate worker builds its replacement.
+//! Keep one pending request and one reply, regardless of typing speed.
 
 use super::{
     FileProvider, Mode, Scope, SearchProvider, SearchRequest, SearchResult, files, recent,
@@ -26,11 +26,16 @@ struct Request {
 }
 
 impl Request {
-    fn run(self, files: &mut FileProvider, indexed: &mut Instant, home: Option<&Path>) -> Snapshot {
-        let q = self.query;
+    fn refreshes_index(&self) -> bool {
+        matches!(self.query.mode, Mode::All | Mode::Files)
+            && !matches!(self.query.scope, Scope::Suggest(_))
+    }
+
+    fn run(&self, files: &FileProvider) -> Snapshot {
+        let q = &self.query;
         let mut result = Snapshot::default();
-        if let Scope::Suggest(partial) = q.scope {
-            result.completion = files::complete_dir(&partial).map(|name| (partial, name));
+        if let Scope::Suggest(partial) = &q.scope {
+            result.completion = files::complete_dir(partial).map(|name| (partial.clone(), name));
             return result;
         }
         if self.browse && matches!(q.mode, Mode::Apps | Mode::All) {
@@ -39,17 +44,12 @@ impl Request {
         if !files.supports(q.mode) {
             return result;
         }
-        // Rebuild only on demand. A daemon left hidden does no periodic walks.
-        if indexed.elapsed() >= INDEX_AGE {
-            *files = FileProvider::new(home);
-            *indexed = Instant::now();
-        }
         if self.browse {
             result.rows = files.all();
             result.recent_files =
                 recent::recent_files_capped(if q.mode == Mode::All { 2 } else { 8 });
         } else {
-            result.rows = files.search(&q);
+            result.rows = files.search(q);
         }
         result
     }
@@ -78,7 +78,7 @@ impl Mailbox {
 
 pub(super) struct Worker {
     inbox: Arc<Mutex<Mailbox>>,
-    wake: mpsc::SyncSender<()>,
+    wake: Arc<mpsc::SyncSender<()>>,
     ready: Arc<OwnedFd>,
 }
 
@@ -92,24 +92,71 @@ impl Worker {
         );
         let notify = ready.clone();
         let (wake, rx) = mpsc::sync_channel(1);
+        let wake = Arc::new(wake);
+        let refresh_wake = Arc::downgrade(&wake);
         std::thread::Builder::new()
             .name("hks-files".into())
             .spawn(move || {
                 let home = std::env::var_os("HOME").map(PathBuf::from);
                 let mut files = FileProvider::new(home.as_deref());
                 let mut indexed = Instant::now();
+                let (built_tx, built_rx) = mpsc::sync_channel(1);
+                let mut rebuilding = false;
+                let mut latest = None;
                 while rx.recv().is_ok() {
+                    let refreshed = if let Ok(next) = built_rx.try_recv() {
+                        files = next;
+                        indexed = Instant::now();
+                        rebuilding = false;
+                        true
+                    } else {
+                        false
+                    };
                     let (revision, request) = {
                         let mut slot = requests.lock().unwrap();
                         (slot.revision, slot.request.take())
                     };
                     if let Some(request) = request {
-                        let reply = request.run(&mut files, &mut indexed, home.as_deref());
-                        let mut slot = requests.lock().unwrap();
-                        if slot.revision == revision {
-                            slot.publish(revision, reply);
-                            let _ = rustix::io::write(&*notify, &1u64.to_ne_bytes());
+                        latest = Some((revision, request));
+                    } else if !refreshed {
+                        continue;
+                    }
+                    let Some((current, request)) = &latest else {
+                        continue;
+                    };
+                    if *current != revision {
+                        // Closing or switching modes invalidates the old query.
+                        latest = None;
+                        continue;
+                    }
+                    // Refresh on demand, but answer immediately with the old
+                    // index. Only the search worker swaps in the new provider.
+                    if request.refreshes_index()
+                        && indexed.elapsed() >= INDEX_AGE
+                        && !rebuilding
+                        && let Some(wake) = refresh_wake.upgrade()
+                    {
+                        let home = home.clone();
+                        let built = built_tx.clone();
+                        rebuilding = std::thread::Builder::new()
+                            .name("hks-index-refresh".into())
+                            .spawn(move || {
+                                let next = FileProvider::new(home.as_deref());
+                                if built.send(next).is_ok() {
+                                    let _ = wake.try_send(());
+                                }
+                            })
+                            .is_ok();
+                        if !rebuilding {
+                            log::warn!("event=file_index_refresh_spawn_failed");
+                            indexed = Instant::now();
                         }
+                    }
+                    let reply = request.run(&files);
+                    let mut slot = requests.lock().unwrap();
+                    if slot.revision == revision {
+                        slot.publish(revision, reply);
+                        let _ = rustix::io::write(&*notify, &1u64.to_ne_bytes());
                     }
                 }
             })
@@ -192,34 +239,31 @@ mod tests {
         fs::create_dir(&hidden).unwrap();
         fs::write(hidden.join("probe.md"), "hidden").unwrap();
         let mut files = FileProvider::new(Some(&dir));
-        let query = |raw: &str, age: Duration, files: &mut FileProvider| {
-            let mut indexed = Instant::now() - age;
+        let query = |raw: &str, files: &FileProvider| {
             Request {
                 query: SearchRequest::build(Mode::Files, raw),
                 browse: false,
             }
-            .run(files, &mut indexed, Some(&dir))
+            .run(files)
         };
         let path = dir.join("probe.txt");
         fs::write(&path, "new").unwrap();
-        assert!(query("probe", Duration::ZERO, &mut files).rows.is_empty());
-        let refreshed = query("probe", INDEX_AGE, &mut files);
+        assert!(query("probe", &files).rows.is_empty());
+        files = FileProvider::new(Some(&dir));
+        let refreshed = query("probe", &files);
         assert_eq!(refreshed.rows.len(), 1);
         assert_eq!(refreshed.rows[0].title, "probe.txt");
         fs::remove_file(path).unwrap();
-        assert!(query("probe", INDEX_AGE, &mut files).rows.is_empty());
+        files = FileProvider::new(Some(&dir));
+        assert!(query("probe", &files).rows.is_empty());
 
         let partial = format!("{}/.wo", dir.display());
-        let suggestion = query(&format!("in:{partial}"), Duration::ZERO, &mut files);
+        let suggestion = query(&format!("in:{partial}"), &files);
         assert_eq!(
             suggestion.completion,
             Some((partial, hidden.display().to_string()))
         );
-        let scoped = query(
-            &format!("in:{} probe", hidden.display()),
-            Duration::ZERO,
-            &mut files,
-        );
+        let scoped = query(&format!("in:{} probe", hidden.display()), &files);
         assert_eq!(scoped.rows[0].title, "probe.md");
         fs::remove_dir_all(dir).unwrap();
     }
