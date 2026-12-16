@@ -2,6 +2,7 @@
 //! paste operations remain separate from the history and its privacy filter.
 
 mod history;
+mod matching;
 mod offer;
 mod transfer;
 mod wayland;
@@ -14,6 +15,7 @@ use wl_clipboard_rs::copy::{self, MimeType as CopyMime, Options, Source};
 use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 
 use crate::search::{Action, ResultSource, SearchResult};
+use matching::{SearchText, lowercase, matcher};
 
 /// History and result snapshots share the received text.
 pub type Clip = Arc<ClipText>;
@@ -21,12 +23,6 @@ pub type Clip = Arc<ClipText>;
 pub struct ClipText {
     text: String,
     search: SearchText,
-}
-
-enum SearchText {
-    Original,
-    Ascii,
-    Lowercase(String),
 }
 
 impl std::ops::Deref for ClipText {
@@ -40,20 +36,7 @@ impl std::ops::Deref for ClipText {
 /// Construct a shared history entry on the clipboard monitor thread.
 /// Normalize non-ASCII text once, keeping the original for copy/preview.
 pub fn clip(text: String) -> Clip {
-    let search = if text.is_ascii() {
-        if text.bytes().any(|b| b.is_ascii_uppercase()) {
-            SearchText::Ascii
-        } else {
-            SearchText::Original
-        }
-    } else {
-        let lower = lowercase(&text);
-        if lower == text {
-            SearchText::Original
-        } else {
-            SearchText::Lowercase(lower)
-        }
-    };
+    let search = SearchText::new(&text);
     Arc::new(ClipText { text, search })
 }
 
@@ -114,47 +97,6 @@ fn clip_row(entry: &Clip, score: i64) -> SearchResult {
         action: Action::Copy {
             text: Arc::clone(entry),
         },
-    }
-}
-
-/// Lowercase each Unicode scalar consistently in the query and haystack.
-/// This is locale-independent lowercase matching, not full Unicode case folding.
-fn lowercase(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).collect()
-}
-
-/// Reuse one searcher and bounded scratch space for every clip in a query.
-/// Return the first byte offset in the lowercased text for ranking.
-fn matcher(lower: &str) -> impl FnMut(&ClipText) -> Option<usize> + '_ {
-    let finder = memchr::memmem::Finder::new(lower);
-    let len = lower.len();
-    let width = (8 * 1024).max(len.saturating_mul(2));
-    let mut scratch = Vec::new();
-    move |entry| {
-        if len == 0 {
-            return Some(0);
-        }
-        match &entry.search {
-            SearchText::Original => return finder.find(entry.text.as_bytes()),
-            SearchText::Lowercase(text) => return finder.find(text.as_bytes()),
-            SearchText::Ascii => {}
-        }
-        let mut text = entry.text.as_bytes();
-        let mut offset = 0;
-        scratch.clear();
-        while !text.is_empty() {
-            let (block, rest) = text.split_at(text.len().min(width));
-            scratch.extend(block.iter().map(u8::to_ascii_lowercase));
-            if let Some(pos) = finder.find(&scratch) {
-                return Some(offset + pos);
-            }
-            let discard = scratch.len().saturating_sub(len - 1);
-            scratch.copy_within(discard.., 0);
-            scratch.truncate(scratch.len() - discard);
-            offset += discard;
-            text = rest;
-        }
-        None
     }
 }
 
