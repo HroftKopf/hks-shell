@@ -15,9 +15,9 @@ use wl_clipboard_rs::copy::{self, MimeType as CopyMime, Options, Source};
 use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 
 use crate::search::{Action, ResultSource, SearchResult};
-use matching::{SearchText, cancellable_matcher, lowercase};
 #[cfg(test)]
 use matching::matcher;
+use matching::{SearchText, cancellable_matcher, lowercase};
 
 /// History and result snapshots share the received text.
 pub type Clip = Arc<ClipText>;

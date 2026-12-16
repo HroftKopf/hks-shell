@@ -110,8 +110,8 @@ mod tests {
     fn latest_clipboard_query_replaces_pending_work() {
         let ready = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap());
         let worker = Worker::spawn(ready);
-        let history = [clipboard::clip("ПрИвЕт abcXbcd".repeat(30_000))];
-        assert!(worker.submit(Mode::Clipboard, "abcd", &history));
+        let history = [clipboard::clip("ПрИвЕт abcdXbcde".repeat(30_000))];
+        assert!(worker.submit(Mode::Clipboard, "abcde", &history));
         assert!(worker.submit(Mode::Clipboard, "привет", &history));
         let deadline = Instant::now() + Duration::from_secs(5);
         let rows = loop {
@@ -123,7 +123,7 @@ mod tests {
         };
         assert_eq!(rows.len(), 1);
         assert!(rows[0].is_selectable());
-        assert!(worker.submit(Mode::All, "abcd", &history));
+        assert!(worker.submit(Mode::All, "abcde", &history));
         worker.cancel();
         assert!(worker.take().is_none());
     }

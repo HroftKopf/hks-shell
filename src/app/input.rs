@@ -64,7 +64,9 @@ impl App {
                 if self.search.pending()
                     && matches!(
                         self.launcher.mode,
-                        crate::search::Mode::All | crate::search::Mode::Files | crate::search::Mode::Clipboard
+                        crate::search::Mode::All
+                            | crate::search::Mode::Files
+                            | crate::search::Mode::Clipboard
                     )
                     && self.launcher.selected == 0
                     && !self

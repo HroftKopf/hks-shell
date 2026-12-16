@@ -284,7 +284,11 @@ impl Search {
                 || (mode == Mode::All && matches!(request.scope, Scope::None)));
         self.clipboard_pending = self.clipboard_worker.as_ref().is_some_and(|worker| {
             if clipboard_query {
-                let term = if mode == Mode::Clipboard { raw } else { &request.term };
+                let term = if mode == Mode::Clipboard {
+                    raw
+                } else {
+                    &request.term
+                };
                 worker.submit(mode, term, history)
             } else {
                 worker.cancel();
@@ -328,7 +332,11 @@ impl Search {
             self.snapshot = result;
             changed = true;
         }
-        if let Some(rows) = self.clipboard_worker.as_ref().and_then(|worker| worker.take()) {
+        if let Some(rows) = self
+            .clipboard_worker
+            .as_ref()
+            .and_then(|worker| worker.take())
+        {
             self.clipboard_pending = false;
             self.clipboard_rows = rows;
             changed = true;
@@ -356,7 +364,10 @@ impl Search {
 
     pub fn clipboard_results(&self) -> Vec<SearchResult> {
         if self.clipboard_pending {
-            vec![SearchResult::info("Searching clipboard…", Some("filetype:clip"))]
+            vec![SearchResult::info(
+                "Searching clipboard…",
+                Some("filetype:clip"),
+            )]
         } else {
             self.clipboard_rows.clone()
         }

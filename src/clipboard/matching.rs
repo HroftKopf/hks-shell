@@ -233,7 +233,13 @@ pub(super) fn cancellable_matcher<'a>(
             SearchText::Original => return finder.find(entry.text.as_bytes()),
             SearchText::Lowercase(text) => return finder.find(text.as_bytes()),
             SearchText::Indexed(index) => {
-                return index.find(&entry.text, lower.as_bytes(), &finder, &mut unicode, &cancelled);
+                return index.find(
+                    &entry.text,
+                    lower.as_bytes(),
+                    &finder,
+                    &mut unicode,
+                    &cancelled,
+                );
             }
             SearchText::Ascii => {}
         }
