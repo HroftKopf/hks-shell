@@ -136,8 +136,7 @@ fn read_xbel(reader: impl Read, max_bytes: u64) -> io::Result<String> {
             "Recent files history exceeds the size limit",
         ));
     }
-    String::from_utf8(bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 fn apps_history_path() -> Option<PathBuf> {

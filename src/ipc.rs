@@ -141,7 +141,11 @@ impl Server {
                     .map(|c| PollFd::new(&c.stream, PollFlags::IN)),
             );
             crate::wayland_io::wait(&mut all, timeout);
-            (all[0].revents(), true, all[2].revents().contains(PollFlags::IN))
+            (
+                all[0].revents(),
+                true,
+                all[2].revents().contains(PollFlags::IN),
+            )
         }
     }
 
