@@ -36,7 +36,7 @@ impl History {
         let clip = match self.clips.iter().position(|entry| entry.as_str() == text) {
             Some(0) => return,
             Some(i) => self.clips.remove(i),
-            None => Arc::new(text),
+            None => super::clip(text),
         };
         self.clips.insert(0, clip);
         self.clips.truncate(MAX_ENTRIES);

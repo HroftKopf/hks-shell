@@ -23,7 +23,7 @@ fn clipboard_history_latency() {
             }
             text.push_str(&" ".repeat(SIZE - TAIL.len() - text.len()));
             text.push_str(TAIL);
-            text.into()
+            clip(text)
         })
         .collect();
 
@@ -54,4 +54,22 @@ fn clipboard_history_latency() {
         times.sort_unstable();
         println!("{label} median {:.3} ms", times[7].as_secs_f64() * 1000.);
     }
+}
+
+#[test]
+#[ignore = "manual release timing, 50 synthetic 1 MiB Cyrillic entries"]
+fn clipboard_cyrillic_latency() {
+    let history: Vec<Clip> = (0..50)
+        .map(|_| clip("Ж".repeat(512 * 1024)))
+        .collect();
+    let mut times = [Duration::ZERO; 15];
+    for elapsed in &mut times {
+        let start = Instant::now();
+        let rows = results(black_box(&history), black_box("нет совпадения"));
+        *elapsed = start.elapsed();
+        assert_eq!(rows[0].title, "No matches");
+        black_box(rows);
+    }
+    times.sort_unstable();
+    println!("Cyrillic absent median {:.3} ms", times[7].as_secs_f64() * 1000.);
 }

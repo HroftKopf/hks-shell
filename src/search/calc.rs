@@ -94,7 +94,7 @@ fn answer_row(expr: &str, value: f64) -> SearchResult {
         icon: None,      // the calc field has its own plate, no row icon
         score: i64::MAX, // always first
         action: Action::Copy {
-            text: copy_number(value).into(),
+            text: crate::clipboard::clip(copy_number(value)),
         },
     }
 }

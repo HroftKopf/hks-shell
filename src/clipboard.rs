@@ -16,7 +16,46 @@ use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 use crate::search::{Action, ResultSource, SearchResult};
 
 /// History and result snapshots share the received text.
-pub type Clip = Arc<String>;
+pub type Clip = Arc<ClipText>;
+
+pub struct ClipText {
+    text: String,
+    search: SearchText,
+}
+
+enum SearchText {
+    Original,
+    Ascii,
+    Lowercase(String),
+}
+
+impl std::ops::Deref for ClipText {
+    type Target = String;
+
+    fn deref(&self) -> &Self::Target {
+        &self.text
+    }
+}
+
+/// Construct a shared history entry on the clipboard monitor thread.
+/// Normalize non-ASCII text once, keeping the original for copy/preview.
+pub fn clip(text: String) -> Clip {
+    let search = if text.is_ascii() {
+        if text.bytes().any(|b| b.is_ascii_uppercase()) {
+            SearchText::Ascii
+        } else {
+            SearchText::Original
+        }
+    } else {
+        let lower = lowercase(&text);
+        if lower == text {
+            SearchText::Original
+        } else {
+            SearchText::Lowercase(lower)
+        }
+    };
+    Arc::new(ClipText { text, search })
+}
 
 const MAX_QUERY_PASTE: usize = 16 * 1024;
 
@@ -86,31 +125,26 @@ fn lowercase(text: &str) -> String {
 
 /// Reuse one searcher and bounded scratch space for every clip in a query.
 /// Return the first byte offset in the lowercased text for ranking.
-fn matcher(lower: &str) -> impl FnMut(&str) -> Option<usize> + '_ {
+fn matcher(lower: &str) -> impl FnMut(&ClipText) -> Option<usize> + '_ {
     let finder = memchr::memmem::Finder::new(lower);
     let len = lower.len();
     let width = (8 * 1024).max(len.saturating_mul(2));
     let mut scratch = Vec::new();
-    move |mut text| {
+    move |entry| {
         if len == 0 {
             return Some(0);
         }
+        match &entry.search {
+            SearchText::Original => return finder.find(entry.text.as_bytes()),
+            SearchText::Lowercase(text) => return finder.find(text.as_bytes()),
+            SearchText::Ascii => {}
+        }
+        let mut text = entry.text.as_bytes();
         let mut offset = 0;
         scratch.clear();
         while !text.is_empty() {
-            let mut end = text.len().min(width);
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            let (block, rest) = text.split_at(end);
-            if block.is_ascii() {
-                scratch.extend(block.bytes().map(|b| b.to_ascii_lowercase()));
-            } else {
-                for ch in block.chars().flat_map(char::to_lowercase) {
-                    let mut buf = [0; 4];
-                    scratch.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                }
-            }
+            let (block, rest) = text.split_at(text.len().min(width));
+            scratch.extend(block.iter().map(u8::to_ascii_lowercase));
             if let Some(pos) = finder.find(&scratch) {
                 return Some(offset + pos);
             }
@@ -220,7 +254,7 @@ mod tests {
     #[test]
     fn search_and_activation_share_the_complete_history_entry() {
         let original = format!("{}\n   конец  ", "INFO\t".repeat(50_000));
-        let clip = Arc::new(original.clone());
+        let clip = clip(original.clone());
         let history = [Arc::clone(&clip)];
         let browse = results(&history, " /all ");
         let filtered = results(&history, "info");
@@ -243,15 +277,17 @@ mod tests {
             let mut find = matcher(&lower);
             for start in [0, 1, 8189, 8190, 8191, 8192, 16383, 24000, 39115] {
                 let text = format!("{}{needle} 1234 ✅Cat 🦀", "x".repeat(start));
-                assert_eq!(find(&text), lowercase(&text).find(&lower));
+                assert_eq!(find(&clip(text.clone())), lowercase(&text).find(&lower));
+                let ascii = format!("{}ABCDEF", "x".repeat(start));
+                assert_eq!(find(&clip(ascii.clone())), lowercase(&ascii).find(&lower));
             }
-            assert_eq!(find(""), "".find(&lower));
+            assert_eq!(find(&clip(String::new())), "".find(&lower));
         }
     }
 
     #[test]
     fn mixed_case_cyrillic_is_found_in_both_search_modes() {
-        let clips = [Arc::new("ПрИвЕт мир ЁЖ".to_owned())];
+        let clips = [clip("ПрИвЕт мир ЁЖ".to_owned())];
         assert_eq!(matches(&clips, "привет", 5).len(), 1);
         assert!(matches!(
             &results(&clips, "ёж")[0].action,
@@ -264,7 +300,7 @@ mod tests {
     #[test]
     fn unified_search_scores_by_first_byte_offset_and_respects_limits() {
         let clips: Vec<Clip> = ["фОО bAr BAR", "BAR", "bar", "other"]
-            .map(|s| Arc::new(s.to_owned()))
+            .map(|s| clip(s.to_owned()))
             .into();
         let hits = matches(&clips, "baR", 2);
         assert_eq!(hits.len(), 2);

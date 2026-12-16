@@ -459,7 +459,7 @@ pub fn calc_auto(input: &str) -> Option<SearchResult> {
 fn clipboard_browse_keeps_distinct_entries_with_the_same_preview() {
     let search = Search::default();
     let clips: Vec<clipboard::Clip> = (0..7)
-        .map(|i| format!("{} {i}", "same prefix ".repeat(9)).into())
+        .map(|i| clipboard::clip(format!("{} {i}", "same prefix ".repeat(9))))
         .collect();
     let (recent, rest) = search.browse_sections(Mode::Clipboard, &clips);
     assert_eq!((recent.len(), rest.len()), (5, 2));
@@ -475,7 +475,7 @@ fn clipboard_browse_keeps_distinct_entries_with_the_same_preview() {
 #[test]
 fn clipboard_query_is_case_insensitive_in_all_and_clipboard_modes() {
     let search = Search::default();
-    let clip: clipboard::Clip = "Привет мир".to_owned().into();
+    let clip = clipboard::clip("Привет мир".to_owned());
     let clips = [clip];
     for query in ["привет", "Привет", "ПРИВЕТ", "пРиВеТ"] {
         let all = search.query(Mode::All, query, &clips);
