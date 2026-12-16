@@ -39,7 +39,11 @@ impl Activation {
         qh: &QueueHandle<Preview>,
     ) {
         if target.1 == -2 {
-            if self.pending.as_ref().is_some_and(|p| p.target.0 == target.0) {
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.target.0 == target.0)
+            {
                 self.cancel();
             }
             crate::notifications::send_click(target, None);
@@ -73,7 +77,11 @@ impl Activation {
     }
 
     pub fn tick(&mut self) {
-        if self.pending.as_ref().is_some_and(|p| Instant::now() >= p.deadline) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| Instant::now() >= p.deadline)
+        {
             // Unsupported or slow compositor: preserve the old action behavior.
             self.finish(None);
         }
@@ -98,7 +106,11 @@ impl Dispatch<token::XdgActivationTokenV1, ()> for Preview {
         _: &QueueHandle<Self>,
     ) {
         if let token::Event::Done { token } = event
-            && state.activation.pending.as_ref().is_some_and(|p| &p.proxy == proxy)
+            && state
+                .activation
+                .pending
+                .as_ref()
+                .is_some_and(|p| &p.proxy == proxy)
         {
             state.activation.finish(Some(&token));
         }

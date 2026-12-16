@@ -54,8 +54,7 @@ impl Renderer {
                     result_areas,
                     &mut self.swash_cache,
                     |req| icon_cache.rasterize(req),
-                )
-                {
+                ) {
                     log::warn!("event=glyph_prepare_failed batch=results error={error:?}");
                     self.glyphs_dirty = true;
                     return None;
@@ -73,8 +72,7 @@ impl Renderer {
                 header_areas,
                 &mut self.swash_cache,
                 |req| icon_cache.rasterize(req),
-            )
-            {
+            ) {
                 log::warn!("event=glyph_prepare_failed batch=header error={error:?}");
                 self.glyphs_dirty = true;
                 return None;

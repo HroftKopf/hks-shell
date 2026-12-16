@@ -49,7 +49,7 @@ esac
 cd "$repo"
 if [[ $platform == nix ]]; then
     command -v nix-shell >/dev/null || { echo 'nix-shell is required on NixOS.' >&2; exit 1; }
-    nix-shell "$repo/shell.nix" --run "$build_cmd && test \"\$(target/release/hks-shell --edition)\" = $profile"
+    nix-shell "$repo/shell.nix" --run "bash scripts/check_rust_version.sh && $build_cmd && test \"\$(target/release/hks-shell --edition)\" = $profile"
 else
     missing=0
     for tool in cargo rustc cc pkg-config; do
@@ -76,6 +76,7 @@ else
         echo 'A current Rust toolchain may be needed via https://rustup.rs/.'
         exit 1
     fi
+    bash scripts/check_rust_version.sh
     cargo build "${build_args[@]}"
     [[ $(target/release/hks-shell --edition) == "$profile" ]] || {
         echo 'Built executable did not pass the edition check.' >&2

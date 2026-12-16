@@ -137,7 +137,12 @@ fn explicit_roots_are_indexed_without_duplicate_paths() {
     let mut indexed = HashSet::new();
     let files = home_roots(
         Some(&home.0),
-        &[extra.0.clone(), nested, extra.0.clone(), PathBuf::from("relative")],
+        &[
+            extra.0.clone(),
+            nested,
+            extra.0.clone(),
+            PathBuf::from("relative"),
+        ],
         &mut indexed,
     );
     let names: HashSet<_> = files.entries.iter().map(|e| files.lower(e)).collect();

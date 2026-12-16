@@ -90,7 +90,8 @@ impl Renderer {
                     PassKind::Glyphs => {
                         placement.apply(&mut pass);
                         if let Err(error) =
-                            self.text_renderer.render(&self.text_atlas, &self.viewport, &mut pass)
+                            self.text_renderer
+                                .render(&self.text_atlas, &self.viewport, &mut pass)
                         {
                             log::warn!("event=glyph_render_failed batch=header error={error:?}");
                             self.glyphs_dirty = true;
@@ -114,7 +115,8 @@ impl Renderer {
                 );
                 RasterPlacement::panel(self.panel_px, self.pad_px).apply(&mut pass);
                 if let Err(error) =
-                    self.result_renderer.render(&self.text_atlas, &self.viewport, &mut pass)
+                    self.result_renderer
+                        .render(&self.text_atlas, &self.viewport, &mut pass)
                 {
                     log::warn!("event=glyph_render_failed batch=results error={error:?}");
                     self.glyphs_dirty = true;
