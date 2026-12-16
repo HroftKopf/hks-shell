@@ -6,7 +6,6 @@ use std::sync::Mutex;
 
 use rustix::event::{PollFd, PollFlags, poll};
 use smithay_client_toolkit::reexports::protocols_wlr::data_control::v1::client as wlr;
-use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
 use wayland_client::{
@@ -215,13 +214,7 @@ fn run(stop: PipeReader, mut history: History) -> Result<(), Box<dyn std::error:
     state.attach(globals.registry(), globals.contents(), &qh);
     loop {
         queue.dispatch_pending(&mut state)?;
-        let interest = match conn.flush() {
-            Ok(()) => PollFlags::IN,
-            Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-                PollFlags::IN | PollFlags::OUT
-            }
-            Err(e) => return Err(e.into()),
-        };
+        let wayland = crate::wayland_io::prepare(&conn)?;
         if let Some(transfer) = &mut state.pending {
             match transfer.receive() {
                 Ok(Some(bytes)) => {
@@ -237,7 +230,7 @@ fn run(stop: PipeReader, mut history: History) -> Result<(), Box<dyn std::error:
             continue;
         };
         let mut fds = [
-            PollFd::new(&conn, interest),
+            wayland,
             PollFd::new(&stop, PollFlags::IN),
             PollFd::new(&stop, PollFlags::empty()),
         ];
@@ -255,15 +248,6 @@ fn run(stop: PipeReader, mut history: History) -> Result<(), Box<dyn std::error:
         if !fds[1].revents().is_empty() {
             return Ok(());
         }
-        if fds[0]
-            .revents()
-            .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
-        {
-            match guard.read() {
-                Ok(_) => {}
-                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+        crate::wayland_io::read(guard, fds[0].revents())?;
     }
 }

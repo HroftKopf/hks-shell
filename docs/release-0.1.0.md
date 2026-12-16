@@ -21,16 +21,13 @@ No tag or merge is part of these checks. Use the same checkout for both editions
 
 ## What was checked
 
-The [CI run](https://github.com/HroftKopf/hks-shell/actions/runs/49698932502)
-on [9e8c84b](https://github.com/HroftKopf/hks-shell/commit/9e8c84bff3734080f28f70a02342e27e3db35c2c)
-covered strict Clippy, release feature boundaries, Python bridges and Rust
-tests with and without the lab feature. The normal Full and Launcher builds
-passed 313 and 204 unit tests respectively, plus integration tests.
-The subsequent [history fix](https://github.com/HroftKopf/hks-shell/commit/b6f0f36d974268e33a0839ec27cfb572e37491b1)
-also passed local Clippy and edition checks in all four feature combinations,
-40 Python tests and a fresh install and upgrade test. See the
+The [CI run](https://github.com/HroftKopf/hks-shell/actions/runs/49699748781)
+on [9e6b640](https://github.com/HroftKopf/hks-shell/commit/9e6b64002af198cae5ebe24a3ce6e0874e32d98e)
+covered strict Clippy and edition checks with and without the lab feature.
+The production Full and Launcher builds passed 315 and 206 unit tests
+respectively, plus integration tests. All 40 Python tests passed. See the
 [branch CI runs](https://github.com/HroftKopf/hks-shell/actions/workflows/ci.yml?query=branch%3Afix%2Fstabilization)
-for IPC and Wayland results on subsequent revisions.
+for subsequent revisions.
 
 | Area | Evidence |
 | --- | --- |
@@ -205,16 +202,22 @@ home directory depend on storage, cache state and the directory structure.
 
 ## Review findings
 
-The [reviewed changes](https://github.com/HroftKopf/hks-shell/compare/0c03a052b22122ad3e30b403bab92015cff869fc...b6f0f36d974268e33a0839ec27cfb572e37491b1)
-cover launch acknowledgements, daemon updates, search history and the locked
-dependency graph in both editions. Independent sign-off on the full change
-set is still pending.
+The [changes since the desktop measurements](https://github.com/HroftKopf/hks-shell/compare/0c03a052b22122ad3e30b403bab92015cff869fc...fix/stabilization)
+include the fixes below. Independent sign-off on the full change set is
+still pending.
 
+- **Compositor disconnect.** Ignoring failed Wayland reads and flushes
+  allowed the daemon to spin after the compositor exited. The launcher
+  and auxiliary windows now report a session error and exit. A temporary
+  write stall enables writable events only until the buffer drains.
+  [Socket tests](../src/wayland_io.rs) cover both cases. The final CI
+  lifecycle check stops the private Sway compositor with the daemon idle.
 - **Launch during an update.** Pressing Escape could hide the launcher and
   allow the old daemon to exec its replacement before collecting a helper
   reply. The daemon now waits for the result or timeout. The
   [Wayland test](../scripts/check_launch.sh) delays a real systemd scope,
-  closes the launcher and checks recent apps, usage, PID and socket identity.
+  closes the launcher and checks recent apps, usage, file permissions,
+  PID and socket identity.
 - **History storage.** Empty or relative state paths could put search data in
   the working directory. Search and notification history now require an
   absolute root or an absolute home fallback. The ranking store uses the

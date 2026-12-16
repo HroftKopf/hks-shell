@@ -28,12 +28,12 @@ mod system_glass;
 mod update;
 #[cfg(full_shell)]
 mod wallpaper;
+mod wayland_io;
 #[cfg(full_shell)]
 mod window;
 
 use wayland_client::{Connection, globals::registry_queue_init};
 
-use std::os::fd::AsFd;
 use std::time::Instant;
 
 use rustix::event::Timespec;
@@ -170,7 +170,8 @@ fn main() {
     }
 
     loop {
-        let _ = connection.flush();
+        let wayland = wayland_io::prepare(&connection)
+            .unwrap_or_else(|e| diagnostics::wayland_failure("flush", e));
         {
             let _span = crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
             event_queue
@@ -187,13 +188,10 @@ fn main() {
             tv_sec: remaining.as_secs() as _,
             tv_nsec: remaining.subsec_nanos() as _,
         };
-        let (wl_ready, sock_ready) = server.wait(connection.as_fd(), &timeout);
+        let (wl_ready, sock_ready) = server.wait(wayland, &timeout);
 
-        if wl_ready {
-            let _ = read_guard.read();
-        } else {
-            drop(read_guard);
-        }
+        wayland_io::read(read_guard, wl_ready)
+            .unwrap_or_else(|e| diagnostics::wayland_failure("read", e));
         {
             let _span = crate::perf::slow_span(crate::perf::Stage::SlowDispatch);
             event_queue

@@ -75,22 +75,19 @@ impl Preview {
             events
                 .dispatch_pending(self)
                 .unwrap_or_else(|e| crate::diagnostics::wayland_failure("dispatch", e));
-            let _ = conn.flush();
+            let wayland = crate::wayland_io::prepare(conn)
+                .unwrap_or_else(|e| crate::diagnostics::wayland_failure("flush", e));
             // Read close/resize events even while continuously animating.
             if let Some(guard) = events.prepare_read() {
-                use rustix::event::{PollFd, PollFlags, Timespec, poll};
-                use std::os::fd::AsFd;
-                let fd = conn.as_fd();
-                let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+                use rustix::event::Timespec;
+                let mut fds = [wayland];
                 let timeout = Timespec {
                     tv_sec: 0,
                     tv_nsec: self.timeout_ns(),
                 };
-                if poll(&mut fds, Some(&timeout)).is_ok()
-                    && fds[0].revents().contains(PollFlags::IN)
-                {
-                    let _ = guard.read();
-                }
+                crate::wayland_io::wait(&mut fds, &timeout);
+                crate::wayland_io::read(guard, fds[0].revents())
+                    .unwrap_or_else(|e| crate::diagnostics::wayland_failure("read", e));
             }
         } else {
             events

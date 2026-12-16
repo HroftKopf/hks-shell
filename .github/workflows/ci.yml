@@ -184,6 +184,24 @@ jobs:
           fi
           HOME="$build_home" bash scripts/check_outputs.sh ${{ matrix.args }}
 
+          # End the private session with an idle daemon still connected.
+          # A lost Wayland connection must stop the daemon without spinning.
+          HKS_PROFILE_SESSION=1 HKS_GPU_PREWARM=0 timeout 15s target/debug/hks-shell --daemon \
+            > "$runtime/disconnect.log" 2>&1 &
+          daemon=$!
+          for _ in {1..100}
+          do
+            grep -Fq '[profile] ready' "$runtime/disconnect.log" && break
+            sleep 0.05
+          done
+          grep -Fq '[profile] ready' "$runtime/disconnect.log"
+          kill "$compositor"
+          status=0
+          wait "$daemon" || status=$?
+          tail -10 "$runtime/disconnect.log"
+          test "$status" = 1
+          grep -Fq 'event=wayland_failed' "$runtime/disconnect.log"
+
   advisories:
     name: Dependency advisory report
     runs-on: ubuntu-24.04

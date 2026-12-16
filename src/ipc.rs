@@ -4,13 +4,13 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::{PollFd, PollFlags, Timespec};
 
 const TOGGLE: &[u8] = b"toggle\n";
 const MAX_CLIENTS: usize = 32;
@@ -112,17 +112,11 @@ impl Server {
         self.clients.is_empty()
     }
 
-    pub fn wait(&self, wayland: BorrowedFd<'_>, timeout: &Timespec) -> (bool, bool) {
-        let mut fds = [
-            PollFd::new(&wayland, PollFlags::IN),
-            PollFd::new(&self.listener, PollFlags::IN),
-        ];
+    pub fn wait(&self, wayland: PollFd<'_>, timeout: &Timespec) -> (PollFlags, bool) {
+        let mut fds = [wayland, PollFd::new(&self.listener, PollFlags::IN)];
         if self.clients.is_empty() {
-            let _ = poll(&mut fds, Some(timeout));
-            (
-                fds[0].revents().contains(PollFlags::IN),
-                fds[1].revents().contains(PollFlags::IN),
-            )
+            crate::wayland_io::wait(&mut fds, timeout);
+            (fds[0].revents(), fds[1].revents().contains(PollFlags::IN))
         } else {
             let mut all = Vec::from(fds);
             all.extend(
@@ -130,8 +124,8 @@ impl Server {
                     .iter()
                     .map(|c| PollFd::new(&c.stream, PollFlags::IN)),
             );
-            let _ = poll(&mut all, Some(timeout));
-            (all[0].revents().contains(PollFlags::IN), true)
+            crate::wayland_io::wait(&mut all, timeout);
+            (all[0].revents(), true)
         }
     }
 
