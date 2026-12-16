@@ -1,7 +1,7 @@
 //! Breadth-first traversal shared by automatic indexing and explicit scopes.
 //! Keep only the root and current directory open, regardless of queue length.
 use super::{FileTable, directory};
-use rustix::fs::{self, Dir, FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{self, FileType, Mode, OFlags, RawDir, ResolveFlags};
 use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
@@ -57,26 +57,20 @@ const RESOLVE: ResolveFlags = ResolveFlags::NO_XDEV.union(ResolveFlags::NO_SYMLI
 // The root may itself be a mount, including one explicitly selected with in:.
 // Reject crossings during path resolution. Checking st_dev *after* entering a
 // remote mount could already leave the worker blocked on network I/O.
-fn open_dir(root: &OwnedFd, relative: &Path) -> rustix::io::Result<Dir> {
+fn open_dir(root: &OwnedFd, relative: &Path) -> rustix::io::Result<OwnedFd> {
     if relative.as_os_str().is_empty() {
-        return Dir::read_from(root);
+        return fs::openat(root, ".", DIRECTORY, Mode::empty());
     }
-    Dir::new(fs::openat2(
-        root,
-        relative,
-        DIRECTORY,
-        Mode::empty(),
-        RESOLVE,
-    )?)
+    fs::openat2(root, relative, DIRECTORY, Mode::empty(), RESOLVE)
 }
 
 // Some filesystems return DT_UNKNOWN. Resolve these entries under the same
 // restrictions instead of falling back to an unrestricted stat by path.
-fn entry_type(dir: &Dir, entry: &fs::DirEntry) -> rustix::io::Result<FileType> {
+fn entry_type(dir: &OwnedFd, entry: &fs::RawDirEntry<'_>) -> rustix::io::Result<FileType> {
     match entry.file_type() {
         FileType::Unknown => {
             let fd = fs::openat2(
-                dir.fd()?,
+                dir,
                 entry.file_name(),
                 OFlags::PATH | OFlags::CLOEXEC,
                 Mode::empty(),
@@ -95,6 +89,8 @@ fn collect(root: &Path, limits: Limits, mut visited: impl FnMut(&Arc<Path>)) -> 
         return files;
     };
     let mut queue = VecDeque::from([(directory(root), 0)]);
+    // Reuse a single getdents buffer. Names are borrowed until the next entry.
+    let mut buffer = Vec::with_capacity(32 * 1024);
     let mut scheduled = 1;
     while let Some((path, depth)) = queue.pop_front() {
         if started.elapsed() >= limits.duration {
@@ -103,8 +99,8 @@ fn collect(root: &Path, limits: Limits, mut visited: impl FnMut(&Arc<Path>)) -> 
         let Ok(relative) = path.strip_prefix(root) else {
             continue;
         };
-        let mut dir = match open_dir(&base, relative) {
-            Ok(dir) => dir,
+        let fd = match open_dir(&base, relative) {
+            Ok(fd) => fd,
             Err(rustix::io::Errno::NOSYS) => {
                 log::warn!("event=file_index_root_only reason=openat2_unavailable");
                 break;
@@ -113,16 +109,20 @@ fn collect(root: &Path, limits: Limits, mut visited: impl FnMut(&Arc<Path>)) -> 
         };
         // A skipped mount must remain eligible for a later explicit search.
         visited(&path);
-        while let Some(Ok(entry)) = dir.read() {
-            if started.elapsed() >= limits.duration {
+        let mut dir = RawDir::new(&fd, buffer.spare_capacity_mut());
+        loop {
+            // Check before every new batch, including directories with only
+            // hidden entries. A clock read for every name adds up on hot scans.
+            if dir.is_buffer_empty() && started.elapsed() >= limits.duration {
                 return files;
             }
+            let Some(Ok(entry)) = dir.next() else { break };
             let bytes = entry.file_name().to_bytes();
             if matches!(bytes, b"." | b"..") || (!limits.hidden && bytes.starts_with(b".")) {
                 continue;
             }
             let name = OsStr::from_bytes(bytes);
-            match entry_type(&dir, &entry) {
+            match entry_type(&fd, &entry) {
                 Ok(FileType::Directory)
                     if scheduled < limits.directories
                         && depth < limits.depth

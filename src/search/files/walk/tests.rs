@@ -101,3 +101,27 @@ fn stops_at_the_file_depth_and_time_budgets() {
     );
     assert!(files.entries.is_empty());
 }
+
+#[test]
+fn multiple_batches_keep_every_name_across_directory_changes() {
+    let dir = Fixture::new("batches");
+    let mut expected = HashSet::new();
+    for folder in ["a", "b"] {
+        let path = dir.0.join(folder);
+        stdfs::create_dir(&path).unwrap();
+        // Each directory exceeds the 32 KiB read buffer, even before dirent headers.
+        for i in 0..400 {
+            let name = format!("{folder}-{i:080}.txt");
+            stdfs::write(path.join(&name), "").unwrap();
+            expected.insert(name);
+        }
+    }
+    let files = home(&dir.0, &mut HashSet::new());
+    assert_eq!(files.entries.len(), expected.len());
+    for entry in &files.entries {
+        let name = files.lower(entry);
+        assert!(expected.remove(name));
+        assert!(files.parent(entry).join(name).is_file());
+    }
+    assert!(expected.is_empty());
+}
