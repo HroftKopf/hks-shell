@@ -3,6 +3,7 @@
 use super::ConfigStamp;
 use super::SURFACE_HEIGHT;
 use crate::renderer::{BAR_H, GlassParams};
+use crate::search::Mode;
 use smithay_client_toolkit::output::OutputState;
 use smithay_client_toolkit::registry::RegistryState;
 use smithay_client_toolkit::seat::{SeatState, keyboard::Keysym};
@@ -51,6 +52,54 @@ pub(super) struct LiveConfig {
     pub(super) stamp: Option<ConfigStamp>,
 }
 
+/// A single default activation, tied to the exact query and mode that
+/// received Enter. Never wait for a worker on the Wayland thread.
+pub(super) struct PendingEnter {
+    mode: Mode,
+    query: String,
+    deadline: Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum EnterProgress {
+    Wait,
+    Activate,
+    Cancel,
+    Expired,
+}
+
+impl PendingEnter {
+    pub(super) fn new(mode: Mode, query: &str, now: Instant) -> Self {
+        Self {
+            mode,
+            query: query.to_owned(),
+            deadline: now + Duration::from_secs(5),
+        }
+    }
+
+    pub(super) fn matches(&self, mode: Mode, query: &str) -> bool {
+        self.mode == mode && self.query == query
+    }
+
+    pub(super) fn progress(
+        &self,
+        mode: Mode,
+        query: &str,
+        pending: bool,
+        now: Instant,
+    ) -> EnterProgress {
+        if !self.matches(mode, query) {
+            EnterProgress::Cancel
+        } else if now >= self.deadline {
+            EnterProgress::Expired
+        } else if pending {
+            EnterProgress::Wait
+        } else {
+            EnterProgress::Activate
+        }
+    }
+}
+
 pub(super) struct InputState {
     pub(super) pointer: Option<wl_pointer::WlPointer>,
     pub(super) keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -69,6 +118,8 @@ pub(super) struct InputState {
     pub(super) repeat_timing: Option<(Duration, Duration)>,
     pub(super) pending_paste: Option<std::sync::mpsc::Receiver<Option<String>>>,
     pub(super) paste_cancelled: bool,
+    pub(super) pending_enter: Option<PendingEnter>,
+    pub(super) enter_expired: bool,
     pub(super) nav_press: Instant,
     pub(super) nav_last: Instant,
 }
@@ -88,6 +139,8 @@ impl InputState {
             repeat_timing: Some((Duration::from_millis(250), Duration::from_millis(28))),
             pending_paste: None,
             paste_cancelled: false,
+            pending_enter: None,
+            enter_expired: false,
             nav_press: Instant::now(),
             nav_last: Instant::now(),
         }
@@ -99,6 +152,13 @@ impl InputState {
         self.keyboard_ctrl = false;
         self.keyboard_shift = false;
         self.paste_cancelled = true;
+        self.clear_enter();
+    }
+
+    pub(super) fn clear_enter(&mut self) -> bool {
+        let pending = self.pending_enter.take().is_some();
+        let expired = std::mem::take(&mut self.enter_expired);
+        pending || expired
     }
 }
 pub(super) struct ListFeedback {
@@ -247,4 +307,21 @@ fn cancel_drops_modifiers_but_keeps_seat_timing_and_pending_reply() {
     assert!(!input.keyboard_ctrl && !input.keyboard_shift);
     assert!(input.repeat_timing.is_none());
     assert!(input.paste_cancelled && input.pending_paste.is_some());
+}
+
+#[cfg(test)]
+mod enter_tests {
+    use super::*;
+
+    #[test]
+    fn deferred_enter_waits_for_current_query_and_expires() {
+        let now = Instant::now();
+        let request = PendingEnter::new(Mode::Files, "report", now);
+        assert_eq!(request.progress(Mode::Files, "report", true, now), EnterProgress::Wait);
+        assert_eq!(request.progress(Mode::Files, "report", false, now), EnterProgress::Activate);
+        assert_eq!(request.progress(Mode::Files, "reports", false, now), EnterProgress::Cancel);
+        assert_eq!(request.progress(Mode::All, "report", false, now), EnterProgress::Cancel);
+        assert_eq!(request.progress(Mode::Files, "report", true, now + Duration::from_secs(5)), EnterProgress::Expired);
+        assert_eq!(request.progress(Mode::Files, "report", false, now + Duration::from_secs(6)), EnterProgress::Expired);
+    }
 }

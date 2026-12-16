@@ -59,16 +59,19 @@ Rust toolchain and a working Vulkan driver is required. Niri 26.04 was used
 for graphical development. Other compositors may have different blur, scaling
 and clipboard support. X11 is not supported.
 
-Install the [platform prerequisites](INSTALL.md#requirements). To test the
-stabilization branch, clone it with Git and choose one edition.
+Install the [platform prerequisites](INSTALL.md#requirements). Once v0.1.0
+is published, clone the release tag with Git and choose one edition.
 
 ```bash
-git clone --branch fix/stabilization https://github.com/HroftKopf/hks-shell.git
+git clone --branch v0.1.0 https://github.com/HroftKopf/hks-shell.git
 cd hks-shell
 bash install.sh --launcher
 # Or install the complete shell
 bash install.sh --full
 ```
+
+For pre-release testing before the tag exists, use `--branch fix/stabilization`
+instead. The release bootstrap also requires an existing tag.
 
 **Launcher** compiles search, calculator, clipboard and launcher appearance
 via TOML. **Full Shell** also compiles native settings, audio, notifications
@@ -261,10 +264,18 @@ for implementation details, diagnostics and known limitations.
 
 ## Update and uninstall
 
+For a checkout installed from a release tag, explicitly select a newer
+published tag before running the installer. For example, once `v0.1.1`
+exists:
+
 ```bash
-git pull --ff-only
+git fetch --tags
+git switch --detach v0.1.1
 bash install.sh
 ```
+
+For a development-branch checkout, use `git pull --ff-only` followed by
+`bash install.sh`.
 
 The installed daemon switches to the new executable once the launcher is
 hidden and any pending launch has reported its result or timed out. When

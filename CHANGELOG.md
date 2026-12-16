@@ -29,6 +29,8 @@ No release tag has been created by these changes.
   affect glass and clipboard availability. Rust 1.97 is the checked floor.
 - File indexing is bounded and intentionally skips nested mounts and symlinks;
   explicit roots and directory scopes are available.
+- Enter during asynchronous search is queued for the current query, cancelled
+  by deliberate interaction, and expires rather than launching a stale row.
 - Rare desktop presentation/visibility failures remain under observation;
   the profiler now reports their diagnostic context.
 - Two documented dependency advisories remain visible in CI.

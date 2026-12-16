@@ -430,6 +430,13 @@ impl App {
         placeholder: bool,
         big_answer: Option<&str>,
     ) -> (String, Option<String>, bool) {
+        // Deferred Enter is visible while the workers resolve the query.
+        if self.input.pending_enter.is_some() {
+            return (String::new(), Some("— Searching…".into()), false);
+        }
+        if self.input.enter_expired {
+            return (String::new(), Some("— Press Enter again".into()), false);
+        }
         // A completion is continuation of the main query, not small hint
         // text. The action label remains a separate, smaller run.
         if self.launcher.collapsing

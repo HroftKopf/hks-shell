@@ -1,11 +1,86 @@
 //! Search, completion, clipboard updates and result selection.
 
+use super::runtime::{EnterProgress, PendingEnter};
 use super::{App, SURFACE_HEIGHT};
 use crate::renderer::BAR_H;
 use crate::search::{Action, Mode, ResultSource, Scope, SearchRequest, SearchResult};
 use std::time::{Duration, Instant};
 
 impl App {
+    /// Clear a queued activation on deliberate interaction or loss of focus.
+    pub(super) fn cancel_deferred_enter(&mut self) {
+        if self.input.clear_enter() {
+            self.refresh();
+        }
+    }
+
+    pub(super) fn enter_selected(&mut self) {
+        if self.activation.pending() || self.input.pending_enter.is_some() {
+            return;
+        }
+        let was_expired = std::mem::take(&mut self.input.enter_expired);
+        let result = self.launcher.results.get(self.launcher.selected);
+        // An already visible app in All can be launched immediately. A
+        // calculator or explicitly selected row also need not wait for ranking.
+        let immediate = result.is_some_and(|row| {
+            row.is_selectable()
+                && (self.launcher.selected != 0
+                    || row.source == ResultSource::Calculator
+                    || (self.launcher.mode == Mode::All && row.source == ResultSource::App))
+        });
+        if !immediate
+            && self.search.pending()
+            && matches!(self.launcher.mode, Mode::All | Mode::Files | Mode::Clipboard)
+        {
+            self.input.pending_enter = Some(PendingEnter::new(
+                self.launcher.mode,
+                &self.launcher.query,
+                Instant::now(),
+            ));
+            self.refresh();
+            return;
+        }
+        let result = result.filter(|row| row.is_selectable()).cloned();
+        if was_expired {
+            self.refresh();
+        }
+        if let Some(result) = result {
+            self.activate_result(result);
+        }
+    }
+
+    fn finish_deferred_enter(&mut self) {
+        let Some(request) = &self.input.pending_enter else {
+            return;
+        };
+        let progress = request.progress(
+            self.launcher.mode,
+            &self.launcher.query,
+            self.search.pending(),
+            Instant::now(),
+        );
+        if progress == EnterProgress::Wait {
+            return;
+        }
+        self.input.pending_enter = None;
+        self.input.enter_expired = progress == EnterProgress::Expired;
+        if progress == EnterProgress::Activate {
+            self.launcher.selected = self.launcher.first_selectable();
+            let result = self
+                .launcher
+                .results
+                .get(self.launcher.selected)
+                .filter(|row| row.is_selectable())
+                .cloned();
+            self.refresh();
+            if let Some(result) = result {
+                self.activate_result(result);
+            }
+        } else {
+            self.refresh();
+        }
+    }
+
     /// Keyboard navigation snaps the scroll into place immediately.
     pub(super) fn move_selection(&mut self, delta: i32) {
         if self.modes.merging {
@@ -196,6 +271,13 @@ impl App {
 
     /// Re-run the search after the query changed, resize the panel and redraw.
     pub(super) fn on_query_changed(&mut self) {
+        if self.input.enter_expired
+            || self.input.pending_enter.as_ref().is_some_and(|request| {
+                !request.matches(self.launcher.mode, &self.launcher.query)
+            })
+        {
+            self.input.clear_enter();
+        }
         self.activation.dismiss();
         self.scroll.drag = None;
         if self.modes.merging && self.modes.merge_list_height > BAR_H {
@@ -237,6 +319,9 @@ impl App {
             && (!self.launcher.query.is_empty() || !self.launcher.results.is_empty())
         {
             self.apply_results(true);
+        }
+        if self.ui.is_some() {
+            self.finish_deferred_enter();
         }
     }
 

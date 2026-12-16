@@ -20,6 +20,9 @@ impl App {
         if self.transition.close_anim.is_some() || self.modes.tab_input_locked {
             return;
         }
+        if !matches!(event.keysym, Keysym::Return | Keysym::KP_Enter) {
+            self.cancel_deferred_enter();
+        }
         self.launcher.cancel_text_drag();
         if self.input.keyboard_ctrl {
             match event.keysym {
@@ -60,41 +63,7 @@ impl App {
                     self.close_mode_chooser(false, true);
                     return;
                 }
-                // Wait briefly for the current query's default result.
-                if self.search.pending()
-                    && matches!(
-                        self.launcher.mode,
-                        crate::search::Mode::All
-                            | crate::search::Mode::Files
-                            | crate::search::Mode::Clipboard
-                    )
-                    && self.launcher.selected == 0
-                    && !self
-                        .launcher
-                        .results
-                        .first()
-                        .is_some_and(|row| row.source == ResultSource::Calculator)
-                {
-                    // Never wait on a potentially expensive clipboard query in the UI.
-                    self.tick_search();
-                    if self.search.clipboard_pending() {
-                        return;
-                    }
-                    self.search.wait_ready(std::time::Duration::from_millis(50));
-                    self.tick_search();
-                    if self.search.pending() {
-                        return;
-                    }
-                }
-                if let Some(result) = self.launcher.results.get(self.launcher.selected).cloned() {
-                    // Match the pointer path: never activate (or dismiss on) a
-                    // non-selectable row — "Indexing…", "No results",
-                    // "Directory not found" and section separators do nothing.
-                    if !result.is_selectable() {
-                        return;
-                    }
-                    self.activate_result(result);
-                }
+                self.enter_selected();
             }
             Keysym::Up => self.move_selection(-1),
             Keysym::Down => {
@@ -270,6 +239,7 @@ impl App {
             return;
         }
         self.input.nav_last = now;
+        self.cancel_deferred_enter();
         match key {
             Keysym::Up => self.move_selection(-1),
             Keysym::Down => self.move_selection(1),
@@ -513,6 +483,7 @@ impl SeatHandler for App {
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.input.keyboard.take()
         {
+            self.cancel_deferred_enter();
             self.input.held_key = None;
             self.input.keyboard_ctrl = false;
             self.input.keyboard_shift = false;
@@ -599,6 +570,7 @@ impl PointerHandler for App {
                 }
                 // Map the press and subsequent drag through the same viewport.
                 PointerEventKind::Press { button, serial, .. } if *button == 0x110 => {
+                    self.cancel_deferred_enter();
                     self.input.pointer_serial = *serial;
                     let (dx, dy) = self.panel_position(event.position.0, event.position.1);
                     log::trace!("event=pointer_press panel_x={dx:.2} panel_y={dy:.2}");
@@ -684,6 +656,7 @@ impl PointerHandler for App {
             && self.scroll.drag.is_none()
             && self.max_scroll_px() > 0.0
         {
+            self.cancel_deferred_enter();
             // Nudge the target; tick_scroll eases scroll_px toward it.
             let max = self.max_scroll_px();
             self.scroll.target = (self.scroll.target + scroll_delta as f32 * ROW_H).clamp(0.0, max);
@@ -724,6 +697,7 @@ impl KeyboardHandler for App {
         self.input.keyboard_shift = false;
         self.launcher.cancel_text_drag();
         self.input.paste_cancelled = true;
+        self.cancel_deferred_enter();
     }
 
     fn press_key(
@@ -765,8 +739,12 @@ impl KeyboardHandler for App {
         _serial: u32,
         event: KeyEvent,
     ) {
-        // A held Tab must not start another transition when the lock clears.
-        if matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
+        // A held Enter must not activate twice; a held Tab must not start
+        // another transition when the lock clears.
+        if matches!(
+            event.keysym,
+            Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Return | Keysym::KP_Enter
+        )
             || (self.input.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V))
         {
             return;

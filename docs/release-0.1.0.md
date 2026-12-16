@@ -265,6 +265,16 @@ Both warnings remain visible in CI. Recheck the locked graph and the
   remains in Glyphon's text path through `cosmic-text` and `fontdb`.
   Track an upstream migration and retest text rendering when upgrading.
 
+## Final independent review
+
+The December 17 review of `56d082a` returned **GO** with no P0/P1 and about
+80% confidence in the checked paths. All five CI jobs on that SHA passed
+([run 49901636782](https://github.com/HroftKopf/hks-shell/actions/runs/49901636782)).
+The audit independently checked the installer on Rust 1.97. It did not
+have a real Niri/GPU session. See the [review follow-up](review-2026-12-16.md)
+for the optional P2-1 Enter fix and the deferred 0.1.1 backlog. Verify the
+new code and exact release SHA before publishing.
+
 ## Remaining checks before publishing
 
 - [x] Record both desktop profiles at 3440×1440, 180 Hz and scale 1.2 on
@@ -278,13 +288,13 @@ Both warnings remain visible in CI. Recheck the locked graph and the
 - [ ] Verify file/clipboard search, rapid typing and Enter, extra index roots,
   notification action delivery, audio and live theme changes in real Niri.
 - [ ] Run installation/edition-switch/uninstall smoke tests on the final candidate.
-- [ ] Complete an independent code review and resolve release-blocking findings.
-  Noncritical large-function cleanup may be deferred to 0.1.1; document any
-  deferred findings explicitly.
+- [x] Independent review of `56d082a`: GO; no P0/P1.
+- [ ] Verify the follow-up Enter change with CI and manual rapid typing.
+  Remaining non-blocking findings are recorded for 0.1.1.
 - [ ] Recheck advisories on the final revision before tagging.
-- [ ] After approval, merge the reviewed revision, point installation examples
-  at the published branch or tag, rerun checks on the final commit and then
-  publish the release. Preserve the MIT and Inter OFL notices.
+- [ ] After approval, finalize the CHANGELOG date and published-tag wording,
+  fast-forward main, verify CI/advisories on the exact tag target and publish
+  v0.1.0. Preserve the MIT and Inter OFL notices.
 
 ### Review scope
 

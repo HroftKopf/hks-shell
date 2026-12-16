@@ -48,16 +48,18 @@ on every distribution. The reported development environment is Arch Linux.
 
 ## Install
 
-Use Git to get the stabilization branch and choose one install command.
-Keep the checkout for updates and removal.
+Once v0.1.0 is published, use Git to check out the release tag and choose
+one install command. Keep the checkout for updates and removal.
 
 ```bash
-git clone --branch fix/stabilization https://github.com/HroftKopf/hks-shell.git
+git clone --branch v0.1.0 https://github.com/HroftKopf/hks-shell.git
 cd hks-shell
 bash install.sh --launcher
 # Or install Full Shell
 bash install.sh --full
 ```
+
+Before the tag exists, testers can substitute `--branch fix/stabilization`.
 
 | Component | Launcher | Full Shell |
 | --- | --- | --- |
@@ -260,10 +262,18 @@ and sets the diagnostic flags automatically. See
 
 ## Update
 
+For a checkout installed from a release tag, explicitly select a newer
+published tag before running the installer. For example, once `v0.1.1`
+exists:
+
 ```bash
-git pull --ff-only
+git fetch --tags
+git switch --detach v0.1.1
 bash install.sh
 ```
+
+For a development-branch checkout, use `git pull --ff-only` followed by
+`bash install.sh`.
 
 On the first upgrade from a version without automatic updates, restart the
 old daemon once. If you use compositor autostart, signing out and back in

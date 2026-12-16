@@ -4,7 +4,7 @@
 use super::{
     FileProvider, Mode, Scope, SearchProvider, SearchRequest, SearchResult, files, recent,
 };
-use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
+use rustix::event::{EventfdFlags, eventfd};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
@@ -203,31 +203,6 @@ impl Worker {
     pub fn drain_ready(&self) {
         let mut bytes = [0u8; 8];
         while rustix::io::read(&*self.ready, &mut bytes[..]).is_ok() {}
-    }
-
-    // Only Enter uses this bounded wait; normal typing never waits for I/O.
-    pub fn wait_ready(&self, budget: Duration) {
-        let start = Instant::now();
-        loop {
-            self.drain_ready();
-            if self.inbox.lock().unwrap().reply.is_some() {
-                return;
-            }
-            let remaining = budget.saturating_sub(start.elapsed());
-            if remaining.is_zero() {
-                return;
-            }
-            let timeout = Timespec {
-                tv_sec: remaining.as_secs() as _,
-                tv_nsec: remaining.subsec_nanos() as _,
-            };
-            let mut fds = [PollFd::new(&*self.ready, PollFlags::IN)];
-            match poll(&mut fds, Some(&timeout)) {
-                Ok(0) => return,
-                Ok(_) | Err(rustix::io::Errno::INTR) => {}
-                Err(_) => return,
-            }
-        }
     }
 
     pub fn take(&self) -> Option<Snapshot> {

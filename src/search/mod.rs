@@ -358,10 +358,6 @@ impl Search {
         self.pending || self.clipboard_pending
     }
 
-    pub fn clipboard_pending(&self) -> bool {
-        self.clipboard_pending
-    }
-
     pub fn clipboard_results(&self) -> Vec<SearchResult> {
         if self.clipboard_pending {
             vec![SearchResult::info(
@@ -370,14 +366,6 @@ impl Search {
             )]
         } else {
             self.clipboard_rows.clone()
-        }
-    }
-
-    pub fn wait_ready(&self, budget: std::time::Duration) {
-        if self.pending
-            && let Some(worker) = &self.worker
-        {
-            worker.wait_ready(budget);
         }
     }
 
