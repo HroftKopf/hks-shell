@@ -248,6 +248,12 @@ impl App {
         self.ui.is_some()
     }
 
+    /// Dismissing the UI leaves an in-flight launch alive. Its reply pipe
+    /// would be lost on exec, along with any successful launch to record.
+    pub(crate) fn ready_for_update(&self) -> bool {
+        !self.has_ui() && !self.activation.pending()
+    }
+
     /// Reload on atomic replacement and on normal edits. Also refresh
     /// unconditionally on each opening, before reattaching a parked GPU.
     pub fn reload_config_if_changed(&mut self) {

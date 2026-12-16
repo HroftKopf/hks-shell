@@ -28,7 +28,9 @@ percent-encoding = "2"
 pollster = "1.0.1"
 quick-xml = "0.41"
 raw-window-handle = "0.6.2"
-resvg = "0.47.0"
+# Icons use vector paths and embedded bitmaps. We never load fonts into usvg.
+# UI text is shaped separately by glyphon.
+resvg = { version = "0.47.0", default-features = false, features = ["raster-images"] }
 rustix = { version = "1.1.6", features = ["event", "fs", "process", "stdio"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_ignored = "0.1"

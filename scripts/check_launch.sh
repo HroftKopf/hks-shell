@@ -65,12 +65,39 @@ Name=hksbroken
 Exec=$work/broken
 EOF
 
+# For the final launch only, hold back the real systemd scope until the
+# launcher has closed. The helper's existing two-second timeout still applies.
+mkdir "$work/bin"
+cat > "$work/bin/systemd-run" <<'EOF'
+#!/bin/bash
+set -eu
+work=${0%/bin/systemd-run}
+if [[ -f "$work/delay" ]]
+then
+    touch "$work/waiting"
+    until [[ -f "$work/resume" ]]
+    do
+        sleep 0.02
+    done
+    touch "$work/resumed"
+fi
+exec /usr/bin/systemd-run "$@"
+EOF
+chmod 700 "$work/bin/systemd-run"
+cat > "$work/data/applications/hksdelayed.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=hksdelayed
+Exec=/usr/bin/true
+EOF
+
 # Starting the launcher as a service lets the test stop its entire cgroup.
 # A child which only called setsid() would be killed along with it.
 systemd-run --user --quiet --unit="$unit" --collect --wait --pipe \
     --setenv=HOME="$work/home" --setenv=WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
     --setenv=LANG=C.UTF-8 --setenv=WGPU_BACKEND=vulkan --setenv=HKS_PROFILE=1 \
     --setenv=XDG_DATA_HOME="$work/data" --setenv=XDG_STATE_HOME="$work/state" \
+    --setenv=PATH="$work/bin:$PATH" --setenv=HKS_MEMORY_PROFILE=1 \
     --setenv=TERMINAL=foot -- "$binary" >"$log" 2>&1 &
 runner=$!
 for _ in {1..250}
@@ -155,6 +182,33 @@ do
 done
 [[ $(grep -c FirstPresent "$log") -ge 2 ]]
 echo 'Replaced installed daemon in place and reopened via the original socket'
+# Replace once more. Escape dismisses the window while the second launch
+# is pending. The old daemon must consume the reply before switching images.
+cp target/debug/hks-shell "$binary.next"
+mv -fT "$binary.next" "$binary"
+touch "$work/delay"
+wtype -s 400 -d 30 hksdelayed -s 300 -k Return -s 50 -k Escape
+for _ in {1..100}
+do
+    if [[ -f "$work/waiting" && $(grep -Fc '[memory] hidden icons' "$log") -ge 2 ]]
+    then
+        break
+    fi
+    sleep 0.02
+done
+[[ -f "$work/waiting" && $(grep -Fc '[memory] hidden icons' "$log") -ge 2 ]]
+[[ ! "$binary" -ef "/proc/$pid/exe" ]]
+touch "$work/resume"
+for _ in {1..120}
+do
+    [[ "$binary" -ef "/proc/$pid/exe" ]] && break
+    sleep 0.1
+done
+[[ -f "$work/resumed" && "$binary" -ef "/proc/$pid/exe" ]]
+[[ "$inode" == "$(stat -c %i "$socket")" ]]
+grep -Fx 'app:hksdelayed' "$work/state/hks-shell/recent-apps"
+grep -Fq $'q\tapp:hksdelayed\thksdelayed\t' "$work/state/hks-shell/usage"
+echo 'Recorded a delayed launch after Escape and before daemon replacement'
 systemctl --user is-active --quiet "$unit"
 systemctl --user stop "$unit"
 wait "$runner" || true

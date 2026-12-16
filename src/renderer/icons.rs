@@ -533,6 +533,22 @@ fn rasterize_rgba(mut source: image::RgbaImage, w: u32, h: u32) -> Vec<u8> {
 mod bitmap_budget_tests {
     use super::*;
     #[test]
+    fn bundled_icons_render_without_svg_fonts() {
+        let icons = FILETYPE_ICONS.iter();
+        #[cfg(full_shell)]
+        let icons = icons.chain(shell::SETTINGS_ICONS);
+        for &(key, _) in icons {
+            let name = format!("filetype:{key}");
+            let source = resolve_icon(&name).unwrap_or_else(|| panic!("missing {name}"));
+            let pixels = rasterize_source(&source, 32, 32).unwrap();
+            assert!(
+                pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
+                "empty {name}"
+            );
+        }
+    }
+
+    #[test]
     fn large_png_survives_eviction_and_rescaling_without_the_source_file() {
         let path = std::env::temp_dir().join(format!("hks-icon-{}.png", std::process::id()));
         let pixels =

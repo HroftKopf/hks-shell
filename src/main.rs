@@ -230,7 +230,7 @@ fn main() {
             app.update_caret();
             // The user may still be typing when an installation completes.
             // Finish the close animation and flush usage before switching.
-            if !app.has_ui()
+            if app.ready_for_update()
                 && server.idle()
                 && let Some(file) = installation
                     .as_mut()
