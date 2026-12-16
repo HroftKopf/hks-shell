@@ -32,7 +32,8 @@ in separate `.sha` files. The [release workflow](../.github/workflows/release-ch
 compares both revisions within a single VM per edition. Its temporary home
 contains 100,000 empty files in 1,000 directories. Each pair uses headless
 Sway, software Vulkan and scale 1.2. The workflow retains numeric reports
-for 30 days. See [release results](release-0.1.0.md) for the measured revisions.
+for 30 days. Compare the [headless runs](release-0.1.0.md#headless-release-measurements)
+separately from the [NVIDIA desktop runs](release-0.1.0.md#nvidia-desktop-measurements).
 
 ## Desktop profile
 

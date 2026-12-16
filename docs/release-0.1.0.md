@@ -21,11 +21,16 @@ No tag or merge is part of these checks. Use the same checkout for both editions
 
 ## What was checked
 
-The [CI run](https://github.com/HroftKopf/hks-shell/actions/runs/49643141172)
-on [12fa485](https://github.com/HroftKopf/hks-shell/commit/12fa48540ad600906140be76d1a230dc6c0027da)
+The [CI run](https://github.com/HroftKopf/hks-shell/actions/runs/49698932502)
+on [9e8c84b](https://github.com/HroftKopf/hks-shell/commit/9e8c84bff3734080f28f70a02342e27e3db35c2c)
 covered strict Clippy, release feature boundaries, Python bridges and Rust
 tests with and without the lab feature. The normal Full and Launcher builds
-passed 312 and 203 unit tests respectively, plus integration tests.
+passed 313 and 204 unit tests respectively, plus integration tests.
+The subsequent [history fix](https://github.com/HroftKopf/hks-shell/commit/b6f0f36d974268e33a0839ec27cfb572e37491b1)
+also passed local Clippy and edition checks in all four feature combinations,
+40 Python tests and a fresh install and upgrade test. See the
+[branch CI runs](https://github.com/HroftKopf/hks-shell/actions/workflows/ci.yml?query=branch%3Afix%2Fstabilization)
+for IPC and Wayland results on subsequent revisions.
 
 | Area | Evidence |
 | --- | --- |
@@ -36,7 +41,83 @@ passed 312 and 203 unit tests respectively, plus integration tests.
 | Installation | A local release run of `bash scripts/check_install.sh` installed both editions from scratch, switched editions, updated without flags and uninstalled twice. Configuration and recent apps matched byte for byte. |
 | Rendering | A local comparison with the pre-refactor `90784ee` snapshot matched 1,000 packed shader parameter blocks and 204 settings scenes with hit-test samples. This compares inputs to rendering. Pixel appearance still needs a desktop check. |
 
-## Release measurements
+## NVIDIA desktop measurements
+
+The four desktop reports identify profiler checkout
+[0c03a052b221](https://github.com/HroftKopf/hks-shell/commit/0c03a052b22122ad3e30b403bab92015cff869fc).
+These measurements predate the final review fixes. The test desktop ran
+Arch Linux and Niri on a Ryzen 5 5600X and RTX 3060 at 3440×1440, 180 Hz,
+scale 1.2. The index contained 100,000 files in 8,782 directories.
+
+Each edition used the same binary for one opening without prewarm and a
+separate 100-cycle run with prewarm followed by 20 seconds idle. Both used
+GPU persistence and Wayland presentation feedback. Fixed canvas, frame
+callbacks, low memory and the wgpu backend had no environment overrides.
+The scripted workload covers the launcher process. It skips keyboard focus,
+pointer input, sounds and the notification bridge.
+
+| Metric | Full | Launcher-only |
+| --- | ---: | ---: |
+| Binary size (bytes) | 22,504,624 | 19,784,656 |
+| Setup without prewarm / index (ms) | 935.040 / 931.034 | 264.527 / 105.881 |
+| First open without prewarm (ms) | 493.420 | 484.572 |
+| Default setup with prewarm (ms) | 696.449 | 753.018 |
+| Index / GPU prewarm within setup (ms) | 113.275 / 430.856 | 122.887 / 464.279 |
+| First open after prewarm (ms) | 7.402 | 7.386 |
+| 99 reopens, median / p95 / max (ms) | 10.305 / 13.818 / 28.673 | 12.917 / 15.093 / 24.443 |
+| Active CPU (% of one core) | 12.58% | 12.74% |
+| CPU time per cycle (ms) | 45.3 | 46.3 |
+| GPU effect total, median / p95 (ms) | 0.425 / 0.680 | 0.534 / 0.715 |
+| Hidden PSS after 1 / 25 / 100 cycles (MiB) | 100.354 / 101.885 / 101.885 | 98.657 / 100.157 / 100.155 |
+| Idle PSS / RSS (MiB) | 101.885 / 210.227 | 100.157 / 208.676 |
+| Hidden / visible VRAM (MiB) | 16 / 28 | 16 / 28 |
+| Hidden / visible file descriptors | 42 / 50 | 42 / 50 |
+
+First open measures the time from `show()` to the first successful client
+present. The buffer may still be transparent. Prewarming shifts work into
+setup, where indexing and GPU work can overlap. Each first open is a single
+observation. Index times varied considerably, and the processes shared the
+OS page cache. These numbers cannot establish a total startup speedup.
+
+Both editions reused the renderer on all 100 openings. Hidden PSS changed
+by less than 0.01 MiB between cycles 25 and 100. Neither process accrued a
+CPU tick during the idle sample (resolution 0.05% of one core). Both recovered
+every outdated surface acquisition immediately (64 in Full, 43 in Launcher).
+All 99 reopens in each edition were classified as `ReopenNoOutdated`.
+
+### Wayland presentation feedback
+
+The compositor reported a 5.5555 ms refresh period. The intervals below
+measure consecutive displayed frames within the same opening or closing
+animation. They exclude steady frames and pauses between cycles.
+
+| Metric | Full | Launcher-only |
+| --- | ---: | ---: |
+| Submitted / displayed / discarded / unconfirmed | 6,189 / 6,058 / 131 / 0 | 6,216 / 6,092 / 124 / 0 |
+| Display interval median / p95 (ms) | 5.555 / 5.610 | 5.555 / 5.612 |
+| Display interval p99 / max (ms) | 11.109 / 11.182 | 11.105 / 27.778 |
+| Intervals over 1.5 refresh periods | 137 of 5,858 (2.34%) | 95 of 5,892 (1.61%) |
+| Intervals over 16 ms / over 33 ms | 0 / 0 | 2 / 0 |
+
+Most intervals fit close to one refresh. Launcher-only had its longest gap
+during opening in cycle 76. Discards can occur on unmapping, so the discard
+count alone cannot quantify animation stutter.
+
+<details>
+<summary>Executable SHA-256 digests and reproduction</summary>
+
+Each digest matched across the two runs of that edition.
+
+- Full `11d944c7ddced0ae5de5817c6dea52e91e2d4c9dc3cd31841012e11d4737f974`
+- Launcher-only `a67161a3262696afffe0b527addaf39b655ef90059e78de170768536d921f3f6`
+
+Run `python3 -B scripts/profile_release.py --expected-scale 1.2` on the
+target output. See [the measurement method](launcher-performance.md#release-comparison)
+for cache controls and the distinction between the checkout and executable.
+
+</details>
+
+## Headless release measurements
 
 [Release performance run](https://github.com/HroftKopf/hks-shell/actions/runs/49643141433)
 compared [6cffea6](https://github.com/HroftKopf/hks-shell/commit/6cffea6ee99d272ca98689a95dcd6acc172b314f)
@@ -122,21 +203,60 @@ reply was 25.88 ms for Full and 23.99 ms for Launcher. These are warm
 filesystem measurements on newly created fixtures. Results on an actual
 home directory depend on storage, cache state and the directory structure.
 
+## Review findings
+
+The [reviewed changes](https://github.com/HroftKopf/hks-shell/compare/0c03a052b22122ad3e30b403bab92015cff869fc...b6f0f36d974268e33a0839ec27cfb572e37491b1)
+cover launch acknowledgements, daemon updates, search history and the locked
+dependency graph in both editions. Independent sign-off on the full change
+set is still pending.
+
+- **Launch during an update.** Pressing Escape could hide the launcher and
+  allow the old daemon to exec its replacement before collecting a helper
+  reply. The daemon now waits for the result or timeout. The
+  [Wayland test](../scripts/check_launch.sh) delays a real systemd scope,
+  closes the launcher and checks recent apps, usage, PID and socket identity.
+- **History storage.** Empty or relative state paths could put search data in
+  the working directory. Search and notification history now require an
+  absolute root or an absolute home fallback. The ranking store uses the
+  same exclusive temporary file and mode 0600 as recent apps on each save.
+  A collision leaves the previous file intact. Existing data in an invalid
+  location is neither imported nor deleted. Counters at the maximum value
+  stay saturated when a result is selected again.
+- **SVG dependencies.** The icon loader supplied no fonts to the SVG parser.
+  Disabling SVG text support removed [rustybuzz](https://rustsec.org/advisories/RUSTSEC-2026-0206.html)
+  from the lockfile. UI text still uses Glyphon. The same rasterizer produced
+  byte-identical RGBA output for 45 bundled and 1,117 system SVGs at 27, 32,
+  41 and 54 px. A unit test checks that bundled icons render visible pixels.
+
+### Remaining dependency advisories
+
+Both warnings remain visible in CI. Recheck the locked graph and the
+[advisory report](../.github/workflows/ci.yml) on the revision to be tagged.
+
+- [RUSTSEC-2026-0253](https://rustsec.org/advisories/RUSTSEC-2026-0253.html)
+  affects `lru` 0.16.4 if a key destructor panics in `LruCache::pop()`.
+  The only dependent, `glyphon` 0.12.0, evicts via `pop_lru()` in
+  `text_atlas.rs`. This calls a separate removal path. Its `GlyphonCacheKey`
+  is `Copy` and has no destructor. The review found no affected call path
+  in this graph. The fix starts at 0.18.2, outside Glyphon's 0.16 range.
+  Recheck when updating Glyphon or adding a cache user.
+- [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192.html)
+  lists `ttf-parser` 0.25.1 as unmaintained with no patched version. It
+  remains in Glyphon's text path through `cosmic-text` and `fontdb`.
+  Track an upstream migration and retest text rendering when upgrading.
+
 ## Remaining checks before publishing
 
+- [x] Record both desktop profiles at 3440×1440, 180 Hz and scale 1.2 on
+  checkout `0c03a052b221`. See [NVIDIA desktop measurements](#nvidia-desktop-measurements).
+- [x] Review the three original advisories, remove the unused dependency and
+  document the two remaining warnings.
 - [ ] Run `~/.local/bin/hks-shell --doctor` in the target Niri session. Check
   that the Vulkan adapter is the expected GPU. Review optional warnings.
-- [ ] Run `python3 -B scripts/profile_release.py --expected-scale 1.2`
-  at 3440×1440 and 180 Hz on the target NVIDIA desktop. Compare active CPU,
-  idle PSS, per-process VRAM and presentation intervals across both editions.
-  Check opening, scrolling and closing during scrolling by eye. Test both
+- [ ] Check opening, scrolling and closing during scrolling by eye. Test both
   themes and glass modes, especially at screen edges and after changing outputs.
 - [ ] Complete an independent code review and resolve outstanding findings.
-- [ ] Review the current dependency advisory report before tagging.
-  The transitive checks warn about `ttf-parser` (RUSTSEC-2026-0192),
-  `rustybuzz` (RUSTSEC-2026-0206) and `lru` (RUSTSEC-2026-0253).
-  The last concerns panic safety in `LruCache::pop()` via `glyphon`.
-  CI reports these warnings separately. A passing run does not resolve them.
+- [ ] Recheck advisories on the final revision before tagging.
 - [ ] After approval, merge the reviewed revision, point installation examples
   at the published branch or tag, rerun checks on the final commit and then
   publish the release. Preserve the MIT and Inter OFL notices.
@@ -151,6 +271,7 @@ for the merge review. Record the exact reviewed SHA and any remaining risk.
 | --- | --- |
 | Desktop priority and clipboard privacy | `src/search/desktop.rs`, `src/clipboard/offer.rs`, `src/clipboard/transfer.rs` |
 | Launcher ownership, handoff and failed execution | `src/ipc.rs`, `src/update.rs`, `src/launch.rs`, `tests/launch.rs` |
+| Search history and permissions | `src/state.rs`, `src/search/usage.rs`, `src/search/recent.rs` |
 | Stale results, focus and selection | `src/search/background.rs`, `src/app/activation.rs`, `scripts/check_outputs.sh` |
 | Notification replacement and idle timers | `scripts/notification-bridge.py`, `scripts/test_notification_bridge.py` |
 | Niri rollback, wallpaper identity and audio | `scripts/display-bridge.py`, `src/system_glass.rs`, `src/wallpaper.rs`, `src/audio/` |

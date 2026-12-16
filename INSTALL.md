@@ -250,9 +250,11 @@ On the first upgrade from a version without automatic updates, restart the
 old daemon once. If you use compositor autostart, signing out and back in
 is sufficient. The installer does not start a daemon.
 
-On later updates, the installed daemon waits until the launcher is hidden,
-checks the new executable and restarts in place. Its PID and hotkey socket
-stay the same. Open search input is left alone. Saved settings and history
+On later updates, the installed daemon waits until the launcher is hidden
+and any pending launch has reported its result or timed out. This lets it
+save successful launches even if you press Escape during startup. It checks
+the new executable and restarts in place, keeping its PID and hotkey socket.
+Open search input is left alone. Saved settings and history
 remain on disk. In-memory state such as clipboard history resets on restart.
 If the replacement fails the compatibility check, the old daemon keeps
 running and logs a warning.

@@ -137,7 +137,8 @@ The launcher skips offers marked with the KDE password manager hint before
 requesting their contents. Applications can copy sensitive text without
 this hint, so unmarked secrets can still enter history. Ctrl+V explicitly
 reads the current clipboard into the search field, including marked text,
-up to 16 KiB. It does not add the pasted text to history.
+up to 16 KiB. Pasting alone adds nothing to clipboard history. Launching
+an app or opening a file can save the search term for ranking.
 
 ### Application launching
 
@@ -164,6 +165,13 @@ removed desktop entries, including user overrides. If inotify is unavailable,
 it retries with a background scan every minute. Recent apps are resolved by
 desktop ID against the current catalogue. Older history entries appear only
 when their command and title still match an installed application.
+
+Recent app IDs and ranking data live under `$XDG_STATE_HOME/hks-shell`.
+An unset, empty or relative state root falls back to `~/.local/state/hks-shell`.
+The `usage` file associates app and file IDs with normalized search terms
+of up to 32 characters. Clipboard and calculator results do not contribute
+to ranking history. New writes replace `usage` and `recent-apps` with
+owner-only files. An existing file gets those permissions on its next save.
 
 File searches, metadata reads and directory suggestions run on a worker.
 The first file search or browse request after a minute refreshes the home
@@ -201,6 +209,20 @@ a specialized analytic glass material, and reusable GPU composition resources.
 A separate experimental scene preview exercises a more general rendering
 architecture for development builds.
 
+On an RTX 3060 at 180 Hz and scale 1.2, both editions reused the renderer
+on 100 of 100 openings. See the [desktop measurements](docs/release-0.1.0.md#nvidia-desktop-measurements)
+for the workload, presentation feedback and binary digests.
+
+| Profiler checkout `0c03a052b221` | Full | Launcher-only |
+| --- | ---: | ---: |
+| First open after GPU prewarm | 7.40 ms | 7.39 ms |
+| Reopen median / p95 | 10.30 / 13.82 ms | 12.92 / 15.09 ms |
+| Idle PSS | 101.89 MiB | 100.16 MiB |
+| Hidden / visible VRAM | 16 / 28 MiB | 16 / 28 MiB |
+
+Opening times end at the first successful client present. These prewarmed
+measurements exclude the earlier GPU warmup and the rest of the animation.
+
 The following figures are a historical desktop checkpoint. The test used
 Arch Linux with Niri, an RTX 3060 and Ryzen 5 5600X at 3440×1440, 180 Hz,
 scale 1.2, with fixed canvas, frame callbacks and GPU prewarming enabled.
@@ -231,8 +253,9 @@ bash install.sh
 ```
 
 The installed daemon switches to the new executable once the launcher is
-hidden. When upgrading from an older version without this feature, restart
-the daemon manually once. See [update details](INSTALL.md#update).
+hidden and any pending launch has reported its result or timed out. When
+upgrading from a version without this feature, restart the daemon once.
+See [update details](INSTALL.md#update).
 
 To uninstall, remove the launcher
 references from your compositor configuration, stop the daemon and run
