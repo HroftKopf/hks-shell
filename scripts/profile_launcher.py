@@ -337,7 +337,7 @@ class Events:
                     context = "\n".join(self.tail)
                     raise RuntimeError(
                         f"Expected {expected}, got {event}; "
-                        f"hidden events={self.presentation.cycle}, "
+                        f"hidden events={self.presentation.cycle - 1}, "
                         f"first presents={len(self.samples['FirstPresent'])}.\n{context}"
                     )
                 return
