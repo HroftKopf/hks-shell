@@ -241,6 +241,37 @@ class EventDrivenBridge(unittest.TestCase):
             server.update()
             self.assertIsNone(server.timer)
 
+    def test_config_follows_atomic_target_replacement_and_retargeting(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
+            "XDG_STATE_HOME": root, "XDG_CONFIG_HOME": os.path.join(root, "prefs"),
+            "NIRI_SOCKET": "",
+        }), patch.object(bridge.Store, "scan"):
+            link = Path(root, "prefs/hks-shell/config.toml")
+            link.parent.mkdir(parents=True)
+            a, b = Path(root, "a"), Path(root, "b")
+            enabled = "[notifications]\ndnd = true\n"
+            disabled = "[notifications]\ndnd = false\n"
+            a.write_text(disabled)
+            b.write_text(disabled)
+            link.symlink_to("../../a")
+            server = bridge.Server("unused", Mock())
+            try:
+                self.assertFalse(server.flag("dnd", False))
+                tmp = Path(root, "new")
+                tmp.write_text(enabled)
+                tmp.replace(a)
+                self.wait_for(lambda: server.flag("dnd", False))
+                tmp.symlink_to(b)
+                tmp.replace(link)
+                self.wait_for(lambda: not server.flag("dnd", False))
+                tmp.write_text(enabled)
+                tmp.replace(b)
+                self.wait_for(lambda: server.flag("dnd", False))
+                self.assertIsNone(server.timer)
+            finally:
+                server.config_watch.stop()
+                server.store.stop()
+
     def test_live_config_atomic_replace_and_history_clear(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
             "XDG_STATE_HOME": root, "XDG_CONFIG_HOME": os.path.join(root, "prefs"),

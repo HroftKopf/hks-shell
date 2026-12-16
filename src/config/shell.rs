@@ -245,51 +245,8 @@ pub(crate) fn save_sound(sound: &Sound) -> Result<(), String> {
     })
 }
 fn edit_config(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let path = path().ok_or("Configuration path is unavailable")?;
-    let parent = path
-        .parent()
-        .ok_or("Configuration directory is unavailable")?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let original = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.to_string()),
-    };
-    let output = edit(&original)?;
-    let permissions = std::fs::metadata(&path).ok().map(|m| m.permissions());
-    let tmp = parent.join(format!(".config.toml.settings-{}.tmp", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| e.to_string())?;
-    let result = (|| -> std::io::Result<()> {
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions)?;
-        }
-        file.write_all(output.as_bytes())?;
-        file.sync_all()?;
-        // Do not overwrite a concurrent external edit.
-        let current = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
-        if current != original {
-            return Err(std::io::Error::other(
-                "Configuration changed externally; retry",
-            ));
-        }
-        std::fs::rename(&tmp, &path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(|e| e.to_string())
+    super::storage::edit(&path, edit)
 }
 
 #[cfg(test)]

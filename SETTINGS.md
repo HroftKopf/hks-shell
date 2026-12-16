@@ -24,6 +24,12 @@ The sidebar scrollbar supports left-button dragging (preserving the grab point),
 
 ## Applying changes in Full Shell
 
+Settings follows a `config.toml` symlink and atomically replaces the file
+in its destination directory. The file and its directory must both be
+writable. A broken or circular link is left untouched. For a read-only
+configuration managed by Home Manager, edit the source configuration.
+Notification preferences also reload when the linked file is replaced.
+
 The shell saves the selected glass style immediately. A worker validates
 the Niri profile while the window remains interactive. Material buttons
 become available again when validation finishes. The glass and wallpaper

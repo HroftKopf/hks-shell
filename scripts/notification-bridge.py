@@ -255,6 +255,35 @@ class FileWatch:
             self.pending = None
 
 
+class ConfigWatch:
+    """Observe both atomic edits in a dotfiles directory and link replacement."""
+    def __init__(self, path, callback):
+        self.callback = callback
+        self.link = FileWatch(path, self.refresh)
+        self.destination = None
+        self.follow_link()
+
+    def follow_link(self):
+        path = self.link.path
+        resolved = os.path.realpath(path)
+        if self.destination is not None:
+            if self.destination.path == resolved and resolved != path:
+                return
+            self.destination.stop()
+            self.destination = None
+        if resolved != path:
+            self.destination = FileWatch(resolved, self.refresh)
+
+    def refresh(self):
+        self.follow_link()
+        self.callback()
+
+    def stop(self):
+        self.link.stop()
+        if self.destination is not None:
+            self.destination.stop()
+
+
 def window_event(windows, event):
     """Retain window IDs and app IDs only. Ignore titles and focus events."""
     if not isinstance(event, dict):
@@ -537,7 +566,7 @@ class Server:
         except (OSError, sqlite3.Error) as e:
             print(f'hks-shell notification history: {e}', file=sys.stderr)
 
-        self.config_watch = FileWatch(self.config_path, self.on_config)
+        self.config_watch = ConfigWatch(self.config_path, self.on_config)
         self.on_config()
         if self.store:
             self.store.start()
@@ -546,7 +575,7 @@ class Server:
         path = self.config_path
         try:
             st = os.stat(path)
-            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino)
             if stamp != self.config_stamp:
                 with open(path, 'rb') as f:
                     value = tomllib.load(f).get('notifications', {})

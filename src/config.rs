@@ -17,6 +17,8 @@ use crate::renderer::{
 mod compatibility;
 #[cfg(full_shell)]
 mod shell;
+#[cfg(full_shell)]
+mod storage;
 #[cfg(not(full_shell))]
 use serde::de::{IgnoredAny as Sound, IgnoredAny as Notifications};
 #[cfg(full_shell)]
