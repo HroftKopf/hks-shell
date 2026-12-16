@@ -744,8 +744,7 @@ impl KeyboardHandler for App {
         if matches!(
             event.keysym,
             Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Return | Keysym::KP_Enter
-        )
-            || (self.input.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V))
+        ) || (self.input.keyboard_ctrl && matches!(event.keysym, Keysym::v | Keysym::V))
         {
             return;
         }

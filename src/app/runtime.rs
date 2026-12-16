@@ -317,11 +317,29 @@ mod enter_tests {
     fn deferred_enter_waits_for_current_query_and_expires() {
         let now = Instant::now();
         let request = PendingEnter::new(Mode::Files, "report", now);
-        assert_eq!(request.progress(Mode::Files, "report", true, now), EnterProgress::Wait);
-        assert_eq!(request.progress(Mode::Files, "report", false, now), EnterProgress::Activate);
-        assert_eq!(request.progress(Mode::Files, "reports", false, now), EnterProgress::Cancel);
-        assert_eq!(request.progress(Mode::All, "report", false, now), EnterProgress::Cancel);
-        assert_eq!(request.progress(Mode::Files, "report", true, now + Duration::from_secs(5)), EnterProgress::Expired);
-        assert_eq!(request.progress(Mode::Files, "report", false, now + Duration::from_secs(6)), EnterProgress::Expired);
+        assert_eq!(
+            request.progress(Mode::Files, "report", true, now),
+            EnterProgress::Wait
+        );
+        assert_eq!(
+            request.progress(Mode::Files, "report", false, now),
+            EnterProgress::Activate
+        );
+        assert_eq!(
+            request.progress(Mode::Files, "reports", false, now),
+            EnterProgress::Cancel
+        );
+        assert_eq!(
+            request.progress(Mode::All, "report", false, now),
+            EnterProgress::Cancel
+        );
+        assert_eq!(
+            request.progress(Mode::Files, "report", true, now + Duration::from_secs(5)),
+            EnterProgress::Expired
+        );
+        assert_eq!(
+            request.progress(Mode::Files, "report", false, now + Duration::from_secs(6)),
+            EnterProgress::Expired
+        );
     }
 }

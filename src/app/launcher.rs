@@ -30,7 +30,10 @@ impl App {
         });
         if !immediate
             && self.search.pending()
-            && matches!(self.launcher.mode, Mode::All | Mode::Files | Mode::Clipboard)
+            && matches!(
+                self.launcher.mode,
+                Mode::All | Mode::Files | Mode::Clipboard
+            )
         {
             self.input.pending_enter = Some(PendingEnter::new(
                 self.launcher.mode,
@@ -272,9 +275,11 @@ impl App {
     /// Re-run the search after the query changed, resize the panel and redraw.
     pub(super) fn on_query_changed(&mut self) {
         if self.input.enter_expired
-            || self.input.pending_enter.as_ref().is_some_and(|request| {
-                !request.matches(self.launcher.mode, &self.launcher.query)
-            })
+            || self
+                .input
+                .pending_enter
+                .as_ref()
+                .is_some_and(|request| !request.matches(self.launcher.mode, &self.launcher.query))
         {
             self.input.clear_enter();
         }
