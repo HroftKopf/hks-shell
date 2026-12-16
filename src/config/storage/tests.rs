@@ -112,3 +112,19 @@ fn concurrent_content_change_survives_and_leaves_no_temporary_file() {
     assert_eq!(fs::read_to_string(path).unwrap(), "# new");
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }
+
+#[test]
+fn hard_link_fallback_never_overwrites_an_existing_config() {
+    let dir = Fixture::new("hard-link");
+    let tmp = dir.0.join("tmp");
+    let target = dir.0.join("config.toml");
+    fs::write(&tmp, "new").unwrap();
+    fs::write(&target, "existing").unwrap();
+    assert!(super::link_new(&tmp, &target).is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "existing");
+    assert_eq!(fs::read_to_string(&tmp).unwrap(), "new");
+    fs::remove_file(&target).unwrap();
+    super::link_new(&tmp, &target).unwrap();
+    assert!(!tmp.exists());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+}
