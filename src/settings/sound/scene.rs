@@ -253,8 +253,8 @@ impl Settings {
             }
             let [x, y, w, h] = r.0;
             let selected = d.name.as_str() == current;
-            let hovered = self.tab_motion.is_none()
-                && self.hover == Some(Hit::Audio(SoundHit::DeviceRow(i)));
+            let hovered =
+                self.tab_motion.is_none() && self.hover == Some(Hit::Audio(SoundHit::DeviceRow(i)));
             if selected || hovered {
                 let mut fill = plate(
                     r,
@@ -293,8 +293,7 @@ impl Settings {
             ));
             if selected {
                 let size = 16.0;
-                let accessory =
-                    Rect([x + w - 18.0 - size * 0.5, y + (h - size) * 0.5, size, size]);
+                let accessory = Rect([x + w - 18.0 - size * 0.5, y + (h - size) * 0.5, size, size]);
                 if a.device_pending(is_input) {
                     rows.children.push(row_label(
                         [accessory.0[0], y, size, h],
@@ -455,8 +454,7 @@ impl Settings {
             }
         }
         if !is_input {
-            let can_test =
-                output.is_some_and(|d| d.stereo() && d.volume() > 0) && !a.muted(false);
+            let can_test = output.is_some_and(|d| d.stereo() && d.volume() > 0) && !a.muted(false);
             for (right, name) in [(false, "Left"), (true, "Right")] {
                 let hit = SoundHit::TestChannel(right);
                 add_button(
@@ -470,64 +468,70 @@ impl Settings {
             }
         }
         if is_input {
-            let r = target(SoundHit::Meter);
-            let [x, y, w, h] = r.0;
-            let meter_w = (w - 85.0).max(12.0);
-            let muted = a.muted(true);
-            let active = if muted {
-                0
-            } else {
-                meter_count(self.last_level)
-            };
-            let peak = if muted {
-                0
-            } else {
-                meter_count(self.peak_level)
-            };
-            for i in 0..METER_SEGMENTS {
-                let seg = meter_w / METER_SEGMENTS as f32;
-                let color = if i < active {
-                    ACCENT
-                } else if peak > 0 && i + 1 == peak {
-                    [0.24, 0.49, 0.89, 0.60]
-                } else {
-                    [0.82, 0.82, 0.83, 1.0]
-                };
-                let mut segment = plate(
-                    Rect([
-                        x + i as f32 * seg,
-                        y + h * 0.5 - 3.5,
-                        (seg - 2.0).max(0.5),
-                        7.0,
-                    ]),
-                    2.5,
-                    color,
-                );
-                segment.transition = 0.0;
-                body.children.push(LayerNode {
-                    panel: Some(segment),
-                    ..Default::default()
-                });
-            }
-            let mic_label = if muted {
-                "Muted"
-            } else if input.is_none() {
-                "N/A"
-            } else if a.measuring {
-                "Stop"
-            } else {
-                "Test mic"
-            };
-            add_button(
-                body,
-                Rect([x + meter_w + 4.0, y + 4.0, 70.0, h - 8.0]),
-                mic_label,
-                !muted && input.is_some(),
-                self.hover == Some(Hit::Audio(SoundHit::Meter)),
-                ButtonStyle::Outlined,
-            );
+            self.sound_input_meter(body, target(SoundHit::Meter), input.is_some());
         }
         controls_layer
+    }
+
+    fn sound_input_meter(&self, body: &mut LayerNode, r: Rect, has_input: bool) {
+        let Some(a) = self.audio.as_ref() else {
+            return;
+        };
+        let [x, y, w, h] = r.0;
+        let meter_w = (w - 85.0).max(12.0);
+        let muted = a.muted(true);
+        let active = if muted {
+            0
+        } else {
+            meter_count(self.last_level)
+        };
+        let peak = if muted {
+            0
+        } else {
+            meter_count(self.peak_level)
+        };
+        for i in 0..METER_SEGMENTS {
+            let seg = meter_w / METER_SEGMENTS as f32;
+            let color = if i < active {
+                ACCENT
+            } else if peak > 0 && i + 1 == peak {
+                [0.24, 0.49, 0.89, 0.60]
+            } else {
+                [0.82, 0.82, 0.83, 1.0]
+            };
+            let mut segment = plate(
+                Rect([
+                    x + i as f32 * seg,
+                    y + h * 0.5 - 3.5,
+                    (seg - 2.0).max(0.5),
+                    7.0,
+                ]),
+                2.5,
+                color,
+            );
+            segment.transition = 0.0;
+            body.children.push(LayerNode {
+                panel: Some(segment),
+                ..Default::default()
+            });
+        }
+        let mic_label = if muted {
+            "Muted"
+        } else if !has_input {
+            "N/A"
+        } else if a.measuring {
+            "Stop"
+        } else {
+            "Test mic"
+        };
+        add_button(
+            body,
+            Rect([x + meter_w + 4.0, y + 4.0, 70.0, h - 8.0]),
+            mic_label,
+            !muted && has_input,
+            self.hover == Some(Hit::Audio(SoundHit::Meter)),
+            ButtonStyle::Outlined,
+        );
     }
 
     fn sound_mixer_scene(&self, body: &mut LayerNode, c: Rect, after: f32) {

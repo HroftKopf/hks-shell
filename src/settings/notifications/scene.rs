@@ -208,13 +208,7 @@ impl Settings {
             if self.notification_menu.kind == Some(kind) {
                 continue;
             }
-            self.notification_picker(
-                body,
-                action_rect(row(372.0, kind)),
-                kind,
-                0.0,
-                0.0,
-            );
+            self.notification_picker(body, action_rect(row(372.0, kind)), kind, 0.0, 0.0);
         }
     }
 
@@ -338,8 +332,8 @@ impl Settings {
                         FG,
                         1,
                     ));
-                    let progress = motion
-                        .map_or(if flags[j] { 1.0 } else { 0.0 }, |m| m.toggles[j].value);
+                    let progress =
+                        motion.map_or(if flags[j] { 1.0 } else { 0.0 }, |m| m.toggles[j].value);
                     add_toggle_progress(
                         &mut details,
                         toggle_rect(row),
