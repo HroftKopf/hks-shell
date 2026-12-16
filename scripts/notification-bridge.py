@@ -166,7 +166,13 @@ def app_key(app, hints):
     return identity(value) or "notification"
 
 def state_dir():
-    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "hks-shell")
+    root = os.environ.get("XDG_STATE_HOME", "")
+    if not os.path.isabs(root):
+        home = os.environ.get("HOME", "")
+        if not os.path.isabs(home):
+            raise OSError("State directory unavailable")
+        root = os.path.join(home, ".local/state")
+    return os.path.join(root, "hks-shell")
 
 def discover_apps():
     """Enumerate installed apps on the worker, without launching entries."""

@@ -166,6 +166,14 @@ class Policies(unittest.TestCase):
         self.assertEqual(c.resolve("shared"),"shared")
         self.assertEqual(c.resolve("two","Same"),"two")
 
+    def test_history_uses_only_absolute_roots(self):
+        for root in ("", "relative"):
+            with patch.dict(os.environ, {"XDG_STATE_HOME": root, "HOME": "/home/test"}):
+                self.assertEqual(bridge.state_dir(), "/home/test/.local/state/hks-shell")
+        with patch.dict(os.environ, {"XDG_STATE_HOME": "relative", "HOME": "."}):
+            with self.assertRaises(OSError):
+                bridge.state_dir()
+
     def test_history_limit_and_clear(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,{"XDG_STATE_HOME":root}):
             store = bridge.Store()
@@ -253,7 +261,9 @@ class EventDrivenBridge(unittest.TestCase):
                 self.assertEqual(server.store.configured, {"chat"})
                 server.store.remember("app", dict(app="App", icon="", title="Hi", body="Text"), True)
                 marker = Path(server.store.marker)
-                marker.touch()
+                pending = marker.with_suffix(".tmp")
+                pending.touch()
+                pending.replace(marker)
                 self.wait_for(lambda: not marker.exists())
                 self.assertEqual(server.store.db.execute("SELECT COUNT(*) FROM history").fetchone()[0], 0)
                 path.unlink()

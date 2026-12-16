@@ -22,6 +22,7 @@ mod renderer;
 mod search;
 #[cfg(full_shell)]
 mod settings;
+mod state;
 #[cfg(full_shell)]
 mod system_glass;
 mod update;

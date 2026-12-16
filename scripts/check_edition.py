@@ -17,7 +17,7 @@ def main():
     full = args.edition == "full"
     checks = [
         (True, ["src/doctor.rs", "src/doctor/probe.rs", "src/doctor/session.rs",
-                "src/app.rs", "src/launch.rs", "src/update.rs", "src/ipc.rs", "src/search/files.rs", "src/search/calc.rs",
+                "src/app.rs", "src/state.rs", "src/launch.rs", "src/update.rs", "src/ipc.rs", "src/search/files.rs", "src/search/calc.rs",
                 "src/clipboard.rs", "src/clipboard/history.rs", "src/clipboard/offer.rs",
                 "src/clipboard/transfer.rs", "src/clipboard/wayland.rs", "assets/shaders/glass.wgsl"]),
         (False, ["src/clipboard/bench.rs", "src/clipboard/wayland_tests.rs"]),

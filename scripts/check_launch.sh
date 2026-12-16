@@ -208,6 +208,10 @@ done
 [[ "$inode" == "$(stat -c %i "$socket")" ]]
 grep -Fx 'app:hksdelayed' "$work/state/hks-shell/recent-apps"
 grep -Fq $'q\tapp:hksdelayed\thksdelayed\t' "$work/state/hks-shell/usage"
+for store in recent-apps usage
+do
+    [[ $(stat -c %a "$work/state/hks-shell/$store") == 600 ]]
+done
 echo 'Recorded a delayed launch after Escape and before daemon replacement'
 systemctl --user is-active --quiet "$unit"
 systemctl --user stop "$unit"

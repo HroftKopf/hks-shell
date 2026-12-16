@@ -5,10 +5,8 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use percent_encoding::percent_decode_str;
 use quick_xml::events::{BytesStart, Event};
@@ -36,32 +34,9 @@ pub fn record(result: &SearchResult) {
         .chain(text.lines().filter(|line| !matches_app(line, result)))
         .take(MAX_RECENT)
         .collect::<Vec<_>>();
-    if let Err(error) = write_history(&path, &lines.join("\n")) {
+    if let Err(error) = crate::state::write_private(&path, &lines.join("\n")) {
         log::warn!("event=recent_apps_save_failed error={error:?}");
     }
-}
-
-fn write_history(path: &Path, text: &str) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing parent"))?;
-    std::fs::create_dir_all(parent)?;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    let result = (|| {
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)?;
-        std::fs::File::open(parent)?.sync_all()
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
 }
 
 fn matches_app(line: &str, row: &SearchResult) -> bool {
@@ -149,14 +124,7 @@ pub fn recent_files_capped(n: usize) -> Vec<SearchResult> {
 }
 
 fn apps_history_path() -> Option<PathBuf> {
-    state_dir().map(|d| d.join("recent-apps"))
-}
-
-fn state_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .map(|d| d.join("hks-shell"))
+    crate::state::dir().map(|d| d.join("recent-apps"))
 }
 
 fn xbel_path() -> Option<PathBuf> {
@@ -227,16 +195,6 @@ fn file_uri_to_path(href: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn history_replaces_previous_contents() {
-        let dir = std::env::temp_dir().join(format!("hks-recent-test-{}", std::process::id()));
-        let path = dir.join("recent-apps");
-        write_history(&path, "app:first").unwrap();
-        write_history(&path, "app:second").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "app:second");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 
     #[test]
     fn recent_ids_and_legacy_profiles_resolve_current_terminal_setting() {

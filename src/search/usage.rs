@@ -14,7 +14,6 @@
 //! ```
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -158,7 +157,7 @@ impl UsageStore {
             last: 0,
             queries: HashMap::new(),
         });
-        entry.count += 1;
+        entry.count = entry.count.saturating_add(1);
         entry.last = now;
 
         let q = normalize_query(query);
@@ -167,7 +166,7 @@ impl UsageStore {
                 .queries
                 .entry(q)
                 .or_insert(QueryUsage { count: 0, last: 0 });
-            qu.count += 1;
+            qu.count = qu.count.saturating_add(1);
             qu.last = now;
             // Keep only the most useful query associations (by count, then age).
             if entry.queries.len() > MAX_QUERIES_PER_RESULT {
@@ -226,25 +225,8 @@ impl UsageStore {
         let Some(path) = store_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let out = self.serialize_at(now());
-        let tmp = path.with_extension("tmp");
-        let written = std::fs::File::create(&tmp).and_then(|mut f| {
-            f.write_all(out.as_bytes())?;
-            f.sync_all() // flush to disk before the rename makes it visible
-        });
-        if written.is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-            // Persist the rename itself so a crash can't lose it either.
-            if let Some(parent) = path.parent()
-                && let Ok(dir) = std::fs::File::open(parent)
-            {
-                let _ = dir.sync_all();
-            }
-        } else {
-            let _ = std::fs::remove_file(&tmp); // don't leave a partial temp behind
+        if let Err(error) = crate::state::write_private(&path, &self.serialize_at(now())) {
+            log::warn!("event=usage_save_failed error={error:?}");
         }
     }
 
@@ -337,10 +319,7 @@ fn decay(age_secs: u64) -> f64 {
 
 /// `$XDG_STATE_HOME/hks-shell/usage` (fallback `~/.local/state/hks-shell/usage`).
 fn store_path() -> Option<PathBuf> {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .map(|d| d.join("hks-shell").join("usage"))
+    crate::state::dir().map(|d| d.join("usage"))
 }
 
 #[cfg(test)]
@@ -348,6 +327,22 @@ mod tests {
     use super::*;
 
     const DAY: u64 = 86400;
+
+    #[test]
+    fn saturated_counts_from_disk_do_not_wrap_on_activation() {
+        let mut s = UsageStore::parse(&format!(
+            "r\tapp:a\t{}\t1\nq\tapp:a\ta\t{}\t1\n",
+            u64::MAX,
+            u32::MAX
+        ));
+        s.record_at("app:a", "a", 42);
+        let row = &s.results["app:a"];
+        assert_eq!((row.count, row.last), (u64::MAX, 42));
+        assert_eq!(
+            (row.queries["a"].count, row.queries["a"].last),
+            (u32::MAX, 42)
+        );
+    }
 
     #[test]
     fn normalize_collapses_and_lowercases() {

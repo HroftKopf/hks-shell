@@ -854,17 +854,6 @@ pub struct HistoryIndex {
     stamp: Option<std::time::SystemTime>,
     last: Option<Instant>,
 }
-fn state_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|p| !p.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .map(|p| p.join(".local/state"))
-        })
-        .map(|p| p.join("hks-shell"))
-}
 impl HistoryIndex {
     pub fn refresh(&mut self, force: bool) -> bool {
         let now = Instant::now();
@@ -876,7 +865,7 @@ impl HistoryIndex {
             return false;
         }
         self.last = Some(now);
-        let Some(path) = state_dir().map(|p| p.join("notification-index")) else {
+        let Some(path) = crate::state::dir().map(|p| p.join("notification-index")) else {
             return false;
         };
         let stamp = std::fs::metadata(&path)
@@ -898,17 +887,9 @@ impl HistoryIndex {
         true
     }
     pub fn clear(&self) -> Result<(), String> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let dir = state_dir().ok_or("State directory unavailable")?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(dir.join("clear-notification-history"))
-            .map_err(|e| e.to_string())?;
-        Ok(())
+        let dir = crate::state::dir().ok_or("State directory unavailable")?;
+        crate::state::write_private(&dir.join("clear-notification-history"), "")
+            .map_err(|e| e.to_string())
     }
 }
 fn parse_index(text: &str) -> (Vec<KnownApp>, Vec<HistoryItem>) {
