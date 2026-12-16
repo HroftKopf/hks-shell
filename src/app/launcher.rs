@@ -222,7 +222,12 @@ impl App {
         self.apply_results(false);
     }
 
+    pub fn search_ready_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.search.ready_fd()
+    }
+
     pub fn tick_search(&mut self) {
+        self.search.drain_ready();
         if self.mode_chooser_active() || self.modes.merging || self.transition.close_anim.is_some()
         {
             return;

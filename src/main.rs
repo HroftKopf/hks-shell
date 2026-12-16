@@ -188,7 +188,8 @@ fn main() {
             tv_sec: remaining.as_secs() as _,
             tv_nsec: remaining.subsec_nanos() as _,
         };
-        let (wl_ready, sock_ready) = server.wait(wayland, &timeout);
+        let (wl_ready, sock_ready, search_ready) =
+            server.wait(wayland, app.search_ready_fd(), &timeout);
 
         wayland_io::read(read_guard, wl_ready)
             .unwrap_or_else(|e| diagnostics::wayland_failure("read", e));
@@ -197,6 +198,10 @@ fn main() {
             event_queue
                 .dispatch_pending(&mut app)
                 .unwrap_or_else(|e| crate::diagnostics::wayland_failure("dispatch", e));
+        }
+
+        if search_ready {
+            app.tick_search();
         }
 
         app.tick_animations();

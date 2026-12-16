@@ -4,7 +4,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -112,11 +112,27 @@ impl Server {
         self.clients.is_empty()
     }
 
-    pub fn wait(&self, wayland: PollFd<'_>, timeout: &Timespec) -> (PollFlags, bool) {
-        let mut fds = [wayland, PollFd::new(&self.listener, PollFlags::IN)];
+    pub fn wait(
+        &self,
+        wayland: PollFd<'_>,
+        search: Option<BorrowedFd<'_>>,
+        timeout: &Timespec,
+    ) -> (PollFlags, bool, bool) {
+        let mut fds = [
+            wayland,
+            PollFd::new(&self.listener, PollFlags::IN),
+            search.map_or_else(
+                || PollFd::new(&self.listener, PollFlags::empty()),
+                |fd| PollFd::from_borrowed_fd(fd, PollFlags::IN),
+            ),
+        ];
         if self.clients.is_empty() {
             crate::wayland_io::wait(&mut fds, timeout);
-            (fds[0].revents(), fds[1].revents().contains(PollFlags::IN))
+            (
+                fds[0].revents(),
+                fds[1].revents().contains(PollFlags::IN),
+                fds[2].revents().contains(PollFlags::IN),
+            )
         } else {
             let mut all = Vec::from(fds);
             all.extend(
@@ -125,7 +141,7 @@ impl Server {
                     .map(|c| PollFd::new(&c.stream, PollFlags::IN)),
             );
             crate::wayland_io::wait(&mut all, timeout);
-            (all[0].revents(), true)
+            (all[0].revents(), true, all[2].revents().contains(PollFlags::IN))
         }
     }
 

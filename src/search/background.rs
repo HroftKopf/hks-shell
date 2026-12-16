@@ -4,6 +4,8 @@
 use super::{
     FileProvider, Mode, Scope, SearchProvider, SearchRequest, SearchResult, files, recent,
 };
+use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -77,12 +79,18 @@ impl Mailbox {
 pub(super) struct Worker {
     inbox: Arc<Mutex<Mailbox>>,
     wake: mpsc::SyncSender<()>,
+    ready: Arc<OwnedFd>,
 }
 
 impl Worker {
     pub fn spawn() -> Self {
         let inbox = Arc::new(Mutex::new(Mailbox::default()));
         let requests = inbox.clone();
+        let ready = Arc::new(
+            eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+                .expect("create search reply eventfd"),
+        );
+        let notify = ready.clone();
         let (wake, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("hks-files".into())
@@ -97,12 +105,16 @@ impl Worker {
                     };
                     if let Some(request) = request {
                         let reply = request.run(&mut files, &mut indexed, home.as_deref());
-                        requests.lock().unwrap().publish(revision, reply);
+                        let mut slot = requests.lock().unwrap();
+                        if slot.revision == revision {
+                            slot.publish(revision, reply);
+                            let _ = rustix::io::write(&*notify, &1u64.to_ne_bytes());
+                        }
                     }
                 }
             })
             .expect("start file search worker");
-        Self { inbox, wake }
+        Self { inbox, wake, ready }
     }
 
     pub fn submit(&self, mode: Mode, raw: &str) -> bool {
@@ -125,6 +137,40 @@ impl Worker {
 
     pub fn cancel(&self) {
         self.inbox.lock().unwrap().replace(None);
+    }
+
+    pub fn ready_fd(&self) -> BorrowedFd<'_> {
+        self.ready.as_fd()
+    }
+
+    pub fn drain_ready(&self) {
+        let mut bytes = [0u8; 8];
+        while rustix::io::read(&*self.ready, &mut bytes[..]).is_ok() {}
+    }
+
+    // Only Enter uses this bounded wait; normal typing never waits for I/O.
+    pub fn wait_ready(&self, budget: Duration) {
+        let start = Instant::now();
+        loop {
+            self.drain_ready();
+            if self.inbox.lock().unwrap().reply.is_some() {
+                return;
+            }
+            let remaining = budget.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return;
+            }
+            let timeout = Timespec {
+                tv_sec: remaining.as_secs() as _,
+                tv_nsec: remaining.subsec_nanos() as _,
+            };
+            let mut fds = [PollFd::new(&*self.ready, PollFlags::IN)];
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => return,
+                Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                Err(_) => return,
+            }
+        }
     }
 
     pub fn take(&self) -> Option<Snapshot> {

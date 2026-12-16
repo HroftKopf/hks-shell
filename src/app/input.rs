@@ -55,6 +55,25 @@ impl App {
                     self.close_mode_chooser(false, true);
                     return;
                 }
+                // Wait briefly for the current query's default result.
+                if self.search.pending()
+                    && matches!(
+                        self.launcher.mode,
+                        crate::search::Mode::All | crate::search::Mode::Files
+                    )
+                    && self.launcher.selected == 0
+                    && !self
+                        .launcher
+                        .results
+                        .first()
+                        .is_some_and(|row| row.source == ResultSource::Calculator)
+                {
+                    self.search.wait_ready(std::time::Duration::from_millis(50));
+                    self.tick_search();
+                    if self.search.pending() {
+                        return;
+                    }
+                }
                 if let Some(result) = self.launcher.results.get(self.launcher.selected).cloned() {
                     // Match the pointer path: never activate (or dismiss on) a
                     // non-selectable row — "Indexing…", "No results",

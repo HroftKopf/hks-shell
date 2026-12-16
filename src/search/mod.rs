@@ -295,6 +295,28 @@ impl Search {
         changed
     }
 
+    pub fn ready_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.worker.as_ref().map(background::Worker::ready_fd)
+    }
+
+    pub fn drain_ready(&self) {
+        if let Some(worker) = &self.worker {
+            worker.drain_ready();
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
+    pub fn wait_ready(&self, budget: std::time::Duration) {
+        if self.pending
+            && let Some(worker) = &self.worker
+        {
+            worker.wait_ready(budget);
+        }
+    }
+
     pub fn completion(&self, partial: &str) -> Option<&str> {
         self.snapshot
             .completion
