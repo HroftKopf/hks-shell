@@ -38,6 +38,13 @@ enum PreparedDraw {
     Text(usize, [u32; 4]),
     Composite(usize, [u32; 4]),
 }
+struct PreparedFrame {
+    draws: Vec<(usize, PreparedDraw)>,
+    text_slot: usize,
+    panel_slot: usize,
+    group_slot: usize,
+}
+
 pub struct GroupRenderer {
     panels: PanelRenderer,
     text: super::scene_text::SceneText,
@@ -300,6 +307,35 @@ impl GroupRenderer {
             }
         }
         self.ensure_targets(device, context.buffer, max_depth);
+        let PreparedFrame {
+            draws,
+            text_slot,
+            panel_slot,
+            group_slot,
+        } = self.prepare_draws(device, queue, commands, rect, context);
+        let (passes, panel_pixels) =
+            self.encode_draws(device, encoder, destination, &draws, context);
+        if std::env::var_os("HKS_SETTINGS_PROFILE").is_some() {
+            eprintln!(
+                "[settings-render] passes={passes} panels={panel_slot} text={text_slot} groups={group_slot} analytic_pixels={panel_pixels} buffer={}x{}",
+                context.buffer.0, context.buffer.1
+            );
+        }
+        self.text_used = text_slot;
+        // Keep a small high-water pool: hover/menu insertion must not churn
+        // GPU buffers every time a single additional element appears.
+        self.panel_slots.truncate(panel_slot.max(128));
+        self.group_slots.truncate(group_slot.max(16));
+    }
+
+    fn prepare_draws(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        commands: Vec<CompositeCommand>,
+        rect: Rect,
+        context: RenderContext,
+    ) -> PreparedFrame {
         let mut draws = vec![(0, PreparedDraw::Clear)];
         let mut groups: Vec<(f32, Option<PositionedPanel>, Rect, f32, f32, bool)> = Vec::new();
         let mut own_background = false;
@@ -481,6 +517,22 @@ impl GroupRenderer {
                 }
             }
         }
+        PreparedFrame {
+            draws,
+            text_slot,
+            panel_slot,
+            group_slot,
+        }
+    }
+
+    fn encode_draws(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        destination: &wgpu::TextureView,
+        draws: &[(usize, PreparedDraw)],
+        context: RenderContext,
+    ) -> (usize, u64) {
         // Prepare everything first, then execute consecutive draws into the
         // same target in a single pass. Preserve painter order and group clears.
         let has_glass = draws
@@ -659,17 +711,7 @@ impl GroupRenderer {
             }
             cursor = end;
         }
-        if std::env::var_os("HKS_SETTINGS_PROFILE").is_some() {
-            eprintln!(
-                "[settings-render] passes={passes} panels={panel_slot} text={text_slot} groups={group_slot} analytic_pixels={panel_pixels} buffer={}x{}",
-                context.buffer.0, context.buffer.1
-            );
-        }
-        self.text_used = text_slot;
-        // Keep a small high-water pool: hover/menu insertion must not churn
-        // GPU buffers every time a single additional element appears.
-        self.panel_slots.truncate(panel_slot.max(128));
-        self.group_slots.truncate(group_slot.max(16));
+        (passes, panel_pixels)
     }
     pub fn finish_text(&mut self) {
         self.text.finish(self.text_used);
