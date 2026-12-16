@@ -17,6 +17,11 @@ theme = "light"
 # Width remains fixed at 540. The default vertical position is 45%.
 # Optional settings override: position_percent = 45 (range 20..60).
 # Legacy width and vertical_anchor keys are accepted but ignored.
+# Optional absolute directories, including explicitly selected local mounts.
+# Restart the daemon or wait for the next on-demand index refresh after editing.
+# At most eight extra roots share the global 100k-file / 32768-directory / 5s budget.
+# Only select trusted local paths; explicitly configured remote roots may block.
+index_roots = []
 
 [glass]
 # Backdrop tint as #RRGGBB. The client darkens the compositor frost by this

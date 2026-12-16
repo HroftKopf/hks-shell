@@ -50,6 +50,8 @@ pub struct Launcher {
     pub vertical_anchor: f32,
     /// Explicit settings UI override, independent of the legacy ignored key.
     pub position_percent: Option<u32>,
+    /// Explicit additional filesystem roots; never followed implicitly.
+    pub index_roots: Vec<std::path::PathBuf>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -103,6 +105,7 @@ impl Default for Launcher {
             width: LAUNCHER_WIDTH,
             vertical_anchor: VERTICAL_ANCHOR, // just above centre (Spotlight-style), grows down
             position_percent: None,
+            index_roots: Vec::new(),
         }
     }
 }

@@ -6,7 +6,7 @@ use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -37,10 +37,48 @@ const SCOPE: Limits = Limits {
     hidden: true,
 };
 
-pub(super) fn home(root: &Path, indexed: &mut HashSet<Arc<Path>>) -> FileTable {
-    collect(root, HOME, |dir| {
-        indexed.insert(Arc::clone(dir));
-    })
+#[cfg(test)]
+fn home(root: &Path, indexed: &mut HashSet<Arc<Path>>) -> FileTable {
+    home_roots(Some(root), &[], indexed)
+}
+
+/// Treat each explicit directory as a new root, but never cross another mount
+/// beneath it. Divide the global budgets across roots, including HOME.
+pub(super) fn home_roots(
+    home: Option<&Path>,
+    extra: &[PathBuf],
+    indexed: &mut HashSet<Arc<Path>>,
+) -> FileTable {
+    let mut roots: Vec<&Path> = home.filter(|p| p.is_absolute()).into_iter().collect();
+    for root in extra.iter().take(8) {
+        if root.is_absolute()
+            && root != Path::new("/")
+            && !root.components().any(|c| c == Component::ParentDir)
+            && !roots.contains(&root.as_path())
+        {
+            roots.push(root);
+        }
+    }
+
+    let mut files = FileTable::default();
+    let started = Instant::now();
+    for (i, root) in roots.iter().enumerate() {
+        let remaining_roots = roots.len() - i;
+        let time = HOME.duration.saturating_sub(started.elapsed());
+        let limits = Limits {
+            files: (HOME.files - files.entries.len()) / remaining_roots,
+            directories: HOME.directories / roots.len(),
+            duration: time / remaining_roots as u32,
+            ..HOME
+        };
+        if limits.files == 0 || limits.duration.is_zero() {
+            break;
+        }
+        collect_into(root, limits, &mut files, |dir| {
+            indexed.insert(Arc::clone(dir))
+        });
+    }
+    files
 }
 
 pub(super) fn scope(root: &Path) -> FileTable {
@@ -83,10 +121,24 @@ fn entry_type(dir: &OwnedFd, entry: &fs::RawDirEntry<'_>) -> rustix::io::Result<
 }
 
 fn collect(root: &Path, limits: Limits, mut visited: impl FnMut(&Arc<Path>)) -> FileTable {
-    let started = Instant::now();
     let mut files = FileTable::default();
+    collect_into(root, limits, &mut files, |dir| {
+        visited(dir);
+        true
+    });
+    files
+}
+
+fn collect_into(
+    root: &Path,
+    limits: Limits,
+    files: &mut FileTable,
+    mut visited: impl FnMut(&Arc<Path>) -> bool,
+) {
+    let started = Instant::now();
+    let initial_files = files.entries.len();
     let Ok(base) = fs::open(root, DIRECTORY, Mode::empty()) else {
-        return files;
+        return;
     };
     let mut queue = VecDeque::from([(directory(root), 0)]);
     // Reuse a single getdents buffer. Names are borrowed until the next entry.
@@ -108,13 +160,15 @@ fn collect(root: &Path, limits: Limits, mut visited: impl FnMut(&Arc<Path>)) -> 
             Err(_) => continue,
         };
         // A skipped mount must remain eligible for a later explicit search.
-        visited(&path);
+        if !visited(&path) {
+            continue;
+        }
         let mut dir = RawDir::new(&fd, buffer.spare_capacity_mut());
         loop {
             // Check before every new batch, including directories with only
             // hidden entries. A clock read for every name adds up on hot scans.
             if dir.is_buffer_empty() && started.elapsed() >= limits.duration {
-                return files;
+                return;
             }
             let Some(Ok(entry)) = dir.next() else { break };
             let bytes = entry.file_name().to_bytes();
@@ -134,15 +188,14 @@ fn collect(root: &Path, limits: Limits, mut visited: impl FnMut(&Arc<Path>)) -> 
                 }
                 Ok(FileType::RegularFile) => {
                     files.push(&path, name);
-                    if files.entries.len() >= limits.files {
-                        return files;
+                    if files.entries.len() - initial_files >= limits.files {
+                        return;
                     }
                 }
                 _ => {}
             }
         }
     }
-    files
 }
 
 #[cfg(test)]

@@ -125,3 +125,22 @@ fn multiple_batches_keep_every_name_across_directory_changes() {
     }
     assert!(expected.is_empty());
 }
+
+#[test]
+fn explicit_roots_are_indexed_without_duplicate_paths() {
+    let home = Fixture::new("root-home");
+    let extra = Fixture::new("root-extra");
+    let nested = home.0.join("nested");
+    stdfs::create_dir(&nested).unwrap();
+    stdfs::write(nested.join("home.txt"), "").unwrap();
+    stdfs::write(extra.0.join("extra.txt"), "").unwrap();
+    let mut indexed = HashSet::new();
+    let files = home_roots(
+        Some(&home.0),
+        &[extra.0.clone(), nested, extra.0.clone(), PathBuf::from("relative")],
+        &mut indexed,
+    );
+    let names: HashSet<_> = files.entries.iter().map(|e| files.lower(e)).collect();
+    assert_eq!(files.entries.len(), 2);
+    assert_eq!(names, HashSet::from(["home.txt", "extra.txt"]));
+}

@@ -195,9 +195,9 @@ pub struct FileProvider {
 
 impl FileProvider {
     /// Constructed on the dedicated search worker.
-    pub(super) fn new(home: Option<&Path>) -> Self {
+    pub(super) fn new(home: Option<&Path>, extra_roots: &[PathBuf]) -> Self {
         Self {
-            index: build_index(home),
+            index: build_index(home, extra_roots),
             scope_cache: Mutex::new(ScopeCache::default()),
         }
     }
@@ -525,12 +525,10 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
     Some(score * 100 - first.unwrap_or(0) as i64 * 2 - haystack.chars().count() as i64)
 }
 
-fn build_index(home: Option<&Path>) -> Index {
+fn build_index(home: Option<&Path>, extra_roots: &[PathBuf]) -> Index {
     let started = crate::perf::scripted().then(std::time::Instant::now);
     let mut dir_set = HashSet::new();
-    let files = home
-        .map(|path| walk::home(path, &mut dir_set))
-        .unwrap_or_default();
+    let files = walk::home_roots(home, extra_roots, &mut dir_set);
     let index = Index::new(files, dir_set);
     if let Some(started) = started {
         eprintln!(

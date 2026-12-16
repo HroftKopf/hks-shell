@@ -98,7 +98,10 @@ impl Worker {
             .name("hks-files".into())
             .spawn(move || {
                 let home = std::env::var_os("HOME").map(PathBuf::from);
-                let mut files = FileProvider::new(home.as_deref());
+                let mut files = FileProvider::new(
+                    home.as_deref(),
+                    &crate::config::Config::load().launcher.index_roots,
+                );
                 let mut indexed = Instant::now();
                 let (built_tx, built_rx) = mpsc::sync_channel(1);
                 let mut rebuilding = false;
@@ -141,7 +144,10 @@ impl Worker {
                         rebuilding = std::thread::Builder::new()
                             .name("hks-index-refresh".into())
                             .spawn(move || {
-                                let next = FileProvider::new(home.as_deref());
+                                let next = FileProvider::new(
+                                    home.as_deref(),
+                                    &crate::config::Config::load().launcher.index_roots,
+                                );
                                 if built.send(next).is_ok() {
                                     let _ = wake.try_send(());
                                 }
@@ -238,7 +244,7 @@ mod tests {
         let hidden = dir.join(".work");
         fs::create_dir(&hidden).unwrap();
         fs::write(hidden.join("probe.md"), "hidden").unwrap();
-        let mut files = FileProvider::new(Some(&dir));
+        let mut files = FileProvider::new(Some(&dir), &[]);
         let query = |raw: &str, files: &FileProvider| {
             Request {
                 query: SearchRequest::build(Mode::Files, raw),
@@ -249,12 +255,12 @@ mod tests {
         let path = dir.join("probe.txt");
         fs::write(&path, "new").unwrap();
         assert!(query("probe", &files).rows.is_empty());
-        files = FileProvider::new(Some(&dir));
+        files = FileProvider::new(Some(&dir), &[]);
         let refreshed = query("probe", &files);
         assert_eq!(refreshed.rows.len(), 1);
         assert_eq!(refreshed.rows[0].title, "probe.txt");
         fs::remove_file(path).unwrap();
-        files = FileProvider::new(Some(&dir));
+        files = FileProvider::new(Some(&dir), &[]);
         assert!(query("probe", &files).rows.is_empty());
 
         let partial = format!("{}/.wo", dir.display());
