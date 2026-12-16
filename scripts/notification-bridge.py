@@ -9,6 +9,8 @@ import time
 import tomllib
 import sqlite3
 import tempfile
+import shutil
+import stat
 import json
 import math
 import socket
@@ -116,6 +118,39 @@ def image_data_png(value):
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
+def private_runtime_dir(path):
+    meta = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+        raise OSError("Notification cache requires a private runtime directory")
+    return path
+
+
+def image_cache_root():
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not os.path.isabs(runtime):
+        raise OSError("XDG_RUNTIME_DIR unavailable")
+    root = os.path.join(private_runtime_dir(runtime), "hks-shell")
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    return private_runtime_dir(root)
+
+
+def clean_stale_image_dirs(root):
+    # The PID in the private directory name belongs to the bridge. Never
+    # remove a live bridge's images, and never follow a symlink.
+    with os.scandir(root) as entries:
+        for entry in entries:
+            match = re.fullmatch(r"hks-notification-images-([1-9][0-9]*)-.*", entry.name)
+            if not match or not entry.is_dir(follow_symlinks=False):
+                continue
+            try:
+                private_runtime_dir(entry.path)
+                os.kill(int(match.group(1)), 0)
+            except ProcessLookupError:
+                shutil.rmtree(entry.path, ignore_errors=True)
+            except (OSError, OverflowError):
+                continue
+
+
 class BannerImages:
     """Private, bounded cache kept until the current renderer exits.
 
@@ -128,6 +163,12 @@ class BannerImages:
     def __init__(self):
         self.directory = None
         self.paths = {}
+        self.root = None
+        try:
+            self.root = image_cache_root()
+            clean_stale_image_dirs(self.root)
+        except OSError:
+            self.root = None
 
     def image(self, hints):
         value = hints.get("image-data", hints.get("image_data", hints.get("icon_data")))
@@ -137,11 +178,13 @@ class BannerImages:
         key = hashlib.sha256(png).hexdigest()
         if key in self.paths:
             return self.paths[key]
-        if len(self.paths) >= self.LIMIT:
+        if self.root is None or len(self.paths) >= self.LIMIT:
             return None
         try:
             if self.directory is None:
-                self.directory = tempfile.TemporaryDirectory(prefix="hks-notification-images-")
+                self.directory = tempfile.TemporaryDirectory(
+                    prefix=f"hks-notification-images-{os.getpid()}-", dir=self.root
+                )
             path = os.path.join(self.directory.name, key + ".png")
             with open(path, "xb") as file:
                 file.write(png)

@@ -64,17 +64,44 @@ class ImageData(unittest.TestCase):
             self.assertIsNone(bridge.image_data_png(value))
 
     def test_cache_is_bounded_and_private(self):
-        images = bridge.BannerImages()
+        runtime = tempfile.TemporaryDirectory()
+        self.addCleanup(runtime.cleanup)
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime.name}):
+            images = bridge.BannerImages()
         images.LIMIT = 1
         self.addCleanup(images.clear)
         hints = {"image-data": (1, 1, 3, False, 8, 3, [1, 2, 3])}
         first = images.image(hints)
         self.assertTrue(Path(first).is_file())
+        self.assertEqual(Path(first).parent.parent, Path(runtime.name) / "hks-shell")
         self.assertEqual(Path(first).parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(first, images.image(hints))
         self.assertIsNone(images.image({"image-data": (1, 1, 3, False, 8, 3, [4, 5, 6])}))
         images.clear()
         self.assertFalse(Path(first).exists())
+
+    def test_stale_cache_removed_but_live_cache_kept(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}):
+                root = Path(bridge.image_cache_root())
+                stale = root / "hks-notification-images-999999-dead"
+                live = root / "hks-notification-images-123-live"
+                stale.mkdir(mode=0o700)
+                live.mkdir(mode=0o700)
+                def probe(pid, signal):
+                    if pid == 999999:
+                        raise ProcessLookupError()
+                with patch.object(bridge.os, "kill", side_effect=probe):
+                    bridge.BannerImages()
+                self.assertFalse(stale.exists())
+                self.assertTrue(live.exists())
+
+    def test_cache_without_private_runtime_is_disabled(self):
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}):
+            images = bridge.BannerImages()
+        hints = {"image-data": (1, 1, 3, False, 8, 3, [1, 2, 3])}
+        self.assertIsNone(images.image(hints))
+
 
 class Policies(unittest.TestCase):
     def server(self, prefs):
