@@ -192,6 +192,10 @@ impl Worker {
         self.inbox.lock().unwrap().replace(None);
     }
 
+    pub(super) fn shared_ready(&self) -> Arc<OwnedFd> {
+        self.ready.clone()
+    }
+
     pub fn ready_fd(&self) -> BorrowedFd<'_> {
         self.ready.as_fd()
     }

@@ -53,7 +53,7 @@ pub(super) fn lowercase(text: &str) -> String {
     text.chars().flat_map(char::to_lowercase).collect()
 }
 
-// A compact two-hash Bloom signature for byte grams of length one to three.
+// A compact two-hash Bloom signature for byte grams of length one to four.
 // Collisions can only cause extra verification, never exclude real matches.
 struct Signature([u64; SIGNATURE_WORDS]);
 
@@ -66,6 +66,7 @@ impl Signature {
         let key = gram
             .iter()
             .fold(1u32, |key, &byte| (key << 8) | u32::from(byte));
+        let key = key ^ (gram.len() as u32).wrapping_mul(0x9e3779b9);
         let hash = key.wrapping_mul(0x9e3779b1);
         let hash = (hash ^ (hash >> 16)).wrapping_mul(0x85ebca6b);
         let hash = hash ^ (hash >> 13);
@@ -87,7 +88,7 @@ impl Signature {
 
     fn from_bytes(bytes: &[u8]) -> Self {
         let mut result = Self::new();
-        for width in 1..=3 {
+        for width in 1..=4 {
             for gram in bytes.windows(width) {
                 result.insert(gram);
             }
@@ -102,10 +103,10 @@ impl Signature {
     }
 
     fn may_contain(&self, needle: &[u8]) -> bool {
-        if needle.len() <= 3 {
+        if needle.len() <= 4 {
             self.contains(needle)
         } else {
-            needle.windows(3).all(|gram| self.contains(gram))
+            needle.windows(4).all(|gram| self.contains(gram))
         }
     }
 }
@@ -140,9 +141,9 @@ impl LargeIndex {
                     .flat_map(char::to_lowercase)
                     .map(char::len_utf8)
                     .sum::<usize>();
-            // Two bytes of lookahead retain grams starting at a block edge.
+            // Three bytes of lookahead retain grams starting at a block edge.
             // These are byte slices, so the lookahead need not be a UTF-8 boundary.
-            let lookahead = (lower_end + 2).min(lower.len());
+            let lookahead = (lower_end + 3).min(lower.len());
             let block_signature = Signature::from_bytes(&lower.as_bytes()[lower_start..lookahead]);
             signature.union(&block_signature);
             blocks.push(Block {
@@ -169,12 +170,16 @@ impl LargeIndex {
         needle: &[u8],
         finder: &Finder<'_>,
         scratch: &mut String,
+        cancelled: &impl Fn() -> bool,
     ) -> Option<usize> {
         if needle.len() > self.lower_len || !self.signature.may_contain(needle) {
             return None;
         }
-        let prefix = &needle[..needle.len().min(3)];
+        let prefix = &needle[..needle.len().min(4)];
         for block in &self.blocks {
+            if cancelled() {
+                return None;
+            }
             if !block.signature.contains(prefix) {
                 continue;
             }
@@ -203,13 +208,24 @@ impl LargeIndex {
 }
 
 /// Reuse one searcher and scratch space for all entries in a query.
+#[cfg(test)]
 pub(super) fn matcher(lower: &str) -> impl FnMut(&ClipText) -> Option<usize> + '_ {
+    cancellable_matcher(lower, || false)
+}
+
+pub(super) fn cancellable_matcher<'a>(
+    lower: &'a str,
+    cancelled: impl Fn() -> bool + 'a,
+) -> impl FnMut(&ClipText) -> Option<usize> + 'a {
     let finder = Finder::new(lower);
     let len = lower.len();
     let width = BLOCK_BYTES.max(len.saturating_mul(2));
     let mut scratch = Vec::new();
     let mut unicode = String::new();
     move |entry| {
+        if cancelled() {
+            return None;
+        }
         if len == 0 {
             return Some(0);
         }
@@ -217,7 +233,7 @@ pub(super) fn matcher(lower: &str) -> impl FnMut(&ClipText) -> Option<usize> + '
             SearchText::Original => return finder.find(entry.text.as_bytes()),
             SearchText::Lowercase(text) => return finder.find(text.as_bytes()),
             SearchText::Indexed(index) => {
-                return index.find(&entry.text, lower.as_bytes(), &finder, &mut unicode);
+                return index.find(&entry.text, lower.as_bytes(), &finder, &mut unicode, &cancelled);
             }
             SearchText::Ascii => {}
         }
@@ -225,6 +241,9 @@ pub(super) fn matcher(lower: &str) -> impl FnMut(&ClipText) -> Option<usize> + '
         let mut offset = 0;
         scratch.clear();
         while !text.is_empty() {
+            if cancelled() {
+                return None;
+            }
             let (block, rest) = text.split_at(text.len().min(width));
             scratch.extend(block.iter().map(u8::to_ascii_lowercase));
             if let Some(pos) = finder.find(&scratch) {

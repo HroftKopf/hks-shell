@@ -4,6 +4,7 @@
 
 mod background;
 mod calc;
+mod clipboard_worker;
 mod desktop;
 mod files;
 mod query;
@@ -233,6 +234,9 @@ pub trait SearchProvider {
 pub struct Search {
     apps: Option<desktop::watch::Updates>,
     worker: Option<background::Worker>,
+    clipboard_worker: Option<clipboard_worker::Worker>,
+    clipboard_pending: bool,
+    clipboard_rows: Vec<SearchResult>,
     pending: bool,
     provisional_mode: Option<Mode>,
     snapshot: background::Snapshot,
@@ -249,16 +253,19 @@ impl Search {
             Box::new(settings::SettingsProvider),
             Box::new(desktop),
         ];
+        let worker = background::Worker::spawn();
+        let clipboard_worker = clipboard_worker::Worker::spawn(worker.shared_ready());
         Self {
             providers,
             apps,
-            worker: Some(background::Worker::spawn()),
+            worker: Some(worker),
+            clipboard_worker: Some(clipboard_worker),
             usage: usage::UsageStore::load(),
             ..Self::default()
         }
     }
 
-    pub fn begin(&mut self, mode: Mode, raw: &str) {
+    pub fn begin(&mut self, mode: Mode, raw: &str, history: &[clipboard::Clip]) {
         let request = SearchRequest::build(mode, raw);
         let plain = matches!(mode, Mode::All | Mode::Files)
             && request.wants_results()
@@ -271,6 +278,19 @@ impl Search {
         }
         self.provisional_mode = plain.then_some(mode);
         self.snapshot = next;
+        self.clipboard_rows.clear();
+        let clipboard_query = !raw.trim().is_empty()
+            && (mode == Mode::Clipboard
+                || (mode == Mode::All && matches!(request.scope, Scope::None)));
+        self.clipboard_pending = self.clipboard_worker.as_ref().is_some_and(|worker| {
+            if clipboard_query {
+                let term = if mode == Mode::Clipboard { raw } else { &request.term };
+                worker.submit(mode, term, history)
+            } else {
+                worker.cancel();
+                false
+            }
+        });
         self.pending = self
             .worker
             .as_ref()
@@ -281,6 +301,11 @@ impl Search {
         if let Some(worker) = &self.worker {
             worker.cancel();
         }
+        if let Some(worker) = &self.clipboard_worker {
+            worker.cancel();
+        }
+        self.clipboard_pending = false;
+        self.clipboard_rows.clear();
         self.pending = false;
         self.provisional_mode = None;
         self.snapshot = background::Snapshot::default();
@@ -303,6 +328,11 @@ impl Search {
             self.snapshot = result;
             changed = true;
         }
+        if let Some(rows) = self.clipboard_worker.as_ref().and_then(|worker| worker.take()) {
+            self.clipboard_pending = false;
+            self.clipboard_rows = rows;
+            changed = true;
+        }
         changed
     }
 
@@ -317,7 +347,19 @@ impl Search {
     }
 
     pub fn pending(&self) -> bool {
-        self.pending
+        self.pending || self.clipboard_pending
+    }
+
+    pub fn clipboard_pending(&self) -> bool {
+        self.clipboard_pending
+    }
+
+    pub fn clipboard_results(&self) -> Vec<SearchResult> {
+        if self.clipboard_pending {
+            vec![SearchResult::info("Searching clipboard…", Some("filetype:clip"))]
+        } else {
+            self.clipboard_rows.clone()
+        }
     }
 
     pub fn wait_ready(&self, budget: std::time::Duration) {
@@ -363,7 +405,7 @@ impl Search {
     /// Query all providers that serve `mode` and return the best results. For
     /// the All scope the clipboard snapshot joins the fan-out so its matches
     /// participate in the combined ranking.
-    pub fn query(&self, mode: Mode, raw: &str, clipboard: &[clipboard::Clip]) -> Vec<SearchResult> {
+    pub fn query(&self, mode: Mode, raw: &str) -> Vec<SearchResult> {
         let request = SearchRequest::build(mode, raw);
         if !request.wants_results() {
             return Vec::new();
@@ -384,10 +426,15 @@ impl Search {
         results.extend_from_slice(&self.snapshot.rows);
         // In the All scope, clipboard matches join the same ranked list.
         if matches!(mode, Mode::All) && !scoped {
-            results.extend(clipboard::matches(clipboard, &request.term, 5));
+            results.extend_from_slice(&self.clipboard_rows);
         }
-        if self.pending && results.is_empty() {
-            return vec![files::indexing_row()];
+        if results.is_empty() {
+            if self.pending {
+                return vec![files::indexing_row()];
+            }
+            if self.clipboard_pending {
+                return self.clipboard_results();
+            }
         }
         ranking::combine(results, &request, &self.usage)
     }
@@ -507,11 +554,12 @@ fn clipboard_browse_keeps_distinct_entries_with_the_same_preview() {
 
 #[test]
 fn clipboard_query_is_case_insensitive_in_all_and_clipboard_modes() {
-    let search = Search::default();
+    let mut search = Search::default();
     let clip = clipboard::clip("Привет мир".to_owned());
     let clips = [clip];
     for query in ["привет", "Привет", "ПРИВЕТ", "пРиВеТ"] {
-        let all = search.query(Mode::All, query, &clips);
+        search.clipboard_rows = clipboard::matches(&clips, query, 5);
+        let all = search.query(Mode::All, query);
         let dedicated = clipboard::results(&clips, query);
         for rows in [all, dedicated] {
             assert_eq!(rows.len(), 1);
@@ -524,7 +572,7 @@ fn clipboard_query_is_case_insensitive_in_all_and_clipboard_modes() {
 #[test]
 fn provisional_file_rows_follow_new_query_and_clear_on_mode_change() {
     let mut search = Search::default();
-    search.begin(Mode::Files, "rep");
+    search.begin(Mode::Files, "rep", &[]);
     search.snapshot.rows = ["report.pdf", "report.txt", "other.pdf"]
         .into_iter()
         .map(|name| SearchResult {
@@ -539,9 +587,9 @@ fn provisional_file_rows_follow_new_query_and_clear_on_mode_change() {
             },
         })
         .collect();
-    search.begin(Mode::Files, ".pdf report");
+    search.begin(Mode::Files, ".pdf report", &[]);
     assert_eq!(search.snapshot.rows.len(), 1);
     assert_eq!(search.snapshot.rows[0].title, "report.pdf");
-    search.begin(Mode::All, "report");
+    search.begin(Mode::All, "report", &[]);
     assert!(search.snapshot.rows.is_empty());
 }

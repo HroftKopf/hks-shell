@@ -64,7 +64,7 @@ impl App {
                 if self.search.pending()
                     && matches!(
                         self.launcher.mode,
-                        crate::search::Mode::All | crate::search::Mode::Files
+                        crate::search::Mode::All | crate::search::Mode::Files | crate::search::Mode::Clipboard
                     )
                     && self.launcher.selected == 0
                     && !self
@@ -73,6 +73,11 @@ impl App {
                         .first()
                         .is_some_and(|row| row.source == ResultSource::Calculator)
                 {
+                    // Never wait on a potentially expensive clipboard query in the UI.
+                    self.tick_search();
+                    if self.search.clipboard_pending() {
+                        return;
+                    }
                     self.search.wait_ready(std::time::Duration::from_millis(50));
                     self.tick_search();
                     if self.search.pending() {

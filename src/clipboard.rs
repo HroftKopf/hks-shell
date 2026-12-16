@@ -15,13 +15,16 @@ use wl_clipboard_rs::copy::{self, MimeType as CopyMime, Options, Source};
 use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 
 use crate::search::{Action, ResultSource, SearchResult};
-use matching::{SearchText, lowercase, matcher};
+use matching::{SearchText, cancellable_matcher, lowercase};
+#[cfg(test)]
+use matching::matcher;
 
 /// History and result snapshots share the received text.
 pub type Clip = Arc<ClipText>;
 
 pub struct ClipText {
     text: String,
+    preview: String,
     search: SearchText,
 }
 
@@ -37,7 +40,12 @@ impl std::ops::Deref for ClipText {
 /// Normalize non-ASCII text once, keeping the original for copy/preview.
 pub fn clip(text: String) -> Clip {
     let search = SearchText::new(&text);
-    Arc::new(ClipText { text, search })
+    let preview = preview(&text);
+    Arc::new(ClipText {
+        text,
+        preview,
+        search,
+    })
 }
 
 const MAX_QUERY_PASTE: usize = 16 * 1024;
@@ -90,7 +98,7 @@ fn clip_row(entry: &Clip, score: i64) -> SearchResult {
     SearchResult {
         id: None,
         source: ResultSource::Clipboard,
-        title: preview(entry),
+        title: entry.preview.clone(),
         subtitle: None,
         icon: Some("filetype:clip".to_string()),
         score,
@@ -105,11 +113,21 @@ fn clip_row(entry: &Clip, score: i64) -> SearchResult {
 /// first); a non-empty term keeps substring matches, scored so earlier and more
 /// recent matches rank a little higher (Stage 5 normalises across sources).
 pub fn matches(history: &[Clip], term: &str, limit: usize) -> Vec<SearchResult> {
+    matches_cancellable(history, term, limit, || false)
+}
+
+pub(crate) fn matches_cancellable(
+    history: &[Clip],
+    term: &str,
+    limit: usize,
+    cancelled: impl Fn() -> bool,
+) -> Vec<SearchResult> {
     let lower = lowercase(term);
-    let mut find = matcher(&lower);
+    let mut find = cancellable_matcher(&lower, &cancelled);
     history
         .iter()
         .enumerate()
+        .take_while(|_| !cancelled())
         .filter_map(|(i, entry)| {
             let recency = (history.len() as i64 - i as i64).max(0);
             let score = if term.is_empty() {
@@ -126,15 +144,25 @@ pub fn matches(history: &[Clip], term: &str, limit: usize) -> Vec<SearchResult> 
 
 /// Build result rows from the clipboard history, filtered by `query`.
 /// `/all` shows the whole history (unfiltered).
+#[cfg(test)]
 pub fn results(history: &[Clip], query: &str) -> Vec<SearchResult> {
+    results_cancellable(history, query, || false)
+}
+
+pub(crate) fn results_cancellable(
+    history: &[Clip],
+    query: &str,
+    cancelled: impl Fn() -> bool,
+) -> Vec<SearchResult> {
     let lower = if query.trim() == "/all" {
         String::new()
     } else {
         lowercase(query)
     };
-    let mut find = matcher(&lower);
+    let mut find = cancellable_matcher(&lower, &cancelled);
     let mut out: Vec<SearchResult> = history
         .iter()
+        .take_while(|_| !cancelled())
         .filter(|entry| find(entry).is_some())
         .map(|entry| clip_row(entry, 0))
         .collect();

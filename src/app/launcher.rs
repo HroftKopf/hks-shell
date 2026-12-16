@@ -182,14 +182,10 @@ impl App {
             self.search
                 .browse(self.launcher.mode, &self.clipboard_history)
         } else if self.launcher.mode == Mode::Clipboard {
-            // Clipboard owns its history; a typed query filters it.
-            crate::clipboard::results(&self.clipboard_history, &self.launcher.query)
+            // Typed clipboard queries are evaluated off the UI thread.
+            self.search.clipboard_results()
         } else {
-            self.search.query(
-                self.launcher.mode,
-                &self.launcher.query,
-                &self.clipboard_history,
-            )
+            self.search.query(self.launcher.mode, &self.launcher.query)
         };
         // Empty state: a non-blank query with no matches shows a message row.
         if results.is_empty() && !q.is_empty() {
@@ -218,7 +214,11 @@ impl App {
         // fight — otherwise the list stretches horizontally as it expands.
         self.end_intro();
         self.launcher.cursor = self.launcher.cursor.min(self.launcher.query.len());
-        self.search.begin(self.launcher.mode, &self.launcher.query);
+        self.search.begin(
+            self.launcher.mode,
+            &self.launcher.query,
+            &self.clipboard_history,
+        );
         self.apply_results(false);
     }
 
