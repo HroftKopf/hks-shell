@@ -8,8 +8,10 @@
 //! ones (`~/.config`) the index deliberately skips — via a bounded on-demand
 //! walk. Inline directory completion ([`complete_dir`]) is filesystem-backed too.
 
+mod walk;
+
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashSet};
 use std::ffi::OsStr;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
@@ -22,25 +24,10 @@ use super::{
     Action, Mode, ProviderId, ResultSource, Scope, SearchProvider, SearchRequest, SearchResult,
 };
 
-/// Directory names never descended into (relative to any parent).
-const SKIP_DIRS: &[&str] = &["node_modules", "target", "__pycache__", "venv", ".venv"];
-
-/// Hard cap on indexed files — protects memory and walk time in the worst case.
-const MAX_FILES: usize = 100_000;
-
 /// Most results the provider returns before the aggregator merges/truncates.
 /// Keeping this small avoids cloning thousands of paths on every keystroke.
 const MAX_RESULTS: usize = 25;
 const BROWSE_LIMIT: usize = 80;
-
-/// Hard cap on files collected by an on-demand `in:<dir>` walk (protects against
-/// scoping into something huge like a browser cache under `~/.config`).
-const SCOPE_WALK_MAX: usize = 20_000;
-
-/// Max directory depth the on-demand scope walk descends. Config/source files
-/// are shallow; cache junk is deep — combined with the breadth-first order this
-/// keeps the useful files inside the budget.
-const SCOPE_WALK_DEPTH: usize = 8;
 
 /// The walk is capped at 100k basenames. Store offsets rather than three
 /// separately allocated strings and a reference-counted path per file.
@@ -387,7 +374,7 @@ impl SearchProvider for FileProvider {
                         .scanned
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
                 {
-                    cache.files = walk_scope_files(dir);
+                    cache.files = walk::scope(dir);
                     cache.scanned = Some(Instant::now());
                     cache.dir = Some(dir.clone());
                 }
@@ -456,45 +443,6 @@ fn score_entries(
         .into_iter()
         .map(|(score, i)| files.row(i, score))
         .collect()
-}
-
-/// Collect the files under an explicit `in:<dir>` scope not covered by the index
-/// (hidden or outside `$HOME`), **breadth-first** so shallow files (configs,
-/// sources) are gathered before deep cache trees. Bounded by [`SCOPE_WALK_MAX`]
-/// files and [`SCOPE_WALK_DEPTH`] levels. Skips the noise dirs but — since the
-/// user explicitly asked for this directory — does not skip hidden entries.
-/// Symlinks are not followed. The result is cached and scored by [`score_entries`].
-fn walk_scope_files(root: &Path) -> FileTable {
-    let mut files = FileTable::default();
-    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
-    queue.push_back((root.to_path_buf(), 0));
-
-    while let Some((dir, depth)) = queue.pop_front() {
-        let Ok(read_dir) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let parent = directory(&dir);
-        for dir_entry in read_dir.flatten() {
-            let Ok(file_type) = dir_entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() {
-                if depth < SCOPE_WALK_DEPTH
-                    && !SKIP_DIRS.contains(&dir_entry.file_name().to_string_lossy().as_ref())
-                {
-                    queue.push_back((dir_entry.path(), depth + 1));
-                }
-            } else if file_type.is_file() {
-                files.push(&parent, &dir_entry.file_name());
-                if files.entries.len() >= SCOPE_WALK_MAX {
-                    files.compact();
-                    return files;
-                }
-            }
-        }
-    }
-    files.compact();
-    files
 }
 
 /// Inline directory completion for a partial `in:<partial>` path, filesystem-
@@ -577,51 +525,12 @@ fn subsequence_score(haystack: &str, needle: &str) -> Option<i64> {
     Some(score * 100 - first.unwrap_or(0) as i64 * 2 - haystack.chars().count() as i64)
 }
 
-/// Walk `$HOME` breadth-first (explicit queue), collecting regular files and
-/// recording the (non-hidden) directories walked. Skips hidden entries,
-/// symlinks (not followed → no loops), and `SKIP_DIRS`. Breadth-first so that
-/// when the [`MAX_FILES`] cap truncates the walk, the shallow files people
-/// actually search (documents, sources) are already in — not whatever deep
-/// subtree a depth-first walk happened to descend into first.
 fn build_index(home: Option<&Path>) -> Index {
     let started = crate::perf::scripted().then(std::time::Instant::now);
-    let mut files = FileTable::default();
     let mut dir_set = HashSet::new();
-
-    if let Some(home) = home {
-        let home = directory(home);
-        let mut queue = VecDeque::from([Arc::clone(&home)]);
-        dir_set.insert(home);
-        'walk: while let Some(dir) = queue.pop_front() {
-            let Ok(read_dir) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for dir_entry in read_dir.flatten() {
-                let os_name = dir_entry.file_name();
-                if os_name.as_encoded_bytes().starts_with(b".") {
-                    continue; // hidden files and dirs
-                }
-                // file_type() does not follow symlinks, so symlinked dirs are
-                // treated as non-dirs and never recursed into.
-                let Ok(file_type) = dir_entry.file_type() else {
-                    continue;
-                };
-                if file_type.is_dir() {
-                    if !SKIP_DIRS.contains(&os_name.to_string_lossy().as_ref()) {
-                        let child = directory(&dir_entry.path());
-                        dir_set.insert(Arc::clone(&child));
-                        queue.push_back(child);
-                    }
-                } else if file_type.is_file() {
-                    files.push(&dir, &os_name);
-                    if files.entries.len() >= MAX_FILES {
-                        break 'walk;
-                    }
-                }
-            }
-        }
-    }
-
+    let files = home
+        .map(|path| walk::home(path, &mut dir_set))
+        .unwrap_or_default();
     let index = Index::new(files, dir_set);
     if let Some(started) = started {
         eprintln!(

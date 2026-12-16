@@ -175,8 +175,17 @@ owner-only files. An existing file gets those permissions on its next save.
 
 File searches, metadata reads and directory suggestions run on a worker.
 The first file search or browse request after a minute refreshes the home
-index. Explicit `in:` searches outside the index reuse the last directory
-scan for up to five seconds.
+index. The automatic scan skips hidden entries, symlinks and nested mounts
+(including local and bind mounts). It collects up to 100,000 files, schedules
+up to 32,768 directories and stops after five seconds, keeping partial results.
+
+Use an explicit scope such as `in:~/remote report` to search a mounted
+directory. A scan outside the index includes hidden entries and stays on
+the selected mount. It covers up to 20,000 files, 4,096 directories and eight
+levels in one second. The last scope is cached for five seconds. Both walks
+check elapsed time between filesystem operations. A blocked read on the
+chosen root can take longer. Descending into subdirectories requires Linux
+`openat2` support.
 
 On each open, the Wayland compositor chooses the output. The bar is centered
 horizontally and its top defaults to 45% of that output’s logical height.
