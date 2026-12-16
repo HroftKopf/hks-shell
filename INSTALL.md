@@ -48,8 +48,8 @@ on every distribution. The reported development environment is Arch Linux.
 
 ## Install
 
-Once v0.1.0 is published, use Git to check out the release tag and choose
-one install command. Keep the checkout for updates and removal.
+Use Git to check out the v0.1.0 release tag and choose one install command.
+Keep the checkout for updates and removal.
 
 ```bash
 git clone --branch v0.1.0 https://github.com/HroftKopf/hks-shell.git
@@ -58,8 +58,6 @@ bash install.sh --launcher
 # Or install Full Shell
 bash install.sh --full
 ```
-
-Before the tag exists, testers can substitute `--branch fix/stabilization`.
 
 | Component | Launcher | Full Shell |
 | --- | --- | --- |

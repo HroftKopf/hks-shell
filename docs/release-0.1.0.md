@@ -1,7 +1,9 @@
 # hks-shell v0.1.0 release checklist
 
-**Status — pre-release.** The candidate is on [fix/stabilization](https://github.com/HroftKopf/hks-shell/tree/fix/stabilization).
-No tag or merge is part of these checks. Use the same checkout for both editions.
+**Status — release record and publication checklist.** The reviewed candidate
+was prepared on `fix/stabilization`. Publication is complete only when
+`v0.1.0` points to the approved revision and a GitHub Release is published.
+Use the same checkout for both editions.
 
 ## Changes to verify
 
@@ -281,20 +283,29 @@ new code and exact release SHA before publishing.
   checkout `0c03a052b221`. See [NVIDIA desktop measurements](#nvidia-desktop-measurements).
 - [x] Review the three original advisories, remove the unused dependency and
   document the two remaining warnings.
-- [ ] Run `~/.local/bin/hks-shell --doctor` in the target Niri session. Check
-  that the Vulkan adapter is the expected GPU. Review optional warnings.
+- [x] Full install and `~/.local/bin/hks-shell --doctor` on `8584910` in the
+  target Niri session: zero failures and zero warnings. NVIDIA RTX 3060,
+  Vulkan, Niri 26.04, clipboard, systemd user scopes, D-Bus and audio probes OK.
 - [ ] Check opening, scrolling and closing during scrolling by eye. Test both
   themes and glass modes, especially at screen edges and after changing outputs.
 - [ ] Verify file/clipboard search, rapid typing and Enter, extra index roots,
   notification action delivery, audio and live theme changes in real Niri.
-- [ ] Run installation/edition-switch/uninstall smoke tests on the final candidate.
+- [x] Independent installer smoke tests on audited `56d082a` (Rust 1.97).
+- [x] Full installation on follow-up `8584910` in the target session.
+- [ ] Repeat edition-switch/uninstall checks on the final publication revision
+  if required; the installer code is unchanged since the audited revision.
 - [x] Independent review of `56d082a`: GO; no P0/P1.
-- [ ] Verify the follow-up Enter change with CI and manual rapid typing.
+- [x] Follow-up Enter change: CI on `8584910` passed all five jobs
+  ([run 49911445144](https://github.com/HroftKopf/hks-shell/actions/runs/49911445144)).
+- [ ] Explicit desktop confirmation of rapid typing/Enter after that change.
   Remaining non-blocking findings are recorded for 0.1.1.
-- [ ] Recheck advisories on the final revision before tagging.
-- [ ] After approval, finalize the CHANGELOG date and published-tag wording,
-  fast-forward main, verify CI/advisories on the exact tag target and publish
-  v0.1.0. Preserve the MIT and Inter OFL notices.
+- [x] Advisory check on `8584910`: the same two documented warnings, no
+  new findings in the report. Recheck on the publication revision.
+- [x] Prepare CHANGELOG for the planned December 17, 2026 release and update
+  installation examples to the release tag. Adjust the date if publication
+  takes place later.
+- [ ] After approval, fast-forward main, verify CI/advisories on the exact
+  tag target and publish v0.1.0. Preserve the MIT and Inter OFL notices.
 
 ### Review scope
 

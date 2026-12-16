@@ -59,8 +59,8 @@ Rust toolchain and a working Vulkan driver is required. Niri 26.04 was used
 for graphical development. Other compositors may have different blur, scaling
 and clipboard support. X11 is not supported.
 
-Install the [platform prerequisites](INSTALL.md#requirements). Once v0.1.0
-is published, clone the release tag with Git and choose one edition.
+Install the [platform prerequisites](INSTALL.md#requirements), then clone
+the v0.1.0 release tag with Git and choose one edition.
 
 ```bash
 git clone --branch v0.1.0 https://github.com/HroftKopf/hks-shell.git
@@ -69,9 +69,6 @@ bash install.sh --launcher
 # Or install the complete shell
 bash install.sh --full
 ```
-
-For pre-release testing before the tag exists, use `--branch fix/stabilization`
-instead. The release bootstrap also requires an existing tag.
 
 **Launcher** compiles search, calculator, clipboard and launcher appearance
 via TOML. **Full Shell** also compiles native settings, audio, notifications
@@ -337,9 +334,9 @@ See [Glass Lab](APPEARANCE.md#standalone-glass-lab) for the other modes.
 
 ## Project status
 
-The [v0.1.0 release checklist](docs/release-0.1.0.md) tracks the stabilization
-branch, repeatable measurements and remaining desktop checks. The version
-in Cargo.toml identifies the development build. No release tag is implied.
+The [v0.1.0 release checklist](docs/release-0.1.0.md) records validation,
+repeatable measurements and remaining limitations. Published versions are
+listed on the [GitHub Releases page](https://github.com/HroftKopf/hks-shell/releases).
 See the [independent review follow-up](docs/review-2026-12-16.md) for recent
 fixes, measured performance and known limitations.
 

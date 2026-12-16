@@ -1,9 +1,8 @@
 # Changelog
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-17
 
-The first public release is being prepared on `fix/stabilization`.
-No release tag has been created by these changes.
+First public release of hks-shell, with two installation editions.
 
 ### Launcher (both editions)
 
@@ -34,6 +33,12 @@ No release tag has been created by these changes.
 - Rare desktop presentation/visibility failures remain under observation;
   the profiler now reports their diagnostic context.
 - Two documented dependency advisories remain visible in CI.
+- Large mixed-case Unicode clipboard histories can delay search results,
+  although matching runs outside the UI thread and obsolete work is cancelled.
+- If the notification bridge itself exits, restarting the launcher daemon
+  may be necessary. The notification banner renderer is a separate process.
+- The uninstaller preserves user data and requires the daemon to be stopped
+  separately. Additional recovery improvements are scheduled for 0.1.1.
 - The release checklist and independent review follow-up track evidence,
   manual checks and deferred maintenance:
   [release checklist](docs/release-0.1.0.md),
