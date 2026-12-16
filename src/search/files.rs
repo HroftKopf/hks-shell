@@ -215,7 +215,10 @@ pub(super) fn retain_matching_rows(rows: &mut Vec<SearchResult>, request: &Searc
             return false;
         }
         if let Some(ext) = &request.extension
-            && path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_ref()
+            && path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .as_ref()
                 != Some(ext)
         {
             return false;
