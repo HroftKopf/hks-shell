@@ -44,7 +44,7 @@ Both styles request a backdrop region matching the launcher contour. In Settings
 | Frosted Glass | 3 passes, offset 3.0 | Diffusion only, lens off |
 | Liquid Glass | 1 pass, offset 1.5 | Convex lens with light diffusion (frost 1.8) |
 
-The global blur setting affects other blur-enabled windows and layers. The [niri-lg](https://github.com/HroftKopf/niri-lg/tree/feature/hks-glass-26.04) lens rule matches only `hks-shell-continuous`. The compositor uses the client material region to exclude the shadow and unused transparent space. The 40 logical pixel bevel is capped at half the shorter side, or 27 pixels for a 54 pixel high launcher. The foreground is drawn over the refracted backdrop.
+The global blur setting affects other blur-enabled windows and layers. The [niri-lg](https://github.com/nyrx01/niri-lg/tree/feature/hks-glass-26.04) lens rule matches only `hks-shell-continuous`. The compositor uses the client material region to exclude the shadow and unused transparent space. The 40 logical pixel bevel is capped at half the shorter side, or 27 pixels for a 54 pixel high launcher. The foreground is drawn over the refracted backdrop.
 
 ### Compositor selection
 
