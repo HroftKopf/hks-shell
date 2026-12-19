@@ -52,7 +52,7 @@ Use Git to check out the v0.1.0 release tag and choose one install command.
 Keep the checkout for updates and removal.
 
 ```bash
-git clone --branch v0.1.0 https://github.com/HroftKopf/hks-shell.git
+git clone --branch v0.1.0 https://github.com/nyrx01/hks-shell.git
 cd hks-shell
 bash install.sh --launcher
 # Or install Full Shell
@@ -322,7 +322,7 @@ On NixOS use the included nix-shell environment. Full Shell provides
 For rendering history and the current performance checkpoint see
 [docs/scene-architecture.md](docs/scene-architecture.md). Earlier contour
 experiments are recorded in the Git history, including
-[the previous installation notes](https://github.com/HroftKopf/hks-shell/blob/5886dda2ac88017a5d81bd6e20bd256cf0555fdd/INSTALL.md).
+[the previous installation notes](https://github.com/nyrx01/hks-shell/blob/5886dda2ac88017a5d81bd6e20bd256cf0555fdd/INSTALL.md).
 
 ### Sound settings (optional runtime tools)
 
