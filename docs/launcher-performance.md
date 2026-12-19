@@ -321,7 +321,7 @@ incremental cache effects; use a clean target directory for cold-build compariso
 
 ### First comparison (2026-12-15)
 
-[Release profile experiment #1](https://github.com/HroftKopf/hks-shell/actions/runs/49456772198),
+[Release profile experiment #1](https://github.com/nyrx01/hks-shell/actions/runs/49456772198),
 commit `1895120`, launcher-only, headless Sway/Mesa Vulkan, 20 open/close
 cycles and a five-second idle sample per profile.
 
