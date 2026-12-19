@@ -23,12 +23,12 @@ Use the same checkout for both editions.
 
 ## What was checked
 
-The [CI run](https://github.com/HroftKopf/hks-shell/actions/runs/49699748781)
-on [9e6b640](https://github.com/HroftKopf/hks-shell/commit/9e6b64002af198cae5ebe24a3ce6e0874e32d98e)
+The [CI run](https://github.com/nyrx01/hks-shell/actions/runs/49699748781)
+on [9e6b640](https://github.com/nyrx01/hks-shell/commit/9e6b64002af198cae5ebe24a3ce6e0874e32d98e)
 covered strict Clippy and edition checks with and without the lab feature.
 The production Full and Launcher builds passed 315 and 206 unit tests
 respectively, plus integration tests. All 40 Python tests passed. See the
-[branch CI runs](https://github.com/HroftKopf/hks-shell/actions/workflows/ci.yml?query=branch%3Afix%2Fstabilization)
+[branch CI runs](https://github.com/nyrx01/hks-shell/actions/workflows/ci.yml?query=branch%3Afix%2Fstabilization)
 for subsequent revisions.
 
 | Area | Evidence |
@@ -42,7 +42,7 @@ for subsequent revisions.
 
 ## Latest stabilization verification
 
-[CI at 6b11308](https://github.com/HroftKopf/hks-shell/actions/runs/49899680651)
+[CI at 6b11308](https://github.com/nyrx01/hks-shell/actions/runs/49899680651)
 passed all five jobs: Full, Launcher-only, Rust 1.97, formatting/Python, and
 the dependency advisory report. The Full production test run reported 339
 passed unit tests (7 ignored) and 13 passed integration tests, with additional
@@ -60,7 +60,7 @@ one later successful run; diagnostic tracing is available if they recur.
 ## NVIDIA desktop measurements
 
 The four desktop reports identify profiler checkout
-[0c03a052b221](https://github.com/HroftKopf/hks-shell/commit/0c03a052b22122ad3e30b403bab92015cff869fc).
+[0c03a052b221](https://github.com/nyrx01/hks-shell/commit/0c03a052b22122ad3e30b403bab92015cff869fc).
 These measurements predate the final review fixes. The test desktop ran
 Arch Linux and Niri on a Ryzen 5 5600X and RTX 3060 at 3440×1440, 180 Hz,
 scale 1.2. The index contained 100,000 files in 8,782 directories.
@@ -135,9 +135,9 @@ for cache controls and the distinction between the checkout and executable.
 
 ## Headless release measurements
 
-[Release performance run](https://github.com/HroftKopf/hks-shell/actions/runs/49643141433)
-compared [6cffea6](https://github.com/HroftKopf/hks-shell/commit/6cffea6ee99d272ca98689a95dcd6acc172b314f)
-before stabilization with [12fa485](https://github.com/HroftKopf/hks-shell/commit/12fa48540ad600906140be76d1a230dc6c0027da).
+[Release performance run](https://github.com/nyrx01/hks-shell/actions/runs/49643141433)
+compared [6cffea6](https://github.com/nyrx01/hks-shell/commit/6cffea6ee99d272ca98689a95dcd6acc172b314f)
+before stabilization with [12fa485](https://github.com/nyrx01/hks-shell/commit/12fa48540ad600906140be76d1a230dc6c0027da).
 Each edition had its own Ubuntu 24.04 runner. Compare the two Full columns
 with each other and the two Launcher columns with each other. Differences
 between runners can overwhelm differences between editions.
@@ -221,7 +221,7 @@ home directory depend on storage, cache state and the directory structure.
 
 ## Review findings
 
-The [changes since the desktop measurements](https://github.com/HroftKopf/hks-shell/compare/0c03a052b22122ad3e30b403bab92015cff869fc...fix/stabilization)
+The [changes since the desktop measurements](https://github.com/nyrx01/hks-shell/compare/0c03a052b22122ad3e30b403bab92015cff869fc...fix/stabilization)
 include the fixes below. Independent sign-off on the full change set is
 still pending.
 
@@ -271,7 +271,7 @@ Both warnings remain visible in CI. Recheck the locked graph and the
 
 The December 17 review of `56d082a` returned **GO** with no P0/P1 and about
 80% confidence in the checked paths. All five CI jobs on that SHA passed
-([run 49901636782](https://github.com/HroftKopf/hks-shell/actions/runs/49901636782)).
+([run 49901636782](https://github.com/nyrx01/hks-shell/actions/runs/49901636782)).
 The audit independently checked the installer on Rust 1.97. It did not
 have a real Niri/GPU session. See the [review follow-up](review-2026-12-16.md)
 for the optional P2-1 Enter fix and the deferred 0.1.1 backlog. Verify the
@@ -296,7 +296,7 @@ new code and exact release SHA before publishing.
   if required; the installer code is unchanged since the audited revision.
 - [x] Independent review of `56d082a`: GO; no P0/P1.
 - [x] Follow-up Enter change: CI on `8584910` passed all five jobs
-  ([run 49911445144](https://github.com/HroftKopf/hks-shell/actions/runs/49911445144)).
+  ([run 49911445144](https://github.com/nyrx01/hks-shell/actions/runs/49911445144)).
 - [ ] Explicit desktop confirmation of rapid typing/Enter after that change.
   Remaining non-blocking findings are recorded for 0.1.1.
 - [x] Advisory check on `8584910`: the same two documented warnings, no
@@ -309,8 +309,8 @@ new code and exact release SHA before publishing.
 
 ### Review scope
 
-Start with the [changes since the previous audit](https://github.com/HroftKopf/hks-shell/compare/877e93d959fdc41ef0c556ed24cd2ea107100a1f...fix/stabilization).
-Use the [complete change set](https://github.com/HroftKopf/hks-shell/compare/main...fix/stabilization)
+Start with the [changes since the previous audit](https://github.com/nyrx01/hks-shell/compare/877e93d959fdc41ef0c556ed24cd2ea107100a1f...fix/stabilization).
+Use the [complete change set](https://github.com/nyrx01/hks-shell/compare/main...fix/stabilization)
 for the merge review. Record the exact reviewed SHA and any remaining risk.
 
 | Review topic | Where to check |
