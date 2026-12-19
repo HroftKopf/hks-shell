@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-url=${HKS_REPO_URL:-https://github.com/HroftKopf/hks-shell.git}
+url=${HKS_REPO_URL:-https://github.com/nyrx01/hks-shell.git}
 dest=${HKS_DEST:-$HOME/hks-shell}
 tag=${HKS_RELEASE_TAG:-v0.1.0}
 if ! command -v git >/dev/null; then
