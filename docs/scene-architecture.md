@@ -1,6 +1,6 @@
 # Scene architecture
 
-The [migration history](https://github.com/HroftKopf/hks-shell/blob/8285143224cef0aaa6cb3fe878f13b417a8577c4/docs/scene-architecture.md)
+The [migration history](https://github.com/nyrx01/hks-shell/blob/8285143224cef0aaa6cb3fe878f13b417a8577c4/docs/scene-architecture.md)
 records the earlier experiments and measurements.
 
 ## Ownership and rendering paths
