@@ -123,7 +123,7 @@ impl Settings {
         );
         content.children.push(label(
             [group_x + 4.0, y + 208.0, group_w - 8.0, 40.0],
-            "github.com/HroftKopf/hks-shell",
+            "hks-shell on GitHub",
             13.0,
             SECONDARY,
         ));
